@@ -187,9 +187,12 @@ the consensus path:
   to other agents. It never blocks a write: it is checked when a change is
   integrated, and an overlap produces a conflict object. Prefixes only, because
   overlap detection must be exact and O(1).
-- **Conflicts as values.** Two agents editing the same symbol produce a conflicted
-  change that both can see and resolve, instead of a lock failure or a lost
-  update.
+- **Conflicts as values, never on commits.** A conflict is recorded on the change:
+  path or symbol, kind, base and every side. The working copy shows deterministic
+  markers, which are a materialisation artifact and never enter the object store.
+  A change is the intermediary; a commit is sealed only from a clean tree, so
+  every commit in the graph can be checked out, exported and merged without a
+  special case.
 - **Offline first.** An agent can edit and commit without reaching the daemon and
   synchronise later. This follows from an append-only log and change IDs generated
   locally, and it makes partitions uneventful.
@@ -384,6 +387,9 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
   that a change is a migration rather than a rewrite.
 - **Object encoding.** Trees are binary; commits, tags and changes are header
   blocks with unknown fields preserved. Derived artifacts may use `rkyv`.
+- **Conflicts.** Recorded on changes with base and sides; commits are always clean.
+  A change is created from a base, accumulates work client-side, and is sealed
+  into a commit only when no conflict remains.
 - **Lease scope.** A path prefix, advisory, checked at integration rather than on
   write.
 - **Wire protocol.** gRPC for control; plain HTTP, content-addressed, for objects.
