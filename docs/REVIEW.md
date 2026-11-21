@@ -72,12 +72,34 @@ q quit   j/k move   2/5
 
 ## Queue
 
-Every branch holding commits `main` does not have, oldest first, with how many. `Enter`
-opens the one under the cursor on its impact, and the queue stays one keypress away.
+Every branch holding commits `main` does not have, oldest first, with how many, and
+with what it shares with the others. `Enter` opens the one under the cursor on its
+impact, and the queue stays one keypress away.
 
 ```
-│feature   1 commit main does not have      │
+┌ Impact  Changes  Queue ───────────────────┐┌ Detail ─────────────────────────────────────────────┐
+│a                    1 ahead  !2           ││a                                                    │
+│b                    1 ahead  !2           ││1 commit the older revision does not have            │
+│c                    1 ahead  !2           ││                                                     │
+│d                    1 ahead               ││1 symbol also touched by b                           │
+│                                           ││1 symbol also touched by c, 1 structural             │
+│                                           ││                                                     │
+│                                           ││enter opens it                                       │
+└───────────────────────────────────────────┘└─────────────────────────────────────────────────────┘
+q quit   1/2/3 view   tab next   j/k move   1/4   4 waiting, 3 conflicting
 ```
+
+`!2` means two symbols this branch touched are also touched by another branch, in a
+different way. `=2` in grey means the other branch changed them the same way: two
+agents who made the same fix, which needs no attention. The detail names the branch
+and says how many of the shared symbols are structural — renamed here, edited there,
+removed here, added there — which is the kind that no text merge can settle.
+
+This is a warning, not a verdict. The comparison is `etymon conflicts` between each
+pair, restricted to the files some branch changed, so it costs one tree walk per branch
+and one symbol read per file that moved. A symbol moved out of a file nobody touched is
+out of its reach; `etymon conflicts <ours> <theirs>` stays the exact answer for a pair
+that matters.
 
 A branch whose tip is already reachable from `main` is not in the queue: there is
 nothing left to read. Workspaces are not in the queue either — an uncommitted change

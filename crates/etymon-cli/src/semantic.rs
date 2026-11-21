@@ -1,6 +1,6 @@
 //! Symbols, for looking at code rather than at lines.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::Path;
 
@@ -11,7 +11,8 @@ use etymon_log::Log;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{ObjectStore, Repo, merge_base};
 use etymon_review::{
-    App, Body, Call, Caller, Candidate, Outcome, View, key, render_once, run, terminal_size,
+    App, Body, Call, Caller, Candidate, Outcome, Overlap, View, key, render_once, run,
+    terminal_size,
 };
 use etymon_semantic::{
     Cache, Change, Extract, Rust, SemanticExtractor, Symbol, Symbols, Verdict, body_of,
@@ -177,7 +178,7 @@ pub(crate) fn cache_for(repo: &Repo) -> Result<Cache> {
 
 /// Extracts every supported file of a commit, through the cache.
 fn collect(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Vec<(String, String, Extract)>> {
-    collect_where(repo, cache, commit, module_of)
+    collect_files(repo, cache, commit, module_of, None)
 }
 
 fn collect_where(
@@ -185,6 +186,20 @@ fn collect_where(
     cache: &Cache,
     commit: Oid,
     module_of: fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String, Extract)>> {
+    collect_files(repo, cache, commit, module_of, None)
+}
+
+/// The files of a commit, or only those named.
+///
+/// Reading a whole repository to answer a question about two files is the cost this
+/// avoids; the cache makes it affordable, not free.
+fn collect_files(
+    repo: &Repo,
+    cache: &Cache,
+    commit: Oid,
+    module_of: fn(&str) -> Option<String>,
+    only: Option<&BTreeSet<Vec<u8>>>,
 ) -> Result<Vec<(String, String, Extract)>> {
     let tree = match repo.read_object(commit)? {
         Object::Commit(commit) => commit.tree,
@@ -195,6 +210,11 @@ fn collect_where(
     let mut files = Vec::new();
 
     for (path, (blob, _)) in flatten(tree, repo.objects())? {
+        if let Some(only) = only
+            && !only.contains(&path)
+        {
+            continue;
+        }
         let path = String::from_utf8_lossy(&path).into_owned();
         let Some(module) = module_of(&path) else {
             continue;
@@ -426,7 +446,7 @@ fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
 pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&str>) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
-    let queue = waiting(&repo)?;
+    let queue = waiting(&repo, &cache)?;
 
     let (mut from, mut to) = match (old, new) {
         (Some(old), Some(new)) => (old.to_string(), new.to_string()),
@@ -529,15 +549,20 @@ fn screen(
     Ok(app)
 }
 
-/// The branches holding commits that `main` does not have, oldest first.
-fn waiting(repo: &Repo) -> Result<Vec<Candidate>> {
+/// The branches holding commits that `main` does not have, oldest first, each with
+/// the other branches that touch the same symbols.
+///
+/// Two branches only need comparing when they changed a file in common, so the trees
+/// are compared first — cheap — and the symbols are read only for the pairs that get
+/// through.
+fn waiting(repo: &Repo, cache: &Cache) -> Result<Vec<Candidate>> {
     let log = Log::open(repo.log_dir())?;
     let state = log.state();
     let Some(main) = state.refs.get(MAIN).copied() else {
         return Ok(Vec::new());
     };
 
-    let mut out = Vec::new();
+    let mut pending: Vec<Pending> = Vec::new();
     for (name, tip) in &state.refs {
         let Some(branch) = name.strip_prefix("refs/heads/") else {
             continue;
@@ -552,24 +577,166 @@ fn waiting(repo: &Repo) -> Result<Vec<Candidate>> {
             // Everything on this branch is already in main.
             continue;
         }
-        let ahead = count_between(repo, base, *tip)?;
-        out.push((
-            commit_time(repo, *tip)?,
-            Candidate {
+        pending.push(Pending {
+            time: commit_time(repo, *tip)?,
+            candidate: Candidate {
                 label: branch.to_string(),
                 from: main.to_hex(),
                 to: tip.to_hex(),
-                note: if ahead == 1 {
-                    "1 commit main does not have".to_string()
-                } else {
-                    format!("{ahead} commits main does not have")
-                },
+                commits: count_between(repo, base, *tip)?,
+                overlaps: Vec::new(),
             },
-        ));
+            base,
+            tip: *tip,
+            paths: Vec::new(),
+        });
     }
 
-    out.sort_by(|a, b| (a.0, &a.1.label).cmp(&(b.0, &b.1.label)));
-    Ok(out.into_iter().map(|(_, candidate)| candidate).collect())
+    pending.sort_by(|a, b| (a.time, &a.candidate.label).cmp(&(b.time, &b.candidate.label)));
+
+    let mut trees: HashMap<Oid, BTreeMap<Vec<u8>, Oid>> = HashMap::new();
+    for item in &mut pending {
+        item.paths = changed_paths(repo, item.base, item.tip, &mut trees)?;
+    }
+
+    let mut pairs: Vec<(usize, usize, Oid)> = Vec::new();
+    for i in 0..pending.len() {
+        for j in (i + 1)..pending.len() {
+            if pending[i]
+                .paths
+                .iter()
+                .any(|path| pending[j].paths.binary_search(path).is_ok())
+                && let Some(base) = merge_base(repo, pending[i].tip, pending[j].tip)?
+            {
+                pairs.push((i, j, base));
+            }
+        }
+    }
+
+    // Only the files some branch changed can hold a symbol two branches disagree
+    // about, and every side of every comparison is read through the same set, so a
+    // symbol cannot look added on one side and missing on the other because of the
+    // filter. A symbol moved out of a file nobody touched is out of reach of this
+    // screen; `etymon conflicts` remains the exact answer.
+    let touched: BTreeSet<Vec<u8>> = pending
+        .iter()
+        .flat_map(|item| item.paths.iter().cloned())
+        .collect();
+
+    let mut symbols: HashMap<Oid, Symbols> = HashMap::new();
+    for (i, j, base) in &pairs {
+        for commit in [pending[*i].tip, pending[*j].tip, *base] {
+            if let std::collections::hash_map::Entry::Vacant(slot) = symbols.entry(commit) {
+                let mut files = collect_files(repo, cache, commit, module_of, Some(&touched))?;
+                files.extend(collect_files(
+                    repo,
+                    cache,
+                    commit,
+                    test_module_of,
+                    Some(&touched),
+                )?);
+                slot.insert(symbols_of(&files));
+            }
+        }
+    }
+
+    for (i, j, base) in pairs {
+        let (Some(base), Some(ours), Some(theirs)) = (
+            symbols.get(&base),
+            symbols.get(&pending[i].tip),
+            symbols.get(&pending[j].tip),
+        ) else {
+            continue;
+        };
+        let found = etymon_semantic::conflicts(base, ours, theirs);
+        let shared = found
+            .iter()
+            .filter(|conflict| conflict.verdict != Verdict::Agreed)
+            .count();
+        let agreed = found.len() - shared;
+        if shared == 0 && agreed == 0 {
+            continue;
+        }
+        let structural = found
+            .iter()
+            .filter(|conflict| conflict.verdict == Verdict::Structural)
+            .count();
+        let (a, b) = (
+            pending[i].candidate.label.clone(),
+            pending[j].candidate.label.clone(),
+        );
+        pending[i].candidate.overlaps.push(Overlap {
+            with: b,
+            symbols: shared,
+            agreed,
+            structural,
+        });
+        pending[j].candidate.overlaps.push(Overlap {
+            with: a,
+            symbols: shared,
+            agreed,
+            structural,
+        });
+    }
+
+    Ok(pending.into_iter().map(|item| item.candidate).collect())
+}
+
+/// A branch waiting to be read, and what it took to say so.
+struct Pending {
+    time: i64,
+    candidate: Candidate,
+    /// Common ancestor with `main`.
+    base: Oid,
+    tip: Oid,
+    /// Files it changed against that ancestor.
+    paths: Vec<Vec<u8>>,
+}
+
+/// The files whose content differs between two commits.
+fn changed_paths(
+    repo: &Repo,
+    base: Oid,
+    tip: Oid,
+    memo: &mut HashMap<Oid, BTreeMap<Vec<u8>, Oid>>,
+) -> Result<Vec<Vec<u8>>> {
+    let before_tree = tree_of(repo, base)?;
+    let after_tree = tree_of(repo, tip)?;
+
+    for tree in [before_tree, after_tree] {
+        if memo.contains_key(&tree) {
+            continue;
+        }
+        let mut map = BTreeMap::new();
+        for (path, (blob, _)) in flatten(tree, repo.objects())? {
+            map.insert(path, blob);
+        }
+        memo.insert(tree, map);
+    }
+
+    let (before, after) = (&memo[&before_tree], &memo[&after_tree]);
+    let mut paths: Vec<Vec<u8>> = before
+        .iter()
+        .filter(|(path, blob)| after.get(*path) != Some(blob))
+        .map(|(path, _)| path.clone())
+        .chain(
+            after
+                .iter()
+                .filter(|(path, _)| !before.contains_key(*path))
+                .map(|(path, _)| path.clone()),
+        )
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// The tree of a commit.
+fn tree_of(repo: &Repo, commit: Oid) -> Result<Oid> {
+    match repo.read_object(commit)? {
+        Object::Commit(commit) => Ok(commit.tree),
+        _ => bail!("{commit} is not a commit"),
+    }
 }
 
 /// How many commits `tip` has that `base` does not.

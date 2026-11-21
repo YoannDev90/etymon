@@ -85,6 +85,19 @@ pub enum ImpactRow {
     },
 }
 
+/// Another change waiting to be read that touches the same symbols.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overlap {
+    /// What to call the other change, usually the branch.
+    pub with: String,
+    /// Symbols both touched, where they did not make the same change.
+    pub symbols: usize,
+    /// Symbols both touched and changed the same way.
+    pub agreed: usize,
+    /// Of those, the ones no text merge can settle.
+    pub structural: usize,
+}
+
 /// A change waiting to be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -94,8 +107,40 @@ pub struct Candidate {
     pub from: String,
     /// Newer revision.
     pub to: String,
-    /// What the queue knows about it, in one line.
-    pub note: String,
+    /// How many commits the older revision does not have.
+    pub commits: usize,
+    /// The other changes that touch the same symbols.
+    pub overlaps: Vec<Overlap>,
+}
+
+impl Candidate {
+    /// How many symbols it shares with other changes.
+    #[must_use]
+    pub fn shared(&self) -> usize {
+        self.overlaps.iter().map(|overlap| overlap.symbols).sum()
+    }
+
+    /// How many symbols other changes touched and changed the same way.
+    #[must_use]
+    pub fn agreed(&self) -> usize {
+        self.overlaps.iter().map(|overlap| overlap.agreed).sum()
+    }
+
+    /// How many of those no text merge can settle.
+    #[must_use]
+    pub fn structural(&self) -> usize {
+        self.overlaps.iter().map(|overlap| overlap.structural).sum()
+    }
+
+    /// What it is, in one line.
+    #[must_use]
+    pub fn note(&self) -> String {
+        if self.commits == 1 {
+            "1 commit the older revision does not have".to_string()
+        } else {
+            format!("{} commits the older revision does not have", self.commits)
+        }
+    }
 }
 
 /// What the reader asked for when the screen closed.
@@ -479,6 +524,24 @@ impl App {
     #[must_use]
     pub fn callers_of(&self, symbol: &str) -> &[Caller] {
         self.callers.get(symbol).map_or(&[], Vec::as_slice)
+    }
+
+    /// How many of the waiting changes touch symbols another one also touches.
+    #[must_use]
+    pub fn overlapping(&self) -> usize {
+        self.queue
+            .iter()
+            .filter(|candidate| candidate.shared() > 0)
+            .count()
+    }
+
+    /// How many of the waiting changes touch symbols another one changed the same way.
+    #[must_use]
+    pub fn agreeing(&self) -> usize {
+        self.queue
+            .iter()
+            .filter(|candidate| candidate.shared() == 0 && candidate.agreed() > 0)
+            .count()
     }
 
     /// How many files holding tests the changes reach.

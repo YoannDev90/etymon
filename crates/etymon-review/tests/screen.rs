@@ -243,7 +243,8 @@ fn the_queue_says_what_is_waiting() {
             label: "feature".to_string(),
             from: "aaaa".to_string(),
             to: "bbbb".to_string(),
-            note: "2 commits main does not have".to_string(),
+            commits: 2,
+            overlaps: Vec::new(),
         },
     ]);
     let mut app = app;
@@ -251,7 +252,10 @@ fn the_queue_says_what_is_waiting() {
 
     let screen = render(&app);
     assert!(screen.contains("feature"), "{screen}");
-    assert!(screen.contains("2 commits main does not have"), "{screen}");
+    assert!(
+        screen.contains("2 commits the older revision does not have"),
+        "{screen}"
+    );
     assert!(screen.contains("enter opens it"), "{screen}");
     assert_eq!(
         app.selected_candidate()
@@ -286,4 +290,73 @@ fn a_test_is_recognised_by_where_it_lives_or_what_it_is_called() {
     assert!(etymon_review::is_test("src/store_tests.rs", "anything"));
     assert!(etymon_review::is_test("src/lib.rs", "test_parse"));
     assert!(!etymon_review::is_test("src/lib.rs", "parse"));
+}
+
+#[test]
+fn the_queue_says_which_branches_touch_the_same_symbols() {
+    let mut app = App::new(Vec::new(), HashMap::new(), HashMap::new()).with_queue(vec![
+        etymon_review::Candidate {
+            label: "feature-a".to_string(),
+            from: "aaaa".to_string(),
+            to: "bbbb".to_string(),
+            commits: 3,
+            overlaps: vec![etymon_review::Overlap {
+                with: "feature-b".to_string(),
+                symbols: 2,
+                agreed: 0,
+                structural: 1,
+            }],
+        },
+        etymon_review::Candidate {
+            label: "feature-b".to_string(),
+            from: "aaaa".to_string(),
+            to: "cccc".to_string(),
+            commits: 1,
+            overlaps: vec![etymon_review::Overlap {
+                with: "feature-a".to_string(),
+                symbols: 2,
+                agreed: 0,
+                structural: 1,
+            }],
+        },
+    ]);
+    app.show(View::Queue);
+
+    let screen = render(&app);
+    assert!(screen.contains("!2"), "{screen}");
+    assert!(
+        screen.contains("2 symbols also touched by feature-b, 1 structural"),
+        "{screen}"
+    );
+    assert!(screen.contains("2 waiting, 2 conflicting"), "{screen}");
+    assert_eq!(app.overlapping(), 2);
+}
+
+#[test]
+fn the_queue_says_when_two_branches_made_the_same_change() {
+    let mut app = App::new(Vec::new(), HashMap::new(), HashMap::new()).with_queue(vec![
+        etymon_review::Candidate {
+            label: "fix-a".to_string(),
+            from: "aaaa".to_string(),
+            to: "bbbb".to_string(),
+            commits: 1,
+            overlaps: vec![etymon_review::Overlap {
+                with: "fix-b".to_string(),
+                symbols: 0,
+                agreed: 2,
+                structural: 0,
+            }],
+        },
+    ]);
+    app.show(View::Queue);
+
+    let screen = render(&app);
+    assert!(screen.contains("=2"), "{screen}");
+    assert!(
+        screen.contains("2 symbols changed the same way by fix-b"),
+        "{screen}"
+    );
+    assert!(!screen.contains("!2"), "{screen}");
+    assert_eq!(app.agreeing(), 1);
+    assert_eq!(app.overlapping(), 0);
 }

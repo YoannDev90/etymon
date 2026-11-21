@@ -213,16 +213,28 @@ fn queue_items(app: &App) -> Vec<ListItem<'static>> {
     app.queue()
         .iter()
         .map(|candidate| {
-            ListItem::new(Line::from(vec![
+            let mut spans = vec![
                 Span::styled(
-                    format!("{:<24}", candidate.label),
+                    format!("{:<20}", candidate.label),
                     Style::new().add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    candidate.note.clone(),
+                    format!("{:>2} ahead", candidate.commits),
                     Style::new().add_modifier(Modifier::DIM),
                 ),
-            ]))
+            ];
+            if candidate.shared() > 0 {
+                spans.push(Span::styled(
+                    format!("  !{}", candidate.shared()),
+                    Style::new().fg(Color::Yellow),
+                ));
+            } else if candidate.agreed() > 0 {
+                spans.push(Span::styled(
+                    format!("  ={}", candidate.agreed()),
+                    Style::new().add_modifier(Modifier::DIM),
+                ));
+            }
+            ListItem::new(Line::from(spans))
         })
         .collect()
 }
@@ -237,10 +249,45 @@ fn render_detail(frame: &mut Frame, app: &App, area: Rect) {
                     candidate.label.clone(),
                     Style::new().add_modifier(Modifier::BOLD),
                 )));
-                lines.push(Line::from(candidate.note.clone()));
+                lines.push(Line::from(candidate.note()));
                 lines.push(Line::from(""));
-                lines.push(Line::from(format!("from {}", short(&candidate.from))));
-                lines.push(Line::from(format!("to   {}", short(&candidate.to))));
+
+                if candidate.overlaps.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        "no other branch touches these symbols",
+                        Style::new().add_modifier(Modifier::DIM),
+                    )));
+                } else {
+                    for overlap in candidate.overlaps.iter().take(3) {
+                        if overlap.symbols > 0 {
+                            let mut text = format!(
+                                "{} symbol{} also touched by {}",
+                                overlap.symbols,
+                                if overlap.symbols == 1 { "" } else { "s" },
+                                overlap.with
+                            );
+                            if overlap.structural > 0 {
+                                text.push_str(&format!(", {} structural", overlap.structural));
+                            }
+                            lines.push(Line::from(Span::styled(
+                                text,
+                                Style::new().fg(Color::Yellow),
+                            )));
+                        }
+                        if overlap.agreed > 0 {
+                            lines.push(Line::from(Span::styled(
+                                format!(
+                                    "{} symbol{} changed the same way by {}",
+                                    overlap.agreed,
+                                    if overlap.agreed == 1 { "" } else { "s" },
+                                    overlap.with
+                                ),
+                                Style::new().add_modifier(Modifier::DIM),
+                            )));
+                        }
+                    }
+                }
+
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
                     "enter opens it",
@@ -339,6 +386,16 @@ fn render_status(frame: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
+    if app.view() == View::Queue && !app.is_empty() {
+        let conflicting = app.overlapping();
+        let agreeing = app.agreeing();
+        let mut said = format!("   {total} waiting, {conflicting} conflicting");
+        if agreeing > 0 {
+            said.push_str(&format!(", {agreeing} agreeing"));
+        }
+        spans.push(Span::styled(said, Style::new().add_modifier(Modifier::DIM)));
+    }
+
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
@@ -379,11 +436,6 @@ fn render_body(frame: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(lines).block(Block::bordered().title(" Body ")),
         area,
     );
-}
-
-/// The first sixteen characters of an object id, which is enough to recognise one.
-fn short(oid: &str) -> &str {
-    oid.get(..16).unwrap_or(oid)
 }
 
 /// The verb shown for a change.

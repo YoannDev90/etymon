@@ -1540,6 +1540,87 @@ fn review_opens_the_queue_when_given_no_revision() {
 
     let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
     assert!(queue.contains("feature"), "{queue}");
-    assert!(queue.contains("1 commit main does not have"), "{queue}");
+    assert!(queue.contains("1 ahead"), "{queue}");
+    assert!(
+        queue.contains("no other branch touches these symbols"),
+        "{queue}"
+    );
     assert!(queue.contains("enter opens it"), "{queue}");
+}
+
+#[test]
+fn the_queue_says_when_two_branches_edited_the_same_symbol() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+
+    let one = "pub fn parse(input: &str) -> usize {\n    input.len()\n}\n";
+    let two = "pub fn parse(input: &str) -> usize {\n    input.len() + 1\n}\n";
+    let three = "pub fn parse(input: &str) -> usize {\n    input.len() + 2\n}\n";
+    fs::write(root.join("src/lib.rs"), one).expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "edit-a"]).status.success());
+    assert!(run(root, &["branch", "edit-b"]).status.success());
+
+    fs::write(root.join("src/lib.rs"), two).expect("write");
+    assert!(
+        run(root, &["commit", "-m", "two", "--branch", "edit-a"])
+            .status
+            .success()
+    );
+    fs::write(root.join("src/lib.rs"), three).expect("write");
+    assert!(
+        run(root, &["commit", "-m", "three", "--branch", "edit-b"])
+            .status
+            .success()
+    );
+
+    let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
+    assert!(queue.contains("edit-a"), "{queue}");
+    assert!(queue.contains("!1"), "{queue}");
+    assert!(queue.contains("1 symbol also touched by edit-b"), "{queue}");
+    assert!(queue.contains("2 conflicting"), "{queue}");
+}
+
+#[test]
+fn the_queue_calls_a_rename_and_an_edit_structural() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "rename"]).status.success());
+    assert!(run(root, &["branch", "edit"]).status.success());
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse_all(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "two", "--branch", "rename"])
+            .status
+            .success()
+    );
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    input.len() + 1\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "three", "--branch", "edit"])
+            .status
+            .success()
+    );
+
+    let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
+    assert!(queue.contains("1 symbol also touched by"), "{queue}");
+    assert!(queue.contains(", 1 structural"), "{queue}");
 }
