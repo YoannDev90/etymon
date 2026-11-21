@@ -5,7 +5,11 @@
 //! enforced.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use etymon_daemon::{Request, Response};
@@ -18,6 +22,54 @@ pub fn socket() -> Option<PathBuf> {
     let repo = discover().ok()?;
     let socket = repo.socket_path();
     socket.exists().then_some(socket)
+}
+
+/// Returns the socket of a running daemon, starting one if the repository has none.
+///
+/// The daemon owns the index and the watch, so a repository that never runs one
+/// scans on every commit. Starting it here is what makes "there is a daemon" the
+/// default rather than a thing to remember. `ETYMON_NO_DAEMON` opts out, and a
+/// daemon that cannot be started costs a scan, never a commit.
+fn ensure() -> Option<PathBuf> {
+    let repo = discover().ok()?;
+    let socket = repo.socket_path();
+    if UnixStream::connect(&socket).is_ok() {
+        return Some(socket);
+    }
+    if std::env::var_os("ETYMON_NO_DAEMON").is_some() {
+        return None;
+    }
+    start(&repo, &socket).then_some(socket)
+}
+
+/// Starts a daemon in the background and waits for it to answer.
+fn start(repo: &etymon_repo::Repo, socket: &Path) -> bool {
+    // A socket nobody answers on is debris from a crash, and nothing can bind it
+    // while the file is there.
+    let _ = std::fs::remove_file(socket);
+
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
+    let spawned = Command::new(executable)
+        .arg("daemon")
+        .current_dir(repo.root())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    if spawned.is_err() {
+        return false;
+    }
+
+    for _ in 0..1000 {
+        if UnixStream::connect(socket).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
 }
 
 /// Returns the watcher's identity and current version, if there is one.
@@ -57,7 +109,7 @@ pub fn dirty(since: u64) -> Option<(i64, u64, BTreeSet<Vec<u8>>)> {
 /// left it, and a commit that finds no usable stamps scans. A record that fails is
 /// not worth failing a commit over, because the index is a cache.
 pub fn record(index: &etymon_repo::Index, watcher: Option<(i64, u64)>) -> Result<()> {
-    let Some(socket) = socket() else {
+    let Some(socket) = ensure() else {
         return Ok(());
     };
     let request = Request::Record {
@@ -80,7 +132,7 @@ pub fn record(index: &etymon_repo::Index, watcher: Option<(i64, u64)>) -> Result
 
 /// Appends an entry, through the daemon when one is running.
 pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
-    let Some(socket) = socket() else {
+    let Some(socket) = ensure() else {
         // No daemon, so no queue: writers take the segment lock themselves.
         log.append_exclusive(entry)?;
         return Ok(());
@@ -112,10 +164,16 @@ pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
     }
 }
 
-/// Serves this repository until interrupted.
-pub fn daemon() -> Result<()> {
+/// Serves this repository until interrupted, or stops the daemon that is.
+pub fn daemon(stop: bool) -> Result<()> {
     let repo = discover()?;
     let socket = repo.socket_path();
+    if stop {
+        etymon_daemon::call(&socket, &Request::Shutdown)
+            .map_err(|_| anyhow!("no daemon is serving this repository"))?;
+        println!("stopped");
+        return Ok(());
+    }
     println!("serving {} on {}", repo.root().display(), socket.display());
     etymon_daemon::serve(&repo, &socket)?;
     Ok(())

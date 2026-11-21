@@ -283,22 +283,30 @@ not the write, it is the marker: only the process that owns the watch can say a 
 stamps was taken under it, and a client that wrote its own marker could vouch for a
 watch it never had.
 
-Two prices, both measured at 5000 files:
+That leaves the index unwritten whenever no daemon runs, so a commit now starts one
+when it finds none: the socket is probed, and if nothing answers, `etymon daemon` is
+spawned in its own process group, detached from the client's streams, and the commit
+waits for the socket to answer. `ETYMON_NO_DAEMON` opts out, `etymon daemon --stop`
+stops it, and a daemon nobody has asked anything for `ETYMON_DAEMON_IDLE` seconds
+(600 by default) removes its socket and leaves.
+
+Measured at 5000 files:
 
 | | Before | After |
 |---|---|---|
-| with a daemon | 24.8 ms | 27.9 ms |
-| without a daemon | 50.8 ms | 129.5 ms |
+| a daemon is running | 24.8 ms | 27.9 ms |
+| the default, whatever that is | 50.8 ms | 31.4 ms |
+| `ETYMON_NO_DAEMON=1` | 50.8 ms | 131.0 ms |
 
-The first is the round trip that carries the index — 270 KB — plus the decode on the
-daemon's side. The second is the whole point of the change: nobody else writes the
-file, so a repository that never runs a daemon never has an index, and every commit
-reads every file it names. At 1000 files the same two rows read 16.1 → 16.6 and
-21.0 → 41.8.
+The first row is the round trip that carries the index — 270 KB — plus the decode on
+the daemon's side. The second is the point of starting one: the default path used to
+be the third row, and is now the fastest. The third is what opting out costs, because
+nobody else writes the file: every commit reads every file it names. At 1000 files the
+same three rows read 16.1 → 18.6, 21.0 → 17.0 and 21.0 → 36.6.
 
-If the no-daemon number matters more than the marker, the fix is to let the client
-write the index while holding the log's segment lock, which is the only thing that
-makes the daemon a single writer in the first place.
+Starting a daemon is not free: it walks the tree to put a watch on every directory,
+which took 1.8 s on 20000 files over 2000 directories. That is once per daemon, not
+once per commit, and the commits after it are the ones in the table.
 
 The saving only holds while the watch has been continuous. The index records the
 watcher's start time and version; a commit that finds a different start time — a

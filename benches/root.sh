@@ -5,14 +5,16 @@
 #   benches/root.sh
 #   FILES=5000 COMMITS=10 benches/root.sh
 #   FILES=5000 DIRS=500 benches/root.sh     # spread the files over directories
-#   DAEMON=1 FILES=5000 benches/root.sh     # let etyemond watch the tree
+#   DAEMON=1 FILES=5000 benches/root.sh     # start etyemond first
+#   DAEMON=0 FILES=5000 benches/root.sh     # ETYMON_NO_DAEMON: no daemon at all
+#   (DAEMON=auto, the default, lets the first commit start the daemon)
 #   ETY=/tmp/etymon-before benches/root.sh
 set -euo pipefail
 
 files=${FILES:-1000}
 dirs=${DIRS:-1}
 commits=${COMMITS:-20}
-daemon=${DAEMON:-0}
+daemon=${DAEMON:-auto}
 ety=${ETY:-target/release/etymon}
 ety=$(realpath "$ety")
 
@@ -34,6 +36,8 @@ if [ "$daemon" = 1 ]; then
     [ -S .etymon/etyemond.sock ] && break
     sleep 0.01
   done
+elif [ "$daemon" = 0 ]; then
+  export ETYMON_NO_DAEMON=1
 fi
 
 "$ety" commit -m base >/dev/null

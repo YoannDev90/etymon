@@ -180,7 +180,11 @@ enum Command {
         rev: String,
     },
     /// Serve this repository so other agents can write to it.
-    Daemon,
+    Daemon {
+        /// Stop the daemon that is serving this repository.
+        #[arg(long)]
+        stop: bool,
+    },
     /// Take, list or give back a lease.
     Lease {
         #[command(subcommand)]
@@ -245,7 +249,7 @@ fn run() -> Result<()> {
         Command::Review { old, new, once } => semantic::review(&old, &new, once),
         Command::Callers { name, rev } => semantic::callers(&name, &rev),
         Command::Impact { name, rev } => semantic::impact(&name, &rev),
-        Command::Daemon => remote::daemon(),
+        Command::Daemon { stop } => remote::daemon(stop),
         Command::Lease { action } => remote::lease(action),
         Command::Checkout {
             reference,

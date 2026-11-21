@@ -77,4 +77,10 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   the same tree, which is what the tests compare.
 - The daemon owns `.etymon/index`: clients send stamps with `Record`, and only the
   daemon writes the file, because only it can attest the watcher marker the stamps
-  were taken under. Without a daemon nothing writes the index, and commits scan.
+  were taken under. Because of that, a commit starts a daemon when it finds none
+  (`remote::ensure`), so the index exists by default; `ETYMON_NO_DAEMON` opts out and
+  then nothing writes the index, and commits scan. `ETYMON_DAEMON_IDLE` is how many
+  seconds of silence the daemon allows itself before it leaves (600 by default, 0 to
+  stay). `etymon daemon --stop` asks it to leave now.
+- A connection that fails is the client's problem, not the daemon's: `serve` logs and
+  carries on, and a client that hangs up before the answer is ignored.

@@ -6,8 +6,21 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 fn run(dir: &Path, args: &[&str]) -> Output {
+    // Tests that want a daemon start one; the rest would leave a process behind for
+    // every temporary repository.
     Command::new(env!("CARGO_BIN_EXE_etymon"))
         .current_dir(dir)
+        .env("ETYMON_NO_DAEMON", "1")
+        .args(args)
+        .output()
+        .expect("run etymon")
+}
+
+/// Runs `etymon` as a user would, letting it start a daemon if it wants one.
+fn alone(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_etymon"))
+        .current_dir(dir)
+        .env("ETYMON_DAEMON_IDLE", "5")
         .args(args)
         .output()
         .expect("run etymon")
@@ -582,6 +595,7 @@ fn start_daemon(root: &Path) -> Daemon {
     let child = Command::new(env!("CARGO_BIN_EXE_etymon"))
         .arg("daemon")
         .current_dir(root)
+        .env("ETYMON_DAEMON_IDLE", "60")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -776,30 +790,34 @@ fn a_lease_keeps_another_writer_out() {
 }
 
 #[test]
-fn a_stale_socket_falls_back_to_local_writes() {
+fn a_stale_socket_is_replaced() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     assert!(run(root, &["init"]).status.success());
 
     let daemon = start_daemon(root);
     drop(daemon);
+    let socket = root.join(".etymon/etyemond.sock");
     assert!(
-        root.join(".etymon/etyemond.sock").exists(),
+        socket.exists(),
         "the killed daemon should leave its socket behind"
     );
 
+    // Nothing answers on that path, so it is debris: a commit replaces it rather
+    // than writing without a daemon for the rest of the repository's life.
     fs::write(root.join("a.txt"), b"one\n").expect("write");
-    let commit = run(root, &["commit", "-m", "after the daemon"]);
+    let commit = alone(root, &["commit", "-m", "after the daemon"]);
     assert!(
         commit.status.success(),
         "{}",
         String::from_utf8_lossy(&commit.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&commit.stderr).contains("the daemon is gone"),
-        "{}",
-        String::from_utf8_lossy(&commit.stderr)
+        root.join(".etymon/index").is_file(),
+        "the stale socket cost the index"
     );
+
+    assert!(alone(root, &["daemon", "--stop"]).status.success());
 }
 
 #[test]
@@ -1282,10 +1300,55 @@ fn the_daemon_keeps_the_stat_index() {
 }
 
 #[test]
+fn a_commit_starts_a_daemon_when_there_is_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let first = alone(root, &["commit", "-m", "first"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let socket = root.join(".etymon/etyemond.sock");
+    assert!(socket.exists(), "the commit did not start a daemon");
+    assert!(
+        root.join(".etymon/index").is_file(),
+        "the daemon it started left no index"
+    );
+
+    let second = alone(root, &["commit", "-m", "second"]);
+    assert!(second.status.success());
+    assert!(
+        String::from_utf8_lossy(&second.stdout).contains("nothing to commit"),
+        "{}",
+        String::from_utf8_lossy(&second.stdout)
+    );
+
+    assert!(alone(root, &["daemon", "--stop"]).status.success());
+    for _ in 0..200 {
+        if !socket.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !socket.exists(),
+        "the daemon did not take its socket with it"
+    );
+}
+
+#[test]
 fn a_commit_without_a_daemon_leaves_the_index_alone() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     assert!(run(root, &["init"]).status.success());
+
+    // A socket file that answers nothing is not a daemon, and opting out means it
+    // stays debris rather than being replaced.
+    fs::write(root.join(".etymon/etyemond.sock"), b"").expect("write");
 
     // The index belongs to the daemon: nobody else writes it, so a repository that
     // never runs one has none, and every commit reads what it needs.

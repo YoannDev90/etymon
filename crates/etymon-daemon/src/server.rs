@@ -8,6 +8,8 @@ use std::fs;
 use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use etymon_log::{Entry, Log, Operation};
 use etymon_repo::{Index, Repo};
@@ -160,9 +162,42 @@ impl Daemon {
         };
 
         let payload = response.encode()?;
-        frame::write_frame(&mut writer, &payload)?;
+        // A client that hung up before the answer is not the daemon's problem.
+        let _ = frame::write_frame(&mut writer, &payload);
         Ok(())
     }
+}
+
+/// How long the daemon waits for a request before it leaves, if it should.
+///
+/// The watch only pays off while it is running, so the default is long enough to
+/// cover the gaps in a working session and short enough not to outlive one.
+fn idle_limit() -> Option<Duration> {
+    let seconds = std::env::var("ETYMON_DAEMON_IDLE")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(600);
+    (seconds > 0).then(|| Duration::from_secs(seconds))
+}
+
+fn lock(activity: &Mutex<Instant>) -> std::sync::MutexGuard<'_, Instant> {
+    activity
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn watch_idle(activity: Arc<Mutex<Instant>>, socket: PathBuf, idle: Duration) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(1).min(idle));
+            if lock(&activity).elapsed() >= idle {
+                // Nothing has asked anything for a while: the next client starts a new
+                // daemon, and its index marker says so.
+                let _ = fs::remove_file(&socket);
+                std::process::exit(0);
+            }
+        }
+    });
 }
 
 /// Serves `repo` on `socket` until asked to stop.
@@ -177,17 +212,29 @@ pub fn serve(repo: &Repo, socket: &Path) -> Result<(), Error> {
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket)?;
 
-    let served = (|| {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            daemon.connection(stream)?;
-            if daemon.stopping {
-                break;
-            }
+    let activity = Arc::new(Mutex::new(Instant::now()));
+    if let Some(idle) = idle_limit() {
+        watch_idle(Arc::clone(&activity), socket.to_path_buf(), idle);
+    }
+
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        // Held across the request so the idle check cannot fire in the middle of
+        // one.
+        let mut last = lock(&activity);
+        *last = Instant::now();
+        let outcome = daemon.connection(stream);
+        *last = Instant::now();
+        drop(last);
+        // One client's failure is not the daemon's.
+        if let Err(error) = outcome {
+            eprintln!("etymon: {error}");
         }
-        Ok(())
-    })();
+        if daemon.stopping {
+            break;
+        }
+    }
 
     let _ = fs::remove_file(socket);
-    served
+    Ok(())
 }
