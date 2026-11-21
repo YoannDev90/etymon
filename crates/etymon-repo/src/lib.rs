@@ -15,6 +15,12 @@ use etymon_core::oid::Oid;
 use etymon_odb::{Error as OdbError, ObjectDb};
 use etymon_storage::atomic_write;
 
+pub mod commit_builder;
+pub mod tree_builder;
+
+pub use commit_builder::create_commit;
+pub use tree_builder::{Change, PathChanges, TreeStore, fold};
+
 /// Current on-disk format version.
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -39,6 +45,18 @@ pub enum Error {
     /// The header is missing a required field.
     #[error("repository header is missing {0}")]
     MissingField(&'static str),
+    /// The object is not a tree.
+    #[error("object {0} is not a tree")]
+    NotATree(Oid),
+    /// The object is not a commit.
+    #[error("object {0} is not a commit")]
+    NotACommit(Oid),
+    /// A path would be both a file and a directory.
+    #[error("path conflict at {0:?}")]
+    PathConflict(Vec<u8>),
+    /// A path is not a valid relative path.
+    #[error("invalid path {0:?}")]
+    InvalidPath(Vec<u8>),
     /// An encoding error.
     #[error(transparent)]
     Core(#[from] CoreError),

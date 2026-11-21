@@ -13,6 +13,8 @@ pub enum EntryMode {
     Symlink = 2,
     /// Gitlink, a submodule commit.
     Gitlink = 3,
+    /// A directory, pointing at another tree.
+    Tree = 4,
 }
 
 impl EntryMode {
@@ -23,6 +25,7 @@ impl EntryMode {
             1 => Ok(EntryMode::Executable),
             2 => Ok(EntryMode::Symlink),
             3 => Ok(EntryMode::Gitlink),
+            4 => Ok(EntryMode::Tree),
             other => Err(Error::UnknownMode(other)),
         }
     }

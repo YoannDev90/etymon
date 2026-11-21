@@ -54,6 +54,17 @@ fn table() -> String {
         &tree.encode_payload(),
     ));
 
+    let nested = Tree::new(vec![
+        TreeEntry::new(EntryMode::Tree, b"src", oid(5)).expect("entry"),
+        TreeEntry::new(EntryMode::File, b"README.md", oid(2)).expect("entry"),
+    ])
+    .expect("tree");
+    out.push_str(&row(
+        "tree with directory",
+        ObjectType::Tree,
+        &nested.encode_payload(),
+    ));
+
     let root = Commit {
         tree: oid(1),
         parents: Vec::new(),

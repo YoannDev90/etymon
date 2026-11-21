@@ -75,7 +75,11 @@ oid    = 32 bytes
 | 1    | executable, 0755     |
 | 2    | symbolic link        |
 | 3    | gitlink (submodule)  |
-| 4-255 | reserved, reject    |
+| 4    | directory (subtree)  |
+| 5-255 | reserved, reject    |
+
+An entry with mode 4 points to a tree object; every other mode points to a blob.
+`fsck` checks this, a decoder cannot without a lookup.
 
 Entries are sorted by `name`, compared as unsigned bytes. Names are unique. A
 tree with no entries is valid and encodes as an empty payload; it is the root of
