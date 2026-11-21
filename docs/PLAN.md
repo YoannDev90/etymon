@@ -66,19 +66,19 @@ above them around structure rather than lines.
 | `etymon-core` | `Blob`, `Tree`, `Commit`, `Tag`; hashing; canonical serialization |
 | `etymon-odb` | Object database backends: loose objects, packfiles, chunked storage |
 | `etymon-storage` | Content-defined chunking, compression, `mmap`, reflink, durability |
-| `etymon-refs` | References, `packed-refs`, reflog, ref transactions |
-| `etymon-index` | Worktree index (staging area) with a stat cache |
+| `etymon-refs` | Ref projection over the operation log: name grammar, refspecs, reflog |
 | `etymon-graph` | In-memory commit DAG: compact CSR layout, generation numbers, LCA, filters |
 | `etymon-diff` | Text diff, rename detection, permutation detection, three-way merge |
 | `etymon-semantic-api` | `SemanticExtractor` / `SemanticProvider` traits; keeps `diff` and `semantic` decoupled |
 | `etymon-semantic` | Extractors, symbol and link graph, content-addressed cache, impact analysis |
-| `etymon-repo` | Ties refs, object database and index into a single repository handle |
+| `etymon-repo` | Repository handle tying objects, refs and workspaces together |
+| `etymon-git` | Import and export bridge to Git repositories |
 | `etymon-cas` | Content-addressed store: local cache and remote transport |
 | `etymon-log` | Replicated operation log: append, deterministic replay, snapshots |
 | `etymon-lease` | Fenced leases, sessions, expiry |
 | `etymon-control` | Daemon: log, refs, leases, authorization, GC epochs |
 | `etymon-client` | Agent SDK: overlay, local cache, offline buffer |
-| `etymon-workspace` | Workspace materialization: overlay, reflink, sandbox |
+| `etymon-workspace` | Overlays, stat cache, snapshotting, copy-on-write materialization |
 | `etymon-transport` | Wire protocol between clients and the daemon |
 | `etymon-gc` | Epoch-based reachability and reclamation |
 | `etymon-cli` | Command-line interface, `fsck`, semantic queries, benchmarks |
@@ -133,8 +133,10 @@ The foundation: deterministic, memory-safe, and boring.
   run.
 - **Atomic writes.** Temp file, `fsync`, atomic `rename`, directory `fsync`, and a
   lockfile with stale-lock recovery. On Windows, an equivalent replace primitive.
-- **Commands.** `init`, `hash-object`, `cat-file`, `write-tree`, `commit-tree`,
-  `log`, `branch`, a read-only `checkout`, and `fsck`.
+- **Commands.** `init`, `log`, `branch`, `fsck`, and whatever else is needed to
+  move objects and history. The low-level plumbing surface (`hash-object`,
+  `write-tree`, `commit-tree`) is deliberately left to the last phase, once the
+  object model has settled.
 - **Integrity checking.** `fsck` verifies that every object's content matches its
   name, that trees are well-formed and uniquely named, that refs point at existing
   objects, and reports unreachable objects.
@@ -159,6 +161,9 @@ the consensus path:
 | Branch tips, leases, GC epochs, attribution, quotas | Object writes, change creation, workspace creation, overlays, reads |
 
 - **Operation log.** Append, deterministic replay, snapshot and compaction.
+- **References are projections.** The log records ref updates; the current ref map
+  and each reflog are derived from it. A multi-ref update is a single log entry,
+  and a compare-and-swap is validated by the leader when the entry is appended.
 - **Fenced leases.** A lease carries a monotonic fence assigned by the log, and
   every write carries its fence; storage rejects a stale one. A TTL alone is not
   enough, because an agent whose lease expired has not necessarily stopped.
@@ -197,9 +202,13 @@ needs POSIX semantics, and then it is copy-on-write (`btrfs` subvolume,
 log, integration).
 
 An agent never needs a checkout to read or edit; it needs one only to execute.
-The loop is: query from the index, edit into the overlay, materialize a sandbox to
-run, commit a change, integrate with conflict prediction before the merge.
+The loop is: query from the semantic index, edit into the overlay, materialize a
+sandbox to run, commit a change, integrate with conflict prediction before the
+merge.
 
+- **No staging area.** The overlay is what will be committed. What Git's index did
+  splits three ways: the overlay says what is staged, a per-workspace stat cache
+  keeps `status` cheap, and conflicts become objects attached to the change.
 - **Overlay.** A content-addressed delta plus a write-through cache for hot files.
 - **Materialization.** `btrfs` subvolume, `overlayfs` or `reflink`, with a plain
   copy fallback, benchmarked per filesystem.
@@ -288,7 +297,26 @@ the project. It is deliberately late.
 renames and moves, mined from `git log --follow` and verified manually. Without
 ground truth, "better than Git" is an unfalsifiable claim.
 
-### Phase 6 — Measurement, benchmarks, and iteration
+### Phase 6 — Git bridge
+
+Import and export are supported features, not test scaffolding: they are the
+migration path, and the way a human can review work with existing tools.
+
+- **Import.** Loose objects, packfiles with `ofs` and `ref` deltas, refs and the
+  index, translated into Etymon objects.
+- **Export.** Rebuild Git objects from Etymon history, hashed with the target
+  repository's object format.
+- **Exact round-trip.** Unknown commit fields, headers and signatures are preserved
+  verbatim, so exporting an imported repository reproduces Git's original object
+  IDs.
+- **Both object formats.** SHA-1 and SHA-256 repositories.
+- **Fidelity report.** Whatever the bridge cannot represent is listed explicitly,
+  never silently dropped.
+
+*Exit criteria:* `export(import(repo))` reproduces every object ID of the source
+repository, on both object formats.
+
+### Phase 7 — Measurement, benchmarks, and iteration
 
 - **Micro-benchmarks.** `criterion` for timing and `iai-callgrind` for instruction
   counts. Instruction counts gate regressions in CI because wall-clock time on
@@ -322,9 +350,9 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
 ## Open decisions
 
 - **On-disk format.** Etymon defines its own versioned format from the start. Git
-  is an inspiration, not a compatibility target, and no import/export path is in
-  scope. A throwaway importer, outside the product, loads real repositories as
-  test corpora and as a source of labelled datasets.
+  is an inspiration, not a compatibility target. A supported bridge
+  (`etymon-git`) imports and exports Git repositories, both for migration and to
+  load real corpora for benchmarks.
 - **Consensus implementation.** An embedded replicated log (`openraft`) inside the
   daemon rather than an external etcd, so the product stays a single binary. The
   cluster starts at one node.
@@ -342,7 +370,8 @@ commit, lives in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 
 ## Non-goals (for now)
 
-- Git compatibility of any kind, including the wire protocol and import/export.
+- Git wire-protocol compatibility. Object-level import and export are supported
+  through a dedicated bridge, but Etymon does not speak Git's protocol.
 - A graphical interface. The project ships a command-line tool and a daemon; the
   review TUI comes later.
 - Semantic three-way merge.

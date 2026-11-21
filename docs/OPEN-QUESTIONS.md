@@ -4,6 +4,17 @@ Questions that still need an answer, grouped by area. Each one is phrased as a
 decision, with the trade-off that makes it a decision. Items marked **[blocking]**
 must be settled before the corresponding code is written.
 
+## Decisions taken
+
+- [x] Own on-disk format from day one, with a **supported** Git import/export
+      bridge (`etymon-git`) rather than a throwaway importer.
+- [x] References are a projection of the operation log, not a separate store.
+- [x] No staging area. The overlay is the change, the stat cache is per workspace,
+      and conflicts are objects.
+- [x] Git-style plumbing commands are deferred to the last phase.
+- [x] Embedded replicated log (`openraft`), single-node cluster first.
+- [x] Scope is the CLI and the daemon; the review TUI comes later.
+
 ## Blocking the first commit
 
 - [ ] **[blocking] Hash function.** BLAKE3 or SHA-256? BLAKE3 is much faster and
@@ -149,18 +160,25 @@ must be settled before the corresponding code is written.
 - [ ] Determinism testing: replay a log and compare state hashes.
 - [ ] Fuzzing targets: which decoders and which protocol surfaces?
 - [ ] Corpora: which repositories, which sizes, which baselines.
-- [ ] How do we keep the throwaway importer from becoming a supported feature?
+- [ ] Do we keep a corpus of imported repositories in CI, and how large can it
+      get before it slows every run?
+
+## 9. Git bridge
+
+- [ ] Scope: submodules, LFS, worktrees, notes, grafts and replace refs — which
+      are imported, which are refused?
+- [ ] One-shot migration, or incremental synchronisation in both directions?
+- [ ] How are signed commits and unknown headers preserved through a round-trip?
+- [ ] Do we accept SHA-256 repositories on both import and export?
+- [ ] How is a multi-gigabyte import made resumable and incremental?
+- [ ] Does export write loose objects, a packfile, or both?
+- [ ] What goes into the fidelity report, and how are unrepresentable things
+      surfaced to the user?
 
 ## Known tensions in the current plan
 
-- [ ] `etymon-refs` and `etymon-repo` predate the operation log. Are references a
-      projection of the log, or a separate store that the log updates? If they are
-      a projection, `etymon-refs` shrinks to a cache.
-- [ ] `etymon-index` assumes a checkout. If workspaces are overlays, does an index
-      still exist, and is it per workspace or per repository?
-- [ ] Phase 1 lists Git-style plumbing (`hash-object`, `write-tree`,
-      `commit-tree`). With a change model and no index, do these commands still
-      make sense as the public surface, or are they internal?
-- [ ] The importer is needed for benchmarks and labelled datasets, but it is
-      explicitly not a product path. Where does it live so that it cannot drift
-      into one?
+- [ ] `etymon-refs` and `etymon-repo` were designed before the operation log.
+      Refs are now a projection, so `etymon-refs` is a materialised view plus name
+      grammar, and `etymon-repo` must not own state that the log owns.
+- [ ] `etymon-workspace` now absorbs the stat cache and snapshotting that
+      `etymon-index` used to hold. Watch for it growing into three crates.

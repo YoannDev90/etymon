@@ -19,8 +19,8 @@ etymon-control = { path = "crates/etymon-control" }
 etymon-core = { path = "crates/etymon-core" }
 etymon-diff = { path = "crates/etymon-diff" }
 etymon-gc = { path = "crates/etymon-gc" }
+etymon-git = { path = "crates/etymon-git" }
 etymon-graph = { path = "crates/etymon-graph" }
-etymon-index = { path = "crates/etymon-index" }
 etymon-lease = { path = "crates/etymon-lease" }
 etymon-log = { path = "crates/etymon-log" }
 etymon-odb = { path = "crates/etymon-odb" }
