@@ -1,6 +1,7 @@
 //! Symbols, for looking at code rather than at lines.
 
 use std::collections::{BTreeSet, HashMap};
+use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -9,6 +10,7 @@ use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{ObjectStore, Repo};
+use etymon_review::{App, Caller, render_once, run, terminal_size};
 use etymon_semantic::{Cache, Change, Extract, Rust, SemanticExtractor, Symbols};
 
 use crate::{discover, parse_oid};
@@ -57,7 +59,9 @@ pub fn diff(old: &str, new: &str) -> Result<()> {
             Change::Moved { symbol, from, to } => {
                 println!("{:<9} {:<24} {from} → {to}", "moved", label(&symbol));
             }
-            Change::Renamed { symbol, from, to } => {
+            Change::Renamed {
+                symbol, from, to, ..
+            } => {
                 println!("{:<9} {:<24} {from} → {to}", "renamed", label(&symbol));
             }
             Change::Shifted {
@@ -341,4 +345,38 @@ fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
         }
     }
     parse_oid(raw)
+}
+
+/// Opens a change in a terminal, grouped by symbol.
+pub fn review(old: &str, new: &str, once: bool) -> Result<()> {
+    let repo = discover()?;
+    let cache = cache(&repo)?;
+
+    let before = symbols_of(&collect(&repo, &cache, resolve(&repo, old)?)?);
+    let after_files = collect(&repo, &cache, resolve(&repo, new)?)?;
+    let after = symbols_of(&after_files);
+
+    let mut callers: HashMap<String, Vec<Caller>> = HashMap::new();
+    for edge in graph(&after_files) {
+        callers.entry(edge.to.clone()).or_default().push(Caller {
+            from: edge.from.clone(),
+            path: edge.from_path.clone(),
+            line: edge.line,
+        });
+    }
+    for found in callers.values_mut() {
+        found.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+        found.dedup_by(|a, b| a.from == b.from && a.path == b.path);
+    }
+
+    let app = App::new(etymon_semantic::compare(&before, &after), callers);
+
+    if once || !std::io::stdout().is_terminal() {
+        // A fixed size keeps the output of `--once` the same everywhere.
+        let (width, height) = if once { (100, 24) } else { terminal_size() };
+        print!("{}", render_once(&app, width, height));
+        return Ok(());
+    }
+
+    run(app)
 }

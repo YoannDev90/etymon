@@ -884,3 +884,34 @@ fn a_self_import_resolves_inside_its_own_module() {
     assert!(callers.contains("entry"), "{callers}");
     assert!(callers.contains("src/a.rs:10"), "{callers}");
 }
+
+#[test]
+fn review_draws_the_change_grouped_by_symbol() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input) * 2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "before"]).status.success());
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str, twice: bool) -> usize {\n    let tokens = tokenize(input);\n    if twice { tokens * 2 } else { tokens }\n}\n\npub fn extra() -> usize {\n    42\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+
+    let screen = stdout(&run(root, &["review", "before", "main", "--once"]));
+    assert!(screen.contains("src/lib.rs"), "{screen}");
+    assert!(screen.contains("modified"), "{screen}");
+    assert!(screen.contains("function parse"), "{screen}");
+    assert!(screen.contains("added"), "{screen}");
+    assert!(screen.contains("function extra"), "{screen}");
+    assert!(screen.contains("q quit"), "{screen}");
+}

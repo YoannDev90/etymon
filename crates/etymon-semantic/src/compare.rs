@@ -21,6 +21,8 @@ pub enum Change {
     Renamed {
         /// The symbol, as it is now.
         symbol: Symbol,
+        /// File holding it.
+        path: String,
         /// Name it had.
         from: String,
         /// Name it has.
@@ -123,6 +125,7 @@ pub fn compare(old: &Symbols, new: &Symbols) -> Vec<Change> {
         } else {
             changes.push(Change::Renamed {
                 symbol: new_symbol.clone(),
+                path,
                 from: symbol.name,
                 to: new_symbol.name.clone(),
             });

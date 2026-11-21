@@ -1,0 +1,11 @@
+//! Reading a change as code rather than as lines.
+//!
+//! The screen is a plain function of [`App`]: the state is built once, the drawing
+//! reads it and never writes, and the event loop only moves a cursor. That is what
+//! makes a terminal interface testable without a terminal.
+
+pub mod app;
+pub mod ui;
+
+pub use app::{App, Caller, Row};
+pub use ui::{render_once, run, terminal_size};

@@ -1,0 +1,18 @@
+[package]
+name = "etymon-review"
+description = "Reads a change as code rather than as lines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+etymon-semantic = { path = "../etymon-semantic", version = "0.0.0" }
+anyhow = { workspace = true }
+crossterm = "0.28"
+ratatui = "0.29"
+
+[lints]
+workspace = true

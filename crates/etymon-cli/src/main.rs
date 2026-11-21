@@ -139,6 +139,17 @@ enum Command {
         /// Newer revision.
         new: String,
     },
+    /// Review a change by symbol, in a terminal.
+    Review {
+        /// Older revision.
+        old: String,
+        /// Newer revision.
+        #[arg(default_value = "main")]
+        new: String,
+        /// Draw one frame and print it, instead of taking over the terminal.
+        #[arg(long)]
+        once: bool,
+    },
     /// List the symbols that call a name.
     Callers {
         /// Name to look for, bare or qualified.
@@ -215,6 +226,7 @@ fn run() -> Result<()> {
         Command::Status => workspace::status(),
         Command::Symbols { path } => semantic::symbols(&path),
         Command::SemanticDiff { old, new } => semantic::diff(&old, &new),
+        Command::Review { old, new, once } => semantic::review(&old, &new, once),
         Command::Callers { name, rev } => semantic::callers(&name, &rev),
         Command::Impact { name, rev } => semantic::impact(&name, &rev),
         Command::Daemon => remote::daemon(),
