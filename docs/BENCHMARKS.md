@@ -314,6 +314,31 @@ restarted daemon — or an overflowed watcher, scans the tree as it always did. 
 a commit with no daemon at all, which is the default: the watcher is what a machine
 running dozens of agents gets, not what one `etymon commit` needs.
 
+## Two fsyncs per object
+
+Every object used to be written through `atomic_write`: a temporary file, an
+`fsync` of it, a rename, an `fsync` of the directory. Four syscalls and two of them
+durable, per object. A commit that adds twenty thousand files adds twenty thousand
+objects, so the first commit into a large tree was two thirds fsync.
+
+What durability actually requires is not that each object is on disk on its own, but
+that all of them are before the log entry that names them. So objects are now written
+with a rename and no `fsync` — whole or absent, never torn — and the append flushes
+the filesystem once, with `syncfs`, before writing the entry. One syscall per commit
+instead of two per object, and the ordering that matters is unchanged: the entry is
+durable only after the objects it points at are.
+
+The same applies to the files `checkout` writes: the content is already in the object
+store, so a crash costs a checkout, not data.
+
+| 20000 files, 2000 directories | Before | After |
+|---|---|---|
+| first commit (initial import) | 46.6 s | 2.9 s |
+| checkout into a new directory | 39.9 s | 1.7 s |
+
+And the change is not only for large imports: a commit writes a handful of objects
+every time, so at 5000 files the daemon path went from 31.4 to 22.1 ms.
+
 ## What is not measured
 
 - **Memory.** `hyperfine` reports wall time. Peak resident size needs a different

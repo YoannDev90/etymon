@@ -191,6 +191,13 @@ fn append_frame(path: &Path, payload: &[u8]) -> Result<(), Error> {
     frame.extend_from_slice(payload);
     frame.extend_from_slice(&blake3::hash(payload).as_bytes()[..CHECKSUM_LEN]);
 
+    // The objects this entry names were written without fsync. One flush of the
+    // filesystem makes all of them durable before the entry that references them,
+    // which is the ordering that matters.
+    if let Some(dir) = path.parent() {
+        etymon_storage::sync_filesystem(dir)?;
+    }
+
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(&frame)?;
     file.sync_data()?;

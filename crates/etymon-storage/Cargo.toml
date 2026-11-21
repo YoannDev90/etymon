@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+libc = "0.2"
 
 # Workspace lints cannot be inherited and overridden at once, so they are spelled
 # out here with the one difference: this crate may use `unsafe`.

@@ -84,3 +84,8 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   stay). `etymon daemon --stop` asks it to leave now.
 - A connection that fails is the client's problem, not the daemon's: `serve` logs and
   carries on, and a client that hangs up before the answer is ignored.
+- Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
+  fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
+  the entry, so the objects are durable before the entry that names them. `atomic_write`
+  with its two fsyncs is for files that are not backed by the object store and are not
+  in a batch: the repository header, a workspace's state.

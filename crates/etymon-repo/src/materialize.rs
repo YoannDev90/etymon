@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use etymon_core::oid::Oid;
 use etymon_core::tree::EntryMode;
-use etymon_storage::atomic_write;
+use etymon_storage::atomic_write_relaxed;
 
 use crate::Error;
 use crate::worktree::{ObjectStore, flatten};
@@ -63,7 +63,7 @@ fn write_tree(
             EntryMode::Gitlink => return Err(Error::UnsupportedMode(EntryMode::Gitlink)),
             mode => {
                 let content = store.read_blob(entry.oid)?;
-                atomic_write(&path, &content)?;
+                atomic_write_relaxed(&path, &content)?;
                 let permissions = if mode == EntryMode::Executable {
                     0o755
                 } else {

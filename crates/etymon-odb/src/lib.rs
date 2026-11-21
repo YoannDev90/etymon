@@ -11,7 +11,7 @@ use etymon_core::error::Error as CoreError;
 use etymon_core::hash::{decode_object, encode_object, hash_payload};
 use etymon_core::object::{Object, ObjectType};
 use etymon_core::oid::Oid;
-use etymon_storage::atomic_write;
+use etymon_storage::atomic_write_relaxed;
 
 /// Errors from the object database.
 #[derive(Debug, thiserror::Error)]
@@ -93,7 +93,7 @@ impl ObjectDb {
         if self.contains(oid) {
             return Ok(oid);
         }
-        atomic_write(&self.path_for(oid), &encode_object(kind, payload))?;
+        atomic_write_relaxed(&self.path_for(oid), &encode_object(kind, payload))?;
         Ok(oid)
     }
 

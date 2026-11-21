@@ -374,6 +374,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "etymon-core",
+ "etymon-storage",
  "tempfile",
  "thiserror",
  "uuid",
@@ -435,6 +436,7 @@ version = "0.0.0"
 name = "etymon-storage"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "tempfile",
 ]
 
