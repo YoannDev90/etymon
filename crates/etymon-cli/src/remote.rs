@@ -51,6 +51,33 @@ pub fn dirty(since: u64) -> Option<(i64, u64, BTreeSet<Vec<u8>>)> {
     }
 }
 
+/// Hands the stamps to the daemon, which owns the index.
+///
+/// Without a daemon there is nobody to write it: the file stays as the last daemon
+/// left it, and a commit that finds no usable stamps scans. A record that fails is
+/// not worth failing a commit over, because the index is a cache.
+pub fn record(index: &etymon_repo::Index, watcher: Option<(i64, u64)>) -> Result<()> {
+    let Some(socket) = socket() else {
+        return Ok(());
+    };
+    let request = Request::Record {
+        stamps: index.encode(),
+        watcher,
+    };
+    match etymon_daemon::call(&socket, &request) {
+        Ok(Response::Recorded) => Ok(()),
+        Ok(Response::Error(message)) => {
+            eprintln!("etymon: the index was not written: {message}");
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!("etymon: the index was not written: {error}");
+            Ok(())
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
 /// Appends an entry, through the daemon when one is running.
 pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
     let Some(socket) = socket() else {

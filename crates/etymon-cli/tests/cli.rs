@@ -1248,16 +1248,17 @@ fn a_second_daemon_refuses_to_start() {
 }
 
 #[test]
-fn the_root_commit_keeps_a_stat_index() {
+fn the_daemon_keeps_the_stat_index() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     assert!(run(root, &["init"]).status.success());
+    let daemon = start_daemon(root);
 
     fs::write(root.join("a.txt"), b"one\n").expect("write");
     assert!(run(root, &["commit", "-m", "first"]).status.success());
     assert!(
         root.join(".etymon/index").is_file(),
-        "a commit from the root should leave a stat index"
+        "the daemon should leave a stat index"
     );
 
     let second = run(root, &["commit", "-m", "second"]);
@@ -1276,6 +1277,25 @@ fn the_root_commit_keeps_a_stat_index() {
         "{}",
         String::from_utf8_lossy(&third.stdout)
     );
+
+    drop(daemon);
+}
+
+#[test]
+fn a_commit_without_a_daemon_leaves_the_index_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    // The index belongs to the daemon: nobody else writes it, so a repository that
+    // never runs one has none, and every commit reads what it needs.
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    assert!(!root.join(".etymon/index").exists());
+
+    let second = run(root, &["commit", "-m", "second"]);
+    assert!(second.status.success());
+    assert!(String::from_utf8_lossy(&second.stdout).contains("nothing to commit"));
 }
 
 #[test]

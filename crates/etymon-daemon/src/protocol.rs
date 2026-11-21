@@ -52,6 +52,13 @@ pub enum Request {
     },
     /// Ask whether the tree is being watched, and from which version.
     Watching,
+    /// Hand the daemon a fresh set of stamps for the index it owns.
+    Record {
+        /// The encoded index, without a watcher marker.
+        stamps: Vec<u8>,
+        /// The watcher instance and version the stamps were taken under.
+        watcher: Option<(i64, u64)>,
+    },
     /// Stop the daemon.
     Shutdown,
 }
@@ -92,6 +99,8 @@ pub enum Response {
     Holders(Vec<Holder>),
     /// The daemon is stopping.
     Bye,
+    /// The stamps were written.
+    Recorded,
     /// The watcher's identity and version, and no paths.
     Watching {
         /// When the watch started, in seconds since the epoch.
@@ -163,6 +172,14 @@ impl Request {
                 block.push("request", "watching")?;
                 Vec::new()
             }
+            Self::Record { stamps, watcher } => {
+                block.push("request", "record")?;
+                if let Some((started, version)) = watcher {
+                    block.push("started", started.to_string())?;
+                    block.push("version", version.to_string())?;
+                }
+                stamps.clone()
+            }
             Self::Shutdown => {
                 block.push("request", "shutdown")?;
                 Vec::new()
@@ -207,6 +224,18 @@ impl Request {
                 since: number(&block, "since")?,
             },
             "watching" => Self::Watching,
+            "record" => Self::Record {
+                stamps: body.to_vec(),
+                watcher: match (block.get("started"), block.get("version")) {
+                    (Some(started), Some(_)) => Some((
+                        started
+                            .parse()
+                            .map_err(|_| Error::Malformed("started".to_string()))?,
+                        number(&block, "version")?,
+                    )),
+                    _ => None,
+                },
+            },
             "shutdown" => Self::Shutdown,
             other => return Err(Error::Malformed(format!("unknown request {other:?}"))),
         })
@@ -242,6 +271,7 @@ impl Response {
                     );
                 }
             }
+            Self::Recorded => block.push("response", "recorded")?,
             Self::Watching { started, version } => {
                 block.push("response", "watching")?;
                 block.push("started", started.to_string())?;
@@ -310,6 +340,7 @@ impl Response {
                 }
                 Self::Holders(holders)
             }
+            "recorded" => Self::Recorded,
             "watching" => Self::Watching {
                 started: block
                     .get("started")

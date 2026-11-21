@@ -276,6 +276,30 @@ it is the only change so far that makes the cost stop growing with the size of t
 tree. What is left is the commit itself: folding the entries into trees, writing the
 objects, appending the entry. None of that depends on which files changed.
 
+### The index belongs to the daemon
+
+`etyemond` writes `.etymon/index`; a commit hands it the stamps it took. The reason is
+not the write, it is the marker: only the process that owns the watch can say a set of
+stamps was taken under it, and a client that wrote its own marker could vouch for a
+watch it never had.
+
+Two prices, both measured at 5000 files:
+
+| | Before | After |
+|---|---|---|
+| with a daemon | 24.8 ms | 27.9 ms |
+| without a daemon | 50.8 ms | 129.5 ms |
+
+The first is the round trip that carries the index — 270 KB — plus the decode on the
+daemon's side. The second is the whole point of the change: nobody else writes the
+file, so a repository that never runs a daemon never has an index, and every commit
+reads every file it names. At 1000 files the same two rows read 16.1 → 16.6 and
+21.0 → 41.8.
+
+If the no-daemon number matters more than the marker, the fix is to let the client
+write the index while holding the log's segment lock, which is the only thing that
+makes the daemon a single writer in the first place.
+
 The saving only holds while the watch has been continuous. The index records the
 watcher's start time and version; a commit that finds a different start time — a
 restarted daemon — or an overflowed watcher, scans the tree as it always did. So does

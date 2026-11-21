@@ -75,3 +75,6 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   the pair it was built under; when the pair no longer matches — restarted daemon,
   overflowed watcher, no daemon — the commit scans instead. Both paths must produce
   the same tree, which is what the tests compare.
+- The daemon owns `.etymon/index`: clients send stamps with `Record`, and only the
+  daemon writes the file, because only it can attest the watcher marker the stamps
+  were taken under. Without a daemon nothing writes the index, and commits scan.

@@ -55,7 +55,7 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
         _ => None,
     };
 
-    let (changes, stats) = match dirty {
+    let (changes, stats, marker) = match dirty {
         Some((started, version, mut paths)) => {
             // A stamp taken in this same second is not trustworthy either way.
             paths.extend(
@@ -66,20 +66,16 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
             );
             let (changes, scan) =
                 diff_watching(repo.root(), base_tree, repo.objects(), &known, &paths)?;
-            let mut stats = scan.index;
-            stats.set_watcher(Some((started, version)));
-            (changes, stats)
+            (changes, scan.index, Some((started, version)))
         }
         None => {
             let (changes, scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
-            let mut stats = scan.index;
-            stats.set_watcher(watching);
-            (changes, stats)
+            (changes, scan.index, watching)
         }
     };
 
     if changes.is_empty() {
-        stats.write(&index)?;
+        remote::record(&stats, marker)?;
         println!("nothing to commit");
         return Ok(());
     }
@@ -119,7 +115,7 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
         ],
     };
     remote::append(&mut log, entry)?;
-    stats.write(&index)?;
+    remote::record(&stats, marker)?;
     println!("{commit_oid}");
     Ok(())
 }

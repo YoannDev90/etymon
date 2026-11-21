@@ -188,3 +188,34 @@ fn an_expired_lease_stops_protecting() {
 
     stop(&socket, handle);
 }
+
+#[test]
+fn the_daemon_writes_the_index_and_checks_the_marker() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+    let mut daemon = etymon_daemon::Daemon::open(&repo).expect("open");
+
+    let stamps = etymon_repo::Index::default().encode();
+
+    // A marker from some other watch is not this daemon's to vouch for.
+    let stranger = daemon.handle(Request::Record {
+        stamps: stamps.clone(),
+        watcher: Some((1, 9)),
+    });
+    assert!(matches!(stranger, Response::Recorded));
+    let written = etymon_repo::Index::read(&repo.index_path());
+    assert_eq!(written.watcher(), None, "a stranger's marker was kept");
+
+    let Response::Watching { started, version } = daemon.handle(Request::Watching) else {
+        panic!("no watcher");
+    };
+    assert!(version <= 1);
+
+    let recorded = daemon.handle(Request::Record {
+        stamps,
+        watcher: Some((started, 7)),
+    });
+    assert!(matches!(recorded, Response::Recorded));
+    let written = etymon_repo::Index::read(&repo.index_path());
+    assert_eq!(written.watcher(), Some((started, 7)));
+}

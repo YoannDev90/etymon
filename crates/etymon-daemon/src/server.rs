@@ -7,10 +7,10 @@
 use std::fs;
 use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use etymon_log::{Entry, Log, Operation};
-use etymon_repo::Repo;
+use etymon_repo::{Index, Repo};
 
 use crate::Error;
 use crate::frame;
@@ -24,6 +24,7 @@ pub struct Daemon {
     log: Log,
     leases: Leases,
     watcher: Option<Watcher>,
+    index: PathBuf,
     stopping: bool,
 }
 
@@ -42,6 +43,7 @@ impl Daemon {
             log: Log::open_writer(repo.log_dir())?,
             leases: Leases::default(),
             watcher,
+            index: repo.index_path(),
             stopping: false,
         })
     }
@@ -69,6 +71,10 @@ impl Daemon {
                 }
             }
             Request::Holders => Response::Holders(self.leases.holders()),
+            Request::Record { stamps, watcher } => match self.record(&stamps, watcher) {
+                Ok(()) => Response::Recorded,
+                Err(error) => Response::Error(error.to_string()),
+            },
             Request::Watching => match &self.watcher {
                 Some(watcher) => {
                     let snapshot = watcher.snapshot(u64::MAX);
@@ -122,6 +128,23 @@ impl Daemon {
             Ok(()) => Response::Appended,
             Err(error) => Response::Error(error.to_string()),
         }
+    }
+
+    /// Writes the stamps the client took.
+    ///
+    /// The client can say what it read; only the daemon can say whether the watch
+    /// those stamps were taken under is still its own, so the marker is checked
+    /// here and dropped when it does not hold.
+    fn record(&self, stamps: &[u8], watcher: Option<(i64, u64)>) -> Result<(), Error> {
+        let mut index = Index::decode(stamps)?;
+        let attested = watcher.filter(|(started, _)| {
+            self.watcher
+                .as_ref()
+                .is_some_and(|running| running.started() == *started)
+        });
+        index.set_watcher(attested);
+        index.write(&self.index)?;
+        Ok(())
     }
 
     fn connection(&mut self, stream: UnixStream) -> Result<(), Error> {
