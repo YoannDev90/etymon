@@ -187,6 +187,19 @@ Same shape as the workspace: nothing at 200 files, half the commit at 1000, 58% 
 at 5000. The two paths share `scan_files_reusing` and the `Stats` codec, so there is
 one place where a stamp is trusted and one place where it is written.
 
+Where the rest of the 54 ms goes at 5000 files, timed from the outside:
+
+| Command | Time | What it contains |
+|---|---|---|
+| `commit` with nothing changed, index intact | 37.3 ms | stat every file, read a 637 KB index, flatten the base tree, rewrite the index |
+| `commit` with nothing changed, index deleted | 114.1 ms | the same, plus reading and hashing 5000 files |
+| `commit` with one file changed | 54.7 ms | the first, plus folding the tree and appending the log |
+
+So 77 ms of reading went away, and what is left is a scan that costs 37 ms without
+touching a single file. Flattening the base tree and rewriting a 637 KB index on
+every commit is the next thing to attack, and both want the same answer: a path
+index that the tree operations read instead of rebuilding.
+
 ## What is not measured
 
 - **Memory.** `hyperfine` reports wall time. Peak resident size needs a different
