@@ -1,6 +1,6 @@
 [package]
 name = "etymon-cli"
-description = "Command-line interface and the `etymon` binary"
+description = "The etymon command line"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,9 +8,18 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[lints]
-workspace = true
-
 [[bin]]
 name = "etymon"
 path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+etymon-core = { path = "../etymon-core" }
+etymon-repo = { path = "../etymon-repo" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

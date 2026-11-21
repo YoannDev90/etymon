@@ -185,6 +185,21 @@ impl Repo {
         })
     }
 
+    /// Finds the repository containing `start` and opens it.
+    pub fn discover(start: &Path) -> Result<Self, Error> {
+        let start = if start.is_absolute() {
+            start.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(start)
+        };
+        for dir in start.ancestors() {
+            if Self::metadata_dir(dir).join("repo").is_file() {
+                return Self::open(dir);
+            }
+        }
+        Err(Error::NotARepository(start))
+    }
+
     /// Opens an existing repository.
     pub fn open(root: &Path) -> Result<Self, Error> {
         let meta = Self::metadata_dir(root);

@@ -11,6 +11,8 @@ repository = "https://github.com/YoannDev90/etymon"
 authors = ["YoannDev90"]
 
 [workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v7"] }
 
