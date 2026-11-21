@@ -8,8 +8,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[lints]
-workspace = true
-
+# Workspace lints cannot be inherited and overridden at once, so they are spelled
+# out here with the one difference: this crate may use `unsafe`.
 [lints.rust]
 unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+all = "warn"

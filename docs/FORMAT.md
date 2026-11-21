@@ -1,0 +1,222 @@
+# etymon on-disk format
+
+Normative specification, format version 1. Anything that writes bytes to a
+repository must follow this document. The wire protocol is specified separately.
+
+## 1. Scope
+
+This document defines the repository header, the object encoding, object
+identity, and the encoding of log entries. It does not define the wire protocol,
+the semantic index artifacts, or the workspace overlay on disk.
+
+## 2. Conventions
+
+- All integers are little-endian.
+- `varint` is unsigned LEB128: seven bits per byte, low bits first, high bit set
+  on every byte but the last. Values must be encoded in the shortest form.
+- An object ID (`oid`) is 32 bytes.
+- Text is UTF-8. Path components and tree entry names are raw bytes and are not
+  required to be UTF-8.
+- Encoding is canonical: one logical value has exactly one byte representation.
+  No maps unless sorted, no floating point, no locale-dependent formatting.
+- A decoder must reject any input that is not canonical.
+
+## 3. Object identity
+
+```
+oid = BLAKE3( type || varint(payload_len) || payload )
+```
+
+`type` is one byte:
+
+| value | type   |
+| ----- | ------ |
+| 1     | blob   |
+| 2     | tree   |
+| 3     | commit |
+| 4     | tag    |
+
+The type and the length are hashed with the payload, so a blob and a tree with
+identical payloads never collide. The length is the payload length, excluding
+the type byte and the length itself.
+
+A stored object file contains **exactly the hashed bytes**: the type byte, the
+varint length, then the payload. Verifying an object is therefore a single hash
+of the file content, and the length is checked against the file size.
+
+The hash algorithm is recorded in the repository header. Changing it is a format
+version change, never a silent switch.
+
+### Display
+
+An oid is displayed as 64 lowercase hex characters. Interfaces may truncate it
+to 16 characters for readability, but the full value is the identity.
+
+## 4. Blob
+
+The payload is the file content, byte for byte. No transformation, no
+normalization, no line-ending conversion.
+
+## 5. Tree
+
+The payload is a sequence of entries with no count prefix; decoding stops at the
+end of the payload.
+
+```
+entry  = mode name NUL oid
+mode   = 1 byte
+name   = 1*255 byte, no NUL, no "/", not "." and not ".."
+oid    = 32 bytes
+```
+
+| mode | meaning              |
+| ---- | -------------------- |
+| 0    | regular file, 0644   |
+| 1    | executable, 0755     |
+| 2    | symbolic link        |
+| 3    | gitlink (submodule)  |
+| 4-255 | reserved, reject    |
+
+Entries are sorted by `name`, compared as unsigned bytes. Names are unique. A
+tree with no entries is valid and encodes as an empty payload; it is the root of
+an empty repository.
+
+A symlink's payload is the target path, stored as a blob.
+
+## 6. Header blocks
+
+Commits, tags and log entries share one encoding: a header block followed by an
+optional body.
+
+```
+header-block = *( header LF )
+header       = key ":" SP value
+key          = 1*( %x61-7A / %x30-39 / "-" )      ; lowercase letters, digits, dash
+value        = *VCHAR *( LF SP *VCHAR )            ; continuation lines start with one space
+body         = *OCTET                              ; everything after the blank line
+```
+
+Rules:
+
+- Lines end with a single `LF`. `CR` is not allowed.
+- No trailing whitespace on any line.
+- A value that spans lines is emitted with every continuation line prefixed by
+  exactly one space. A parser joins them back with `LF`, dropping the prefix.
+- The header block ends at the first empty line. Everything after it is the body,
+  preserved verbatim.
+- Unknown keys are preserved, in their original order, and re-emitted unchanged.
+  This is what makes commit metadata cheap to extend and the Git round-trip exact.
+- Required keys come first, in the order given below; unknown keys follow in
+  their original order.
+
+### 6.1 Commit
+
+```
+tree: <oid hex>
+parent: <oid hex>          ; zero or more, in order
+author: <identity>
+committer: <identity>
+<unknown headers>
+<blank line>
+<message, verbatim>
+```
+
+`identity` is `Name <email> <unix-seconds> <tz>`, for example
+`Ada <ada@example.com> 1795000000 +0100`. The timezone is `+HHMM` or `-HHMM`.
+
+`tree`, `author` and `committer` are required. `parent` may repeat. A commit
+with no parent is a root commit.
+
+### 6.2 Tag
+
+```
+object: <oid hex>
+type: blob | tree | commit | tag
+tag: <name>
+tagger: <identity>
+<unknown headers>
+<blank line>
+<message, verbatim>
+```
+
+### 6.3 Log entry
+
+```
+entry: 1
+id: <128-bit hex>
+actor: <principal id>
+epoch: <u64>
+sequence: <u64>
+time: <unix-seconds>
+<blank line>
+<one line per operation>
+```
+
+Each operation is one line, `op: <name> <key>=<value> ...`, with the field order
+fixed per operation type. Oids are hex. Example:
+
+```
+op: change.created change=0192f0c1a2b3c4d5e6f708192a3b4c5d base=ab12...
+op: ref.updated name=refs/heads/main old=cd34... new=ef56...
+```
+
+A log entry is valid only if every operation in it is understood by the reader;
+unknown operations are never skipped.
+
+## 7. Repository header
+
+`.etymon/repo` is a header block:
+
+```
+etymon: 1
+hash: blake3
+id: <uuidv7 hex>
+created: <unix-seconds>
+```
+
+`etymon` is the format version. A reader refuses a repository whose major version
+it does not implement. Unknown keys are preserved.
+
+## 8. Limits
+
+| limit                     | value      |
+| ------------------------- | ---------- |
+| maximum object payload    | 1 GiB      |
+| maximum tree entry name   | 255 bytes  |
+| maximum header block      | 1 MiB      |
+| maximum tree entries      | 2^32 - 1   |
+
+A decoder that exceeds a limit returns an error rather than allocating.
+
+## 9. Validation
+
+`fsck` checks, at minimum:
+
+- every object file hashes to the oid it is stored under;
+- every tree is sorted, has unique names, and uses only known modes;
+- every tree entry's oid resolves to an object of the expected type;
+- every commit's tree and parents resolve, and no commit is conflicted;
+- every header block is canonical.
+
+## 10. Test vectors
+
+Golden vectors live in `crates/etymon-core/tests/vectors/`. They are produced by
+the encoder and checked in, so that a change in encoding fails a test instead of
+silently altering every repository. Each vector is a pair: a description, the
+exact bytes as hex, and the resulting oid.
+
+The vectors cover, at least: the empty blob, a small blob, the empty tree, a tree
+with mixed modes and a nested entry, a root commit, a merge commit with two
+parents, a commit carrying an unknown header, a signed commit with a multi-line
+`gpgsig`, and a log entry with two operations.
+
+## 11. Compatibility rules
+
+- The format version and the hash algorithm are fixed per repository, not per
+  object.
+- A new object type is a format version change. A reader never guesses at an
+  unknown type.
+- New commit, tag and log-entry fields are additive: they appear as unknown
+  headers or unknown operations. Headers survive; operations do not.
+- Unknown log operations make an entry unreadable by design, which is why a new
+  operation may only be written once every node understands it.
