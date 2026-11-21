@@ -1,203 +1,90 @@
 # etymon
 
-**Version control that understands your code.**
+**Version control built for agents working on very large repositories.**
 
-Etymon is a version control system built on a simple idea: a diff should tell you
-what changed in your code, not which lines moved. It stores objects by content
-hash, walks history through a compact commit DAG, and — unlike line-based tools —
-tracks symbols and structure, so a function that moved to another file or was
-renamed is still recognized as the same function.
+Etymon is an alternative to Git for one specific, growing workload: AI agents
+reading, navigating and reasoning about codebases that are too large to hold in
+context. It keeps the parts of Git's model that are good — a content-addressed
+object store and a commit DAG — and adds the layer Git never had: fast, shared,
+semantic indexes that an agent can query in milliseconds.
 
 The name comes from philology: an *etymon* is the ancestral form of a word, the
-root that later forms descend from. That is what Etymon tries to preserve for your
-codebase — lineage, not just snapshots.
+root that later forms descend from. Etymon keeps track of where code came from.
 
-## Why
+## The problem
 
-Line-based version control answers the wrong question. It tells you that 40 lines
-were deleted in one file and 40 added in another; it does not tell you that a
-function was moved. It reports a rename as a delete plus an add and guesses
-afterwards. It treats a reordered pair of independent blocks as a total rewrite.
-It has no notion of a symbol, a call site, or an import, so it cannot answer
-"what breaks if I change this signature?".
+An agent working on a large repository asks questions Git answers badly:
 
-Etymon keeps the parts of Git's model that are genuinely good — a content-addressed
-object store and a directed acyclic graph of commits — and rebuilds the layers
-above them around structure rather than lines.
+| Question | Git today |
+| --- | --- |
+| Where is this function defined? | `grep`, then disambiguate by hand |
+| Who calls it? | `grep`, with false positives |
+| What breaks if I change this signature? | nothing answers this |
+| What changed semantically on this branch? | a line diff, thousands of lines long |
+| Where did this function move to? | `git log --follow`, reconstructed after the fact |
+
+Worse, every answer starts from cold. The expensive derived data Git does have —
+the commit graph, the changed-path Bloom filters — is rebuilt per clone, never
+shared, and locked while it is written. Ten agents on the same monorepo each pay
+for it again.
+
+## The idea: shared sidecar indexes
+
+Etymon never writes to your repository. It reads it, and publishes its derived
+data — commit graph, symbol graph, chunk manifests, path filters — into a
+**content-addressed sidecar store**, keyed by commit object ID.
+
+Because an index for commit `X` is a pure function of `X`:
+
+- **Nothing to coordinate.** Immutable artifacts, no locks, no staleness races,
+  no "index is locked by another process".
+- **Shared by construction.** Two clones, ten agents, CI and a laptop all resolve
+  the same commit to the same index. The store is global and keyed only by commit
+  OID, so forks share it too.
+- **Invisible to Git.** No new files in `.git`, no rewritten refs, no format
+  migration. Your repository stays a normal repository; delete the sidecar and
+  nothing breaks.
+
+Cold start becomes a lookup instead of a full history walk. That is the whole
+trick: an agent should never pay twice for an index that already exists.
+
+## What an agent gets
+
+*Illustrative — this interface is a target, not an implementation.*
+
+```console
+$ etymon index --fetch              # reuse a published index, build only what is missing
+$ etymon where parse_config --json  # definition sites, resolved
+$ etymon calls Config::load --json  # call sites, with a certainty level
+$ etymon impact --symbol Config::load --json
+$ etymon changed --since origin/main --semantic
+```
+
+Machine-readable by default, stable schema, bounded output. Built to be called in
+a loop by a model, not read by a human.
 
 ## Design principles
 
-- **The object store is a trait, not a directory layout.** Loose objects, packfiles
-  and chunked storage are interchangeable backends from day one.
-- **The semantic layer is derived and optional.** If a parser fails or a file type
-  is unsupported, the VCS keeps working. Semantics are an accelerator, never a
-  prerequisite.
-- **Every cache is keyed by content hash and versioned.** A parser upgrade must
-  never silently reuse stale results.
-- **Writes are atomic.** Temporary file, `fsync` the file, `rename`, `fsync` the
-  directory. No operation leaves a half-written repository behind.
-- **Measure, do not assume.** Every optimization lands with a benchmark and a
-  baseline, or it does not land.
-
-## Architecture
-
-| Crate | Role |
-| --- | --- |
-| `etymon-core` | `Blob`, `Tree`, `Commit`, `Tag`; hashing; canonical serialization |
-| `etymon-odb` | Object database backends: loose objects, packfiles, chunked storage |
-| `etymon-storage` | Content-defined chunking, compression, `mmap`, reflink, durability |
-| `etymon-refs` | References, `packed-refs`, reflog, ref transactions |
-| `etymon-index` | Worktree index (staging area) with a stat cache |
-| `etymon-graph` | In-memory commit DAG: compact CSR layout, generation numbers, LCA, filters |
-| `etymon-diff` | Text diff, rename detection, permutation detection, three-way merge |
-| `etymon-semantic-api` | `SemanticExtractor` / `SemanticProvider` traits; keeps `diff` and `semantic` decoupled |
-| `etymon-semantic` | Extractors, symbol and link graph, content-addressed cache, impact analysis |
-| `etymon-repo` | Ties refs, object database and index into a single repository handle |
-| `etymon-cli` | Command-line interface, `fsck`, semantic queries, benchmarks |
-
-`etymon-semantic-api` exists so that `etymon-diff` can consume semantic information
-through a trait object without depending on `etymon-semantic`, and vice versa.
-
-## Roadmap
-
-### Phase 1 — Object core, DAG and integrity
-
-The foundation: deterministic, memory-safe, and boring.
-
-- **Content-addressed objects.** Clear enums for `Blob`, `Tree`, `Commit` and `Tag`,
-  with explicit serialization and a modern cryptographic hash. The hash algorithm
-  and the hash domain (type tag plus length prefix) are fixed by the on-disk format
-  version, not hardcoded at call sites.
-- **Canonical form.** Tree entries are sorted by a documented, tested rule. Object
-  IDs are newtypes over fixed-size byte arrays, validated at every parse boundary.
-- **Commit DAG and refs.** Symbolic `HEAD`, `refs/heads/*`, `refs/tags/*`, a strict
-  ref-name grammar, `packed-refs`, and a reflog from the start — it is the only
-  undo you will have.
-- **Staging index.** A compact, sorted index that also records file stat data
-  (size, mtime, inode), including the "racily clean" case where a file's mtime
-  matches the index's. Without this, `status` rehashes the whole worktree on every
-  run.
-- **Atomic writes.** Temp file, `fsync`, atomic `rename`, directory `fsync`, and a
-  lockfile with stale-lock recovery. On Windows, an equivalent replace primitive.
-- **Commands.** `init`, `hash-object`, `cat-file`, `write-tree`, `commit-tree`,
-  `log`, `branch`, a read-only `checkout`, and `fsck`.
-- **Integrity checking.** `fsck` verifies that every object's content matches its
-  name, that trees are well-formed and uniquely named, that refs point at existing
-  objects, and reports unreachable objects.
-- **Tests.** Property-based round-trip tests for every serializer, golden vectors
-  for the object format, and fuzzing on all parsers. Parsers are the primary attack
-  surface of a VCS.
-
-*Exit criteria:* `fsck` passes on a repository imported from a real project, and
-`status` on a large worktree stays interactive.
-
-### Phase 2 — Low-level optimizations: storage, OS, and graph traversal
-
-Each item here is an experiment with a measurable outcome, not a default.
-
-- **Content-defined chunking.** FastCDC with a fixed gear-table seed so chunk
-  boundaries are identical across machines. Chunk before compressing. Small blobs
-  below a threshold are stored inline. Each chunked blob needs an immutable
-  manifest object mapping it to ordered chunk IDs and lengths. Evaluate whether
-  chunking replaces delta compression rather than adding to it.
-- **Compression.** `zstd`, with a dictionary trained on the repository's own small
-  objects. This is the highest-leverage win for repositories full of small files.
-  Already-compressed content is detected and stored as-is.
-- **Memory-mapped reads.** Read-only `mmap` for hashing and scanning, with
-  `madvise(MADV_SEQUENTIAL)` on large files, and a documented SIGBUS hazard when
-  a file is truncated concurrently. Benchmarked against a reused read buffer,
-  because `mmap` is not always faster on page-cached data.
-- **Copy-on-write materialization.** `FICLONE` first, then `copy_file_range`, then
-  a plain copy. Gains are filesystem-dependent, so this is benchmarked on ext4,
-  btrfs and XFS.
-- **Durability.** No general-purpose write-ahead log. Operations compute a new
-  state, write one file, `fsync`, and `rename`. The rare multi-file operation (ref
-  plus reflog) gets a small checksummed journal with a recovery pass at startup.
-- **In-memory DAG.** A commit-graph equivalent: `u32` node indices, CSR parent
-  layout, and generation numbers (corrected commit date) so `merge-base` and
-  `--contains` stop being linear. The graph is built once and then memory-mapped.
-- **Bloom filters.** Changed-path filters per commit, built against the first
-  parent, used to prune history during path and symbol searches. Renames are
-  recorded under both the old and the new path. Measured against plain tree walks
-  before being adopted.
-
-*Exit criteria:* each optimization has a before/after benchmark on at least one
-large real repository, and anything that does not pay for itself is removed.
-
-### Phase 3 — Semantic layer, structural tracking, and diff/merge
-
-This is the part that makes Etymon different, and the part most likely to consume
-the project. It is deliberately last.
-
-- **`SemanticExtractor` trait.** `extract(path, content) -> Result<Document, Error>`,
-  registered by file type or content sniffing. Results are cached under
-  `(extractor_id, extractor_version, blob_oid)`. The version component is not
-  optional: without it, upgrading a parser silently poisons the cache.
-- **Incremental extraction.** A tree's semantic summary is derived from its
-  children, so it is cached by tree object ID and recomputed only for the files
-  that changed between two revisions.
-- **Moved and modified functions.** Two mechanisms, because one is not enough: an
-  exact structural fingerprint (Merkle hash over a normalized AST) catches moves
-  without changes, while token-sequence similarity catches moves with edits.
-  Normalization is stated explicitly — comments and formatting are removed;
-  literals and identifiers are not silently rewritten.
-- **Rename detection.** Combine content similarity, structural similarity,
-  directory proximity, and lineage evidence, instead of relying on a text diff
-  after the fact.
-- **Syntactic noise and permutations.** Whitespace, comment-only changes, and
-  reordered independent blocks are reported separately from real edits, always
-  visibly and never silently. Both views remain available.
-- **Semantic link graph.** Entities (file, module, function, type) and relations
-  (`Defines`, `Calls`, `Imports`, …) with a hard distinction between certain edges
-  (resolved by a compiler or type checker) and probable edges (name-based
-  heuristics). Syntax-only extraction gives definitions and heuristic references;
-  real resolution for Rust comes from `ra_ap_*` or `stack-graphs`.
-- **Impact analysis.** The defensible killer feature: given a signature change,
-  which call sites, modules and tests are affected. Exposed as a query, not as a
-  diff heuristic.
-- **Semantic conflict warnings.** "Both branches changed this function's
-  signature" is useful. Full semantic three-way merge is not attempted here.
-
-*Exit criteria:* measured precision and recall on a hand-labelled dataset of real
-renames and moves, mined from `git log --follow` and verified manually. Without
-ground truth, "better than Git" is an unfalsifiable claim.
-
-### Phase 4 — Measurement, benchmarks, and iteration
-
-- **Micro-benchmarks.** `criterion` for timing and `iai-callgrind` for instruction
-  counts. Instruction counts gate regressions in CI because wall-clock time on
-  shared runners is noise.
-- **End-to-end scenarios.** Repositories with many small files, large binaries
-  edited in the middle, and deep histories with crossing branches. Real corpora,
-  not toys.
-- **Baselines.** Every result is compared against the previous commit and against
-  `git` itself (`hyperfine`). A baseline-free optimization is not an optimization.
-- **Resources.** Peak RSS (`dhat`, `heaptrack`), logical and physical disk usage
-  (physical matters once reflinks are involved), and cold-cache versus warm-cache
-  runs.
-- **Environments.** At least two filesystems, since chunking, reflink and
-  compression gains all depend on the underlying storage.
+- **Read Git, do not replace it (yet).** Etymon indexes existing repositories
+  without converting them. A standalone object store is a later phase, not a
+  prerequisite for being useful.
+- **Derived data is a pure function of content.** Same commit, same index,
+  everywhere.
+- **Semantic analysis is optional.** If a parser fails, queries fall back to
+  syntax and text. Never a hard dependency.
+- **Every cache is versioned.** A parser upgrade must not silently reuse stale
+  results.
+- **Measure on real repositories.** Linux, Chromium, rust-lang/rust — or it does
+  not count.
 
 ## Status
 
-Early. The repository currently contains only this plan and a license. Phase 1 is
-next.
+Early. This repository contains a plan and a license. The read-only Git reader
+and the sidecar store come first.
 
-## Open decisions
+## Documentation
 
-- **On-disk format and Git compatibility.** Etymon will define its own versioned
-  format and provide a Git import/export converter, so that real repositories can
-  be used as test corpora without inheriting Git's format constraints.
-- **Hash function.** Fixed by the format version so that it can be changed with a
-  migration rather than a rewrite.
-- **Platform scope.** Linux first; the filesystem-specific optimizations are
-  documented as such.
-
-## Non-goals (for now)
-
-- Git wire protocol compatibility.
-- Semantic three-way merge.
-- Multi-language semantic extraction before Rust is excellent.
+- [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
 
 ## License
 
