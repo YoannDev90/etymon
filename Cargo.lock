@@ -187,6 +187,7 @@ dependencies = [
  "anyhow",
  "clap",
  "etymon-core",
+ "etymon-log",
  "etymon-repo",
  "tempfile",
 ]

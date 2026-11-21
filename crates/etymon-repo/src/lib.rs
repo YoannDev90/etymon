@@ -17,6 +17,7 @@ use etymon_storage::atomic_write;
 
 pub mod commit_builder;
 pub mod tree_builder;
+pub mod worktree;
 
 pub use commit_builder::create_commit;
 pub use tree_builder::{Change, PathChanges, TreeStore, fold};

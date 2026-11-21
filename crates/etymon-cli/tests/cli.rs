@@ -111,3 +111,123 @@ fn works_from_a_subdirectory() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+fn tree_of(root: &Path, commit: &str) -> String {
+    stdout(&run(root, &["cat-file", "-p", commit]))
+        .lines()
+        .find_map(|line| line.strip_prefix("tree: ").map(str::to_string))
+        .expect("tree header")
+}
+
+fn entry_line(root: &Path, tree: &str, name: &str) -> String {
+    stdout(&run(root, &["cat-file", "-p", tree]))
+        .lines()
+        .find(|line| line.ends_with(&format!(" {name}")))
+        .unwrap_or_else(|| panic!("no {name} in {tree}"))
+        .to_string()
+}
+
+#[test]
+fn commit_advances_main() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+
+    let first = run(root, &["commit", "-m", "first"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_commit = stdout(&first).trim().to_string();
+
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    let second = run(root, &["commit", "-m", "second"]);
+    assert!(second.status.success());
+    let second_commit = stdout(&second).trim().to_string();
+
+    let log = run(root, &["log"]);
+    assert!(log.status.success());
+    let text = stdout(&log);
+    assert!(text.contains("second"));
+    assert!(text.contains("first"));
+    assert!(text.contains(&second_commit));
+    assert!(text.contains(&first_commit));
+}
+
+#[test]
+fn only_changed_paths_are_rewritten() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/lib.rs"), b"pub fn a() {}\n").expect("write");
+    fs::write(root.join("top.txt"), b"top\n").expect("write");
+
+    let first = stdout(&run(root, &["commit", "-m", "first"]))
+        .trim()
+        .to_string();
+    let first_tree = tree_of(root, &first);
+
+    fs::write(root.join("top.txt"), b"top changed\n").expect("write");
+    let second = stdout(&run(root, &["commit", "-m", "second"]))
+        .trim()
+        .to_string();
+    let second_tree = tree_of(root, &second);
+
+    assert_ne!(first_tree, second_tree);
+    assert_eq!(
+        entry_line(root, &first_tree, "src"),
+        entry_line(root, &second_tree, "src"),
+        "the unchanged subtree must be reused"
+    );
+}
+
+#[test]
+fn nothing_to_commit_writes_no_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"same\n").expect("write");
+
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    let again = run(root, &["commit", "-m", "again"]);
+    assert!(again.status.success());
+    assert!(stdout(&again).contains("nothing to commit"));
+
+    let log = stdout(&run(root, &["log"]));
+    assert_eq!(log.matches("commit ").count(), 1);
+}
+
+#[test]
+fn branch_creates_and_lists() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let created = run(root, &["branch", "feature"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+
+    let listed = stdout(&run(root, &["branch"]));
+    assert!(listed.contains("main"));
+    assert!(listed.contains("feature"));
+
+    // Repeating the same request is a no-op, so retries are safe.
+    let duplicate = run(root, &["branch", "feature"]);
+    assert!(duplicate.status.success());
+    assert!(stdout(&duplicate).contains("already at"));
+
+    // Asking for a different target is a conflict, not a silent move.
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    assert!(run(root, &["commit", "-m", "second"]).status.success());
+    let moved = run(root, &["branch", "feature"]);
+    assert!(!moved.status.success());
+    assert!(String::from_utf8_lossy(&moved.stderr).contains("already exists"));
+}

@@ -16,6 +16,7 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 clap = { workspace = true }
 etymon-core = { path = "../etymon-core" }
+etymon-log = { path = "../etymon-log" }
 etymon-repo = { path = "../etymon-repo" }
 
 [dev-dependencies]
