@@ -73,6 +73,14 @@ above them around structure rather than lines.
 | `etymon-semantic-api` | `SemanticExtractor` / `SemanticProvider` traits; keeps `diff` and `semantic` decoupled |
 | `etymon-semantic` | Extractors, symbol and link graph, content-addressed cache, impact analysis |
 | `etymon-repo` | Ties refs, object database and index into a single repository handle |
+| `etymon-cas` | Content-addressed store: local cache and remote transport |
+| `etymon-log` | Replicated operation log: append, deterministic replay, snapshots |
+| `etymon-lease` | Fenced leases, sessions, expiry |
+| `etymon-control` | Daemon: log, refs, leases, authorization, GC epochs |
+| `etymon-client` | Agent SDK: overlay, local cache, offline buffer |
+| `etymon-workspace` | Workspace materialization: overlay, reflink, sandbox |
+| `etymon-transport` | Wire protocol between clients and the daemon |
+| `etymon-gc` | Epoch-based reachability and reclamation |
 | `etymon-cli` | Command-line interface, `fsck`, semantic queries, benchmarks |
 
 `etymon-semantic-api` exists so that `etymon-diff` can consume semantic information
@@ -92,9 +100,9 @@ Two consequences matter at scale:
   is content-addressed, a computed index can be published once and fetched by
   everyone else instead of rebuilt.
 - **They stay out of the way.** By default these artifacts live in a separate
-  cache or a shared remote, never inside `.git`. A classic repository stays a
-  classic repository: no new files, no rewritten refs, no format migration, and
-  deleting the sidecar leaves it intact.
+  store, never mixed into the source history. The repository stays clean: no
+  derived data in its history, no rewritten refs, and deleting the index store
+  leaves the source intact.
 
 Immutability is what makes sharing safe. There is nothing to lock, no staleness
 race, and no partial index to reason about: an artifact either exists for that
@@ -134,10 +142,76 @@ The foundation: deterministic, memory-safe, and boring.
   for the object format, and fuzzing on all parsers. Parsers are the primary attack
   surface of a VCS.
 
-*Exit criteria:* `fsck` passes on a repository imported from a real project, and
-`status` on a large worktree stays interactive.
+*Exit criteria:* `fsck` passes on a repository with a deep history, and `status`
+on a large worktree stays interactive.
 
-### Phase 2 — Low-level optimizations: storage, OS, and graph traversal
+### Phase 2 — Distributed control plane
+
+The authoritative mutable state is a replicated operation log. Branch tips,
+leases and GC epochs are views over that log, not files on disk; a branch update
+is an append, not a rename.
+
+Only a few things need agreement. Everything else stays commutative and outside
+the consensus path:
+
+| Replicated | Commutative |
+| --- | --- |
+| Branch tips, leases, GC epochs, attribution, quotas | Object writes, change creation, workspace creation, overlays, reads |
+
+- **Operation log.** Append, deterministic replay, snapshot and compaction.
+- **Fenced leases.** A lease carries a monotonic fence assigned by the log, and
+  every write carries its fence; storage rejects a stale one. A TTL alone is not
+  enough, because an agent whose lease expired has not necessarily stopped.
+- **Conflicts as values.** Two agents editing the same symbol produce a conflicted
+  change that both can see and resolve, instead of a lock failure or a lost
+  update.
+- **Offline first.** An agent can edit and commit without reaching the daemon and
+  synchronise later. This follows from an append-only log and change IDs generated
+  locally, and it makes partitions uneventful.
+- **Epoch-based collection.** An object is deleted only when it is unreachable
+  from every active epoch.
+- **Wire protocol, authentication, per-scope authorization.** Agents are untrusted
+  clients; they can never install code that runs on behalf of another agent.
+- **Failure model, written and tested.** Agent death, node death, partition, clock
+  skew.
+- **Deployment.** The log is replicated from day one but runs as a single-node
+  cluster first: same code path, cost of one local binary. Three or five nodes is
+  configuration, not a rewrite.
+
+*Exit criteria:* zero stale writes under a chaos test that pauses a node,
+partitions the cluster and kills agents mid-lease; leader failover under two
+seconds.
+
+### Phase 3 — Concurrent workspaces
+
+A worktree is a separate directory, not a separate repository: it shares the
+object store, the refs, the config and the hooks with every other checkout. That
+model does not survive a dozen agents on one codebase. Etymon replaces it with a
+workspace that is a value, not a directory:
+`workspace = (base_change, overlay, leases, sandbox_spec)`.
+
+Creating one is a metadata operation. The directory only appears when a process
+needs POSIX semantics, and then it is copy-on-write (`btrfs` subvolume,
+`overlayfs`, `reflink`) and disposable. Three planes stay separate: content
+(immutable, shared), workspace (a per-agent overlay), and coordination (leases,
+log, integration).
+
+An agent never needs a checkout to read or edit; it needs one only to execute.
+The loop is: query from the index, edit into the overlay, materialize a sandbox to
+run, commit a change, integrate with conflict prediction before the merge.
+
+- **Overlay.** A content-addressed delta plus a write-through cache for hot files.
+- **Materialization.** `btrfs` subvolume, `overlayfs` or `reflink`, with a plain
+  copy fallback, benchmarked per filesystem.
+- **Lazy fetch.** The base tree is fetched on demand and in batches.
+- **Early conflict detection.** At write time, from leases and from the semantic
+  graph, not at merge time.
+- **Disposable.** A crashed agent loses only its overlay.
+
+*Exit criteria:* workspace creation under 10 ms; status of an overlay under 50 ms
+regardless of tree size; a hundred concurrent workspaces with no global lock.
+
+### Phase 4 — Low-level optimizations: storage, OS, and graph traversal
 
 Each item here is an experiment with a measurable outcome, not a default.
 
@@ -176,10 +250,10 @@ Each item here is an experiment with a measurable outcome, not a default.
 *Exit criteria:* each optimization has a before/after benchmark on at least one
 large real repository, and anything that does not pay for itself is removed.
 
-### Phase 3 — Semantic layer, structural tracking, and diff/merge
+### Phase 5 — Semantic layer, structural tracking, and diff/merge
 
 This is the part that makes Etymon different, and the part most likely to consume
-the project. It is deliberately last.
+the project. It is deliberately late.
 
 - **`SemanticExtractor` trait.** `extract(path, content) -> Result<Document, Error>`,
   registered by file type or content sniffing. Results are cached under
@@ -214,7 +288,7 @@ the project. It is deliberately last.
 renames and moves, mined from `git log --follow` and verified manually. Without
 ground truth, "better than Git" is an unfalsifiable claim.
 
-### Phase 4 — Measurement, benchmarks, and iteration
+### Phase 6 — Measurement, benchmarks, and iteration
 
 - **Micro-benchmarks.** `criterion` for timing and `iai-callgrind` for instruction
   counts. Instruction counts gate regressions in CI because wall-clock time on
@@ -226,6 +300,9 @@ ground truth, "better than Git" is an unfalsifiable claim.
   concurrent readers against one store, and per-query latency at p50 and p99
   across repositories from 10⁵ to 10⁷ objects. An agent issuing thousands of
   narrow queries is a different load from a human running `git log` once.
+- **Distributed behaviour.** Lease acquisition at p99 under a hundred concurrent
+  agents, log append latency, leader failover time, and convergence after
+  concurrent operations.
 - **Baselines.** Every result is compared against the previous commit and against
   `git` itself (`hyperfine`). A baseline-free optimization is not an optimization.
 - **Resources.** Peak RSS (`dhat`, `heaptrack`), logical and physical disk usage
@@ -239,22 +316,32 @@ ground truth, "better than Git" is an unfalsifiable claim.
 Early. The repository currently contains a README, this plan and a license.
 Phase 1 is next.
 
+The scope for now is two deliverables: the `etymon` command-line interface and
+the `etymond` daemon. Everything else, including the review TUI, comes later.
+
 ## Open decisions
 
-- **On-disk format and Git compatibility.** Etymon will define its own versioned
-  format and provide a Git import/export converter, so that real repositories can
-  be used as test corpora without inheriting Git's format constraints.
+- **On-disk format.** Etymon defines its own versioned format from the start. Git
+  is an inspiration, not a compatibility target, and no import/export path is in
+  scope. A throwaway importer, outside the product, loads real repositories as
+  test corpora and as a source of labelled datasets.
+- **Consensus implementation.** An embedded replicated log (`openraft`) inside the
+  daemon rather than an external etcd, so the product stays a single binary. The
+  cluster starts at one node.
 - **Hash function.** Fixed by the format version so that it can be changed with a
   migration rather than a rewrite.
 - **Platform scope.** Linux first; the filesystem-specific optimizations are
   documented as such.
-- **Trust model for shared indexes.** A fetched artifact is untrusted input.
-  Decoders are fuzzed and an artifact is verified against the object ID it
-  declares; whether artifacts are signed is still open.
+- **Trust model.** Agents are untrusted clients of the daemon and are authorized
+  per scope. A fetched artifact is untrusted input: decoders are fuzzed and an
+  artifact is verified against the object ID it declares. Whether artifacts are
+  signed is still open.
 
 ## Non-goals (for now)
 
-- Git wire protocol compatibility.
+- Git compatibility of any kind, including the wire protocol and import/export.
+- A graphical interface. The project ships a command-line tool and a daemon; the
+  review TUI comes later.
 - Semantic three-way merge.
 - Multi-language semantic extraction before Rust is excellent.
 

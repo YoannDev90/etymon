@@ -35,8 +35,7 @@ sharing of derived intelligence.
   objects, with no full-history scan on the hot path.
 - **Concurrency.** Many readers, no lock contention, no duplicated work.
 - **Sharing.** Derived indexes are content-addressed and portable, so work done
-  once is reused instead of rebuilt — without adding anything to a classic
-  repository.
+  once is reused instead of rebuilt — without polluting the source history.
 
 ## Documentation
 
@@ -46,6 +45,9 @@ The design, the crate layout, the phases and the benchmarks live in
 ## Status
 
 Early. The repository contains a plan and a license; Phase 1 is next.
+
+The scope for now is a command-line tool and a daemon. The review TUI comes
+later.
 
 ## License
 
