@@ -101,10 +101,50 @@ pub fn compare(old: &Symbols, new: &Symbols) -> Vec<Change> {
         }
     }
 
+    // The fingerprint leaves the name out, so three functions with the same body
+    // share one. Pairing them by fingerprint alone would rotate the names: editing
+    // the first body would look like a chain of renames. A fingerprint that is
+    // ambiguous on either side is therefore left to the name pass below, which
+    // knows the symbol by where it is and what it is called.
+    let mut old_count: HashMap<[u8; 32], usize> = HashMap::new();
+    for (_, symbol) in &older {
+        *old_count.entry(symbol.fingerprint).or_default() += 1;
+    }
+
     for (path, symbol) in older {
-        let candidate = by_fingerprint
+        let available: Vec<usize> = by_fingerprint
             .get(&symbol.fingerprint)
-            .and_then(|indices| indices.iter().copied().find(|index| !used[*index]));
+            .map(|indices| {
+                indices
+                    .iter()
+                    .copied()
+                    .filter(|index| !used[*index])
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let unique = old_count.get(&symbol.fingerprint).copied() == Some(1)
+            && by_fingerprint
+                .get(&symbol.fingerprint)
+                .is_some_and(|indices| indices.len() == 1);
+
+        let candidate = available
+            .iter()
+            .copied()
+            .find(|index| newer[*index].0 == path && newer[*index].1.name == symbol.name)
+            .or_else(|| {
+                available
+                    .iter()
+                    .copied()
+                    .find(|index| newer[*index].1.name == symbol.name)
+            })
+            .or_else(|| {
+                if unique {
+                    available.first().copied()
+                } else {
+                    None
+                }
+            });
 
         let Some(index) = candidate else {
             leftover.push((path, symbol));

@@ -974,7 +974,10 @@ fn a_rename_on_one_branch_and_an_edit_on_the_other_is_reported() {
     assert!(report.contains("function parse"), "{report}");
     assert!(report.contains("renamed parse → tokenize"), "{report}");
     assert!(report.contains("modified in src/lib.rs"), "{report}");
-    assert!(report.contains("1 conflict, 0 agreed"), "{report}");
+    assert!(
+        report.contains("1 conflict, 0 both edited, 0 agreed"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -1022,5 +1025,104 @@ fn two_branches_that_touched_different_symbols_have_no_conflict() {
     assert!(run(root, &["commit", "-m", "edit parse"]).status.success());
 
     let report = stdout(&run(root, &["conflicts", "main", "feature"]));
-    assert!(report.contains("0 conflicts, 0 agreed"), "{report}");
+    assert!(
+        report.contains("0 conflicts, 0 both edited, 0 agreed"),
+        "{report}"
+    );
+}
+
+#[test]
+fn integrate_refuses_a_merge_a_text_merge_would_wave_through() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    input.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 3\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    let elsewhere = dir.path().join("feature-workspace");
+    let checkout = run(
+        root,
+        &["checkout", "feature", elsewhere.to_str().expect("utf8")],
+    );
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    fs::write(
+        elsewhere.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 3\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(&elsewhere, &["commit", "-m", "rename parse"])
+            .status
+            .success()
+    );
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    let trimmed = input.trim();\n    trimmed.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 3\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "edit parse"]).status.success());
+
+    let before = stdout(&run(root, &["branch"]));
+    let integrate = run(root, &["integrate", "feature"]);
+    assert!(!integrate.status.success(), "{integrate:?}");
+    let said = format!(
+        "{}{}",
+        stdout(&integrate),
+        String::from_utf8_lossy(&integrate.stderr)
+    );
+    assert!(said.contains("semantic conflict"), "{said}");
+    assert!(said.contains("renamed parse → tokenize"), "{said}");
+
+    let after = stdout(&run(root, &["branch"]));
+    assert_eq!(before, after, "nothing should have been written");
+}
+
+#[test]
+fn a_workspace_outside_the_repository_can_integrate() {
+    let repository = tempfile::tempdir().expect("tempdir");
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let root = repository.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("lib.rs"), b"fn a() {}\nfn c() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+
+    let work = elsewhere.path().join("work");
+    let checkout = run(root, &["checkout", "alice", work.to_str().expect("utf8")]);
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    fs::write(work.join("lib.rs"), b"fn a() { 1 }\nfn c() {}\n").expect("write");
+    assert!(run(&work, &["commit", "-m", "alice"]).status.success());
+
+    fs::write(root.join("lib.rs"), b"fn a() {}\nfn c() { 3 }\n").expect("write");
+    assert!(run(root, &["commit", "-m", "main"]).status.success());
+
+    let merged = run(&work, &["integrate", "main"]);
+    assert!(
+        merged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("lib.rs")).expect("read"),
+        "fn a() { 1 }\nfn c() { 3 }\n"
+    );
 }

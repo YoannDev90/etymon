@@ -10,6 +10,26 @@ use std::collections::HashMap;
 use crate::compare::{Change, Symbols, compare};
 use crate::symbol::Symbol;
 
+/// What to make of a symbol both branches touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Both branches made the same change.
+    Agreed,
+    /// Both edited the symbol in place. A text merge can usually take it from here.
+    BothEdited,
+    /// The branches disagree about the shape of the symbol: renamed here, edited
+    /// there, removed here, added there. No line merge can settle that.
+    Structural,
+}
+
+impl Verdict {
+    /// Whether a text merge can be trusted with this pair.
+    #[must_use]
+    pub fn text_can_merge(self) -> bool {
+        matches!(self, Self::Agreed | Self::BothEdited)
+    }
+}
+
 /// A symbol both branches touched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflict {
@@ -19,8 +39,8 @@ pub struct Conflict {
     pub ours: String,
     /// What the second branch did.
     pub theirs: String,
-    /// Whether both did the same thing, which merges without conflict.
-    pub same: bool,
+    /// What to make of the pair.
+    pub verdict: Verdict,
 }
 
 /// One branch's work on one symbol.
@@ -44,13 +64,22 @@ impl Touch {
     fn same_as(&self, other: &Self) -> bool {
         self.verb == other.verb && self.new == other.new && self.fingerprint == other.fingerprint
     }
+
+    fn verdict_against(&self, other: &Self) -> Verdict {
+        if self.same_as(other) {
+            Verdict::Agreed
+        } else if self.verb == "modified" && other.verb == "modified" {
+            Verdict::BothEdited
+        } else {
+            Verdict::Structural
+        }
+    }
 }
 
 /// Compares what two branches did to the same symbols, against their common ancestor.
 ///
 /// The result is ordered by symbol name, and includes the changes both branches made
-/// identically, flagged with [`Conflict::same`], because a caller showing "3 conflicts"
-/// should not count those.
+/// identically, because a caller showing "3 conflicts" should not count those.
 #[must_use]
 pub fn conflicts(base: &Symbols, ours: &Symbols, theirs: &Symbols) -> Vec<Conflict> {
     let ours = touches(base, ours);
@@ -77,7 +106,7 @@ pub fn conflicts(base: &Symbols, ours: &Symbols, theirs: &Symbols) -> Vec<Confli
             symbol: touch.symbol.clone(),
             ours: touch.detail.clone(),
             theirs: other.detail.clone(),
-            same: touch.same_as(other),
+            verdict: touch.verdict_against(other),
         });
     }
 
@@ -106,7 +135,7 @@ pub fn conflicts(base: &Symbols, ours: &Symbols, theirs: &Symbols) -> Vec<Confli
             symbol: touch.symbol.clone(),
             ours: touch.detail.clone(),
             theirs: other.detail.clone(),
-            same: touch.same_as(other),
+            verdict: touch.verdict_against(other),
         });
     }
 

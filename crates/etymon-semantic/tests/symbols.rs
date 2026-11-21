@@ -375,3 +375,31 @@ fn a_qualified_call_that_the_file_cannot_resolve_is_not_a_candidate() {
 
     assert!(extract.calls.is_empty(), "{:?}", extract.calls);
 }
+
+#[test]
+fn identical_bodies_do_not_rotate_the_names() {
+    let mut before = etymon_semantic::Symbols::new();
+    let mut after = etymon_semantic::Symbols::new();
+
+    before.insert(
+        "lib.rs".to_string(),
+        etymon_semantic::Rust
+            .extract(b"fn a() {}\nfn b() {}\nfn c() {}\n")
+            .expect("extract")
+            .symbols,
+    );
+    after.insert(
+        "lib.rs".to_string(),
+        etymon_semantic::Rust
+            .extract(b"fn a() { 1 }\nfn b() {}\nfn c() {}\n")
+            .expect("extract")
+            .symbols,
+    );
+
+    let changes = etymon_semantic::compare(&before, &after);
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert!(
+        matches!(&changes[0], etymon_semantic::Change::Modified { symbol, .. } if symbol.name == "a"),
+        "{changes:?}"
+    );
+}

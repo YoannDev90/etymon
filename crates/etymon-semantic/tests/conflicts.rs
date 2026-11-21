@@ -1,6 +1,6 @@
 //! Two branches compared against their common ancestor.
 
-use etymon_semantic::{Kind, Symbol, Symbols, conflicts};
+use etymon_semantic::{Kind, Symbol, Symbols, Verdict, conflicts};
 
 fn symbol(name: &str, body: u8) -> Symbol {
     Symbol {
@@ -45,7 +45,7 @@ fn a_symbol_both_branches_changed_is_a_conflict() {
     let found = conflicts(&base, &ours, &theirs);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].symbol, "function parse");
-    assert!(!found[0].same);
+    assert_eq!(found[0].verdict, Verdict::BothEdited);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn the_same_change_on_both_branches_is_flagged_but_not_a_conflict() {
 
     let found = conflicts(&base, &ours, &theirs);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].same, "{found:?}");
+    assert_eq!(found[0].verdict, Verdict::Agreed);
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn a_rename_on_one_side_and_an_edit_on_the_other_is_a_conflict() {
 
     let found = conflicts(&base, &ours, &theirs);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(!found[0].same);
+    assert_eq!(found[0].verdict, Verdict::Structural);
     assert!(
         found[0].ours.contains("renamed parse → tokenize"),
         "{found:?}"
@@ -109,7 +109,7 @@ fn two_branches_adding_the_same_name_differently_is_a_conflict() {
 
     let found = conflicts(&base, &ours, &theirs);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(!found[0].same);
+    assert_eq!(found[0].verdict, Verdict::Structural);
 }
 
 #[test]
@@ -120,5 +120,16 @@ fn two_branches_removing_the_same_symbol_agree() {
 
     let found = conflicts(&base, &ours, &theirs);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].same, "{found:?}");
+    assert_eq!(found[0].verdict, Verdict::Agreed);
+}
+
+#[test]
+fn both_editing_the_same_symbol_in_place_is_left_to_the_text_merge() {
+    let base = tree(&[("src/lib.rs", &[("parse", 1)])]);
+    let ours = tree(&[("src/lib.rs", &[("parse", 2)])]);
+    let theirs = tree(&[("src/lib.rs", &[("parse", 3)])]);
+
+    let found = conflicts(&base, &ours, &theirs);
+    assert_eq!(found[0].verdict, Verdict::BothEdited);
+    assert!(found[0].verdict.text_can_merge());
 }

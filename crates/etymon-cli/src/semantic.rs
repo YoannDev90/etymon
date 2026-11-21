@@ -11,7 +11,9 @@ use etymon_log::Log;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{ObjectStore, Repo, merge_base};
 use etymon_review::{App, Body, Caller, key, render_once, run, terminal_size};
-use etymon_semantic::{Cache, Change, Extract, Rust, SemanticExtractor, Symbol, Symbols, body_of};
+use etymon_semantic::{
+    Cache, Change, Extract, Rust, SemanticExtractor, Symbol, Symbols, Verdict, body_of,
+};
 
 use crate::{discover, parse_oid};
 
@@ -49,7 +51,7 @@ pub fn symbols(path: &Path) -> Result<()> {
 /// Reports what changed between two revisions, in symbols.
 pub fn diff(old: &str, new: &str) -> Result<()> {
     let repo = discover()?;
-    let cache = cache(&repo)?;
+    let cache = cache_for(&repo)?;
 
     let before = symbols_of(&collect(&repo, &cache, resolve(&repo, old)?)?);
     let after = symbols_of(&collect(&repo, &cache, resolve(&repo, new)?)?);
@@ -103,7 +105,7 @@ pub fn diff(old: &str, new: &str) -> Result<()> {
 /// Lists the symbols that call a name.
 pub fn callers(name: &str, rev: &str) -> Result<()> {
     let repo = discover()?;
-    let edges = graph(&collect(&repo, &cache(&repo)?, resolve(&repo, rev)?)?);
+    let edges = graph(&collect(&repo, &cache_for(&repo)?, resolve(&repo, rev)?)?);
 
     let mut seen = BTreeSet::new();
     for edge in &edges {
@@ -117,7 +119,7 @@ pub fn callers(name: &str, rev: &str) -> Result<()> {
 /// Lists every symbol a change to a name could reach, nearest first.
 pub fn impact(name: &str, rev: &str) -> Result<()> {
     let repo = discover()?;
-    let files = collect(&repo, &cache(&repo)?, resolve(&repo, rev)?)?;
+    let files = collect(&repo, &cache_for(&repo)?, resolve(&repo, rev)?)?;
     let edges = graph(&files);
 
     let mut frontier: BTreeSet<(String, String)> = files
@@ -159,7 +161,7 @@ fn label(symbol: &etymon_semantic::Symbol) -> String {
     format!("{} {}", symbol.kind.as_str(), symbol.name)
 }
 
-fn cache(repo: &Repo) -> Result<Cache> {
+pub(crate) fn cache_for(repo: &Repo) -> Result<Cache> {
     Ok(Cache::open(
         Repo::metadata_dir(repo.root()).join("semantic"),
     )?)
@@ -201,6 +203,11 @@ fn collect(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Vec<(String, Strin
     }
 
     Ok(files)
+}
+
+/// The symbols of a revision, through the cache.
+pub(crate) fn symbols_at(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Symbols> {
+    Ok(symbols_of(&collect(repo, cache, commit)?))
 }
 
 fn symbols_of(files: &[(String, String, Extract)]) -> Symbols {
@@ -350,7 +357,7 @@ fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
 /// Opens a change in a terminal, grouped by symbol.
 pub fn review(old: &str, new: &str, once: bool) -> Result<()> {
     let repo = discover()?;
-    let cache = cache(&repo)?;
+    let cache = cache_for(&repo)?;
 
     let before = symbols_of(&collect(&repo, &cache, resolve(&repo, old)?)?);
     let after_files = collect(&repo, &cache, resolve(&repo, new)?)?;
@@ -498,7 +505,7 @@ fn body_of_end(
 /// Reports what two branches did to the same symbols.
 pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
     let repo = discover()?;
-    let cache = cache(&repo)?;
+    let cache = cache_for(&repo)?;
 
     let ours_oid = resolve(&repo, ours)?;
     let theirs_oid = resolve(&repo, theirs)?;
@@ -513,13 +520,25 @@ pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
     let theirs_symbols = symbols_of(&collect(&repo, &cache, theirs_oid)?);
 
     let found = etymon_semantic::conflicts(&base_symbols, &ours_symbols, &theirs_symbols);
-    let (agreed, real): (Vec<_>, Vec<_>) = found.iter().partition(|found| found.same);
+    let (agreed, rest): (Vec<_>, Vec<_>) = found
+        .iter()
+        .partition(|found| found.verdict == Verdict::Agreed);
+    let (edited, structural): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|found| found.verdict == Verdict::BothEdited);
 
     println!("base {base_oid}");
     println!();
 
-    for found in &real {
+    for found in &structural {
         println!("conflict  {}", found.symbol);
+        println!("          ours    {}", found.ours);
+        println!("          theirs  {}", found.theirs);
+        println!();
+    }
+
+    for found in &edited {
+        println!("both      {}", found.symbol);
         println!("          ours    {}", found.ours);
         println!("          theirs  {}", found.theirs);
         println!();
@@ -532,9 +551,10 @@ pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
     }
 
     println!(
-        "{} conflict{}, {} agreed",
-        real.len(),
-        if real.len() == 1 { "" } else { "s" },
+        "{} conflict{}, {} both edited, {} agreed",
+        structural.len(),
+        if structural.len() == 1 { "" } else { "s" },
+        edited.len(),
         agreed.len()
     );
     Ok(())

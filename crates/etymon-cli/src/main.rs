@@ -124,6 +124,9 @@ enum Command {
     Integrate {
         /// Branch, tag or commit to merge in.
         reference: String,
+        /// Merge even when the branches disagree about a symbol.
+        #[arg(long)]
+        force: bool,
     },
     /// Show what changed in this workspace.
     Status,
@@ -232,7 +235,7 @@ fn run() -> Result<()> {
         Command::Commit { message, branch } => history::commit(&message, &branch),
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
         Command::Log { oid } => history::log(oid.as_deref()),
-        Command::Integrate { reference } => history::integrate(&reference),
+        Command::Integrate { reference, force } => history::integrate(&reference, force),
         Command::Status => workspace::status(),
         Command::Symbols { path } => semantic::symbols(&path),
         Command::SemanticDiff { old, new } => semantic::diff(&old, &new),
@@ -275,5 +278,10 @@ fn actor() -> String {
 }
 
 fn discover() -> Result<etymon_repo::Repo> {
+    // A workspace may live outside the repository it belongs to; the marker file
+    // is then the only way to find the repository from here.
+    if let Some(workspace) = etymon_workspace::Workspace::find(Path::new("."))? {
+        return Ok(workspace.repo().clone());
+    }
     Ok(etymon_repo::Repo::discover(Path::new("."))?)
 }

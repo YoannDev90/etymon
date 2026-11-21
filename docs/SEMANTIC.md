@@ -123,6 +123,17 @@ main                         src/lib.rs:14
 `callers` lists direct callers. `impact` walks the reverse graph breadth first, so
 the output is ordered by distance: what breaks first, then what breaks next.
 
+## Renames that are not renames
+
+Fingerprints leave the name out, so that a renamed function keeps its fingerprint.
+Three functions with the same body therefore share one, and pairing them by
+fingerprint alone rotates the names: editing the first body looked like a chain of
+renames and a removal.
+
+A fingerprint that is ambiguous on either side is now left to the name pass, which
+knows the symbol by where it is and what it is called. The unique fingerprint still
+carries a rename across a file.
+
 ## Conflicts
 
 ```
@@ -167,5 +178,10 @@ What is reported:
 The ancestor is found with `merge_base`; `--base` overrides it when the branches
 share no history.
 
-This reports; it does not merge. A merge that respects these verdicts is the next
-step, and the analysis is what it would be built on.
+`integrate` refuses a merge when the analysis finds a structural conflict, even
+though the text merge would succeed: the tree it produced would not compile. `--force`
+merges anyway, and says the tree may not compile.
+
+It does not refuse `both edited`: two branches editing the same function in different
+places is what a text merge is good at, and second-guessing it there would make the
+command useless.

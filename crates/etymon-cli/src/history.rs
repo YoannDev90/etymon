@@ -264,7 +264,7 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn integrate(reference: &str) -> Result<()> {
+pub fn integrate(reference: &str, force: bool) -> Result<()> {
     let repo = discover()?;
     let mut log = Log::open(repo.log_dir())?;
     let workspace = Workspace::find(Path::new("."))?;
@@ -312,6 +312,31 @@ pub fn integrate(reference: &str) -> Result<()> {
     if base == theirs {
         println!("{ref_name} already contains {reference}");
         return Ok(());
+    }
+
+    let semantic = crate::semantic::cache_for(&repo)?;
+    let found = etymon_semantic::conflicts(
+        &crate::semantic::symbols_at(&repo, &semantic, base)?,
+        &crate::semantic::symbols_at(&repo, &semantic, ours)?,
+        &crate::semantic::symbols_at(&repo, &semantic, theirs)?,
+    );
+    let structural: Vec<_> = found
+        .iter()
+        .filter(|found| !found.verdict.text_can_merge())
+        .collect();
+    if !structural.is_empty() {
+        for conflict in &structural {
+            println!("conflict {} (semantic)", conflict.symbol);
+            println!("  ours    {}", conflict.ours);
+            println!("  theirs  {}", conflict.theirs);
+        }
+        if !force {
+            bail!(
+                "{} semantic conflict(s); nothing was written (pass --force to merge anyway)",
+                structural.len()
+            );
+        }
+        println!("merging anyway: the tree may not compile");
     }
 
     let store = repo.objects();
