@@ -367,6 +367,9 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
   that a change is a migration rather than a rewrite.
 - **Object encoding.** Trees are binary; commits, tags and changes are header
   blocks with unknown fields preserved. Derived artifacts may use `rkyv`.
+- **Change identity.** A 128-bit UUIDv7 generated client-side and stored in the
+  log, never inside commit bytes, so a commit stays a pure function of its content
+  and re-importing a repository deduplicates.
 - **Platform scope.** Linux first; the filesystem-specific optimizations are
   documented as such.
 - **Trust model.** Agents are untrusted clients of the daemon and are authorized
