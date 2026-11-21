@@ -202,8 +202,14 @@ the consensus path:
   queries. Plain HTTP carries objects: `GET`, `HEAD` and `PUT` on `/objects/{oid}`,
   with `Range` for resumption and an `ETag` that is the object ID. The wire is never
   the log: entries are decoded and re-encoded canonically before appending.
-- **Authentication, per-scope authorization.** Agents are untrusted clients; they
-  can never install code that runs on behalf of another agent.
+- **Authentication.** Local agents are identified by the Unix socket peer
+  credentials: the kernel already authenticated the process, so no secret is
+  involved. Remote agents use a short-lived bearer token over TLS. Every log
+  entry carries the principal, and a change carries the whole chain: human,
+  agent session, change.
+- **Authorization, per scope.** The leader evaluates scopes at append and the data
+  plane evaluates them on `PUT`, from the same policy. Agents are untrusted
+  clients; they can never install code that runs on behalf of another agent.
 - **Failure model, written and tested.** Agent death, node death, partition, clock
   skew.
 - **Deployment.** The log is replicated from day one but runs as a single-node
@@ -387,6 +393,8 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
   that a change is a migration rather than a rewrite.
 - **Object encoding.** Trees are binary; commits, tags and changes are header
   blocks with unknown fields preserved. Derived artifacts may use `rkyv`.
+- **Authentication.** Unix peer credentials locally, short-lived bearer tokens over
+  TLS remotely; authorization by scope, at append and on `PUT`.
 - **Conflicts.** Recorded on changes with base and sides; commits are always clean.
   A change is created from a base, accumulates work client-side, and is sealed
   into a commit only when no conflict remains.

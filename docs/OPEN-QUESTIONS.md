@@ -19,6 +19,11 @@ must be settled before the corresponding code is written.
       `change.sealed`) rather
       than inside the commit bytes. Commits stay pure functions of their content,
       so importing the same repository twice deduplicates.
+- [x] **Authentication and authorization.** Local agents are identified by Unix
+      socket peer credentials, so no secret is needed. Remote agents use a
+      short-lived bearer token over TLS. Identity is a chain: human, agent
+      session, change. Scopes are evaluated by the leader at append and by the
+      data plane on `PUT`, from the same policy.
 - [x] **Conflict representation.** A conflict lives on the change, never on a
       commit: path or symbol, kind, base and every side. Working copies show
       deterministic markers, which are a materialisation artifact and never enter
@@ -48,8 +53,6 @@ must be settled before the corresponding code is written.
 
 ## Blocking the first commit
 
-- [ ] **[blocking] Authentication.** Tokens, mTLS, or both? How is an agent
-      provisioned, and what identity does it carry into a change?
 - [ ] **[blocking] Overlay representation.** A tree delta, a path map, or per-file
       records? How are deletes and renames represented?
 
