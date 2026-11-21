@@ -1,0 +1,193 @@
+//! Reading Rust, and following what moved.
+
+use etymon_semantic::{Change, Extract, Kind, Rust, SemanticExtractor, Symbol, compare};
+
+const SOURCE: &str = "\
+struct Parser {
+    depth: usize,
+}
+
+impl Parser {
+    fn new() -> Self {
+        Self { depth: 0 }
+    }
+
+    fn parse(&mut self, source: &str) -> usize {
+        source.len()
+    }
+}
+
+fn main() {
+    let mut parser = Parser::new();
+    parser.parse(\"hello\");
+}
+";
+
+fn extract(source: &str) -> Vec<Symbol> {
+    Rust.extract(source.as_bytes()).expect("extract").symbols
+}
+
+fn named<'a>(symbols: &'a [Symbol], name: &str) -> &'a Symbol {
+    symbols
+        .iter()
+        .find(|symbol| symbol.name == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "no symbol {name:?} in {:?}",
+                symbols.iter().map(|s| &s.name).collect::<Vec<_>>()
+            )
+        })
+}
+
+#[test]
+fn the_declarations_of_a_file_are_found() {
+    let symbols = extract(SOURCE);
+
+    assert_eq!(named(&symbols, "Parser").kind, Kind::Struct);
+    assert_eq!(named(&symbols, "Parser").start_line, 1);
+    assert_eq!(named(&symbols, "Parser::new").kind, Kind::Method);
+    assert_eq!(named(&symbols, "Parser::parse").kind, Kind::Method);
+    assert_eq!(named(&symbols, "main").kind, Kind::Function);
+    assert!(
+        symbols
+            .iter()
+            .any(|symbol| symbol.name == "Parser" && symbol.kind == Kind::Impl)
+    );
+}
+
+#[test]
+fn an_extract_round_trips() {
+    let extract = Rust.extract(SOURCE.as_bytes()).expect("extract");
+    let decoded = Extract::decode(&extract.encode().expect("encode")).expect("decode");
+    assert_eq!(decoded, extract);
+}
+
+#[test]
+fn comments_and_layout_do_not_change_the_fingerprint() {
+    let plain = "fn walk(x: usize) -> usize { x + 1 }\n";
+    let noisy = "\
+// a comment that says nothing
+fn walk(x: usize) -> usize {
+    /* nor does this one */
+    x   +   1
+}
+";
+
+    let before = extract(plain);
+    let after = extract(noisy);
+    assert_eq!(before[0].fingerprint, after[0].fingerprint);
+}
+
+#[test]
+fn a_rename_keeps_the_fingerprint() {
+    let before = extract("fn walk(x: usize) -> usize { x + 1 }\n");
+    let after = extract("fn traverse(x: usize) -> usize { x + 1 }\n");
+    assert_eq!(before[0].fingerprint, after[0].fingerprint);
+    assert_ne!(before[0].name, after[0].name);
+}
+
+#[test]
+fn a_changed_body_changes_the_fingerprint() {
+    let before = extract("fn walk(x: usize) -> usize { x + 1 }\n");
+    let after = extract("fn walk(x: usize) -> usize { x + 2 }\n");
+    assert_ne!(before[0].fingerprint, after[0].fingerprint);
+}
+
+fn symbol(name: &str, fingerprint: u8) -> Symbol {
+    Symbol {
+        kind: Kind::Function,
+        name: name.to_string(),
+        start_line: 1,
+        end_line: 1,
+        fingerprint: [fingerprint; 32],
+    }
+}
+
+fn one(path: &str, symbol: Symbol) -> etymon_semantic::Symbols {
+    let mut symbols = etymon_semantic::Symbols::new();
+    symbols.insert(path.to_string(), vec![symbol]);
+    symbols
+}
+
+#[test]
+fn a_symbol_that_changed_file_is_reported_as_moved() {
+    let before = one("src/lib.rs", symbol("walk", 1));
+    let after = one("src/walk.rs", symbol("walk", 1));
+
+    match compare(&before, &after).as_slice() {
+        [Change::Moved { from, to, .. }] => {
+            assert_eq!(from, "src/lib.rs");
+            assert_eq!(to, "src/walk.rs");
+        }
+        other => panic!("expected a move, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_symbol_with_another_name_in_place_is_reported_as_renamed() {
+    let before = one("src/lib.rs", symbol("walk", 1));
+    let after = one("src/lib.rs", symbol("traverse", 1));
+
+    match compare(&before, &after).as_slice() {
+        [Change::Renamed { from, to, .. }] => {
+            assert_eq!(from, "walk");
+            assert_eq!(to, "traverse");
+        }
+        other => panic!("expected a rename, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_symbol_with_another_body_is_reported_as_modified() {
+    let before = one("src/lib.rs", symbol("walk", 1));
+    let after = one("src/lib.rs", symbol("walk", 2));
+
+    match compare(&before, &after).as_slice() {
+        [Change::Modified { path, .. }] => assert_eq!(path, "src/lib.rs"),
+        other => panic!("expected a modification, got {other:?}"),
+    }
+}
+
+#[test]
+fn untouched_symbols_are_not_reported() {
+    let before = one("src/lib.rs", symbol("walk", 1));
+    let after = one("src/lib.rs", symbol("walk", 1));
+    assert!(compare(&before, &after).is_empty());
+}
+
+#[test]
+fn additions_and_removals_are_told_apart() {
+    let before = one("src/lib.rs", symbol("walk", 1));
+    let after = one("src/lib.rs", symbol("run", 2));
+
+    let changes = compare(&before, &after);
+    assert!(
+        changes
+            .iter()
+            .any(|change| matches!(change, Change::Added { .. }))
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|change| matches!(change, Change::Removed { .. }))
+    );
+}
+
+#[test]
+fn a_module_declaration_is_not_confused_with_a_function_of_the_same_name() {
+    let mut before = etymon_semantic::Symbols::new();
+    before.insert("src/lib.rs".to_string(), vec![symbol("walk", 1)]);
+
+    let mut module = symbol("walk", 2);
+    module.kind = Kind::Module;
+    let mut after = etymon_semantic::Symbols::new();
+    after.insert("src/lib.rs".to_string(), vec![module]);
+
+    let changes = compare(&before, &after);
+    assert!(
+        changes
+            .iter()
+            .all(|change| !matches!(change, Change::Modified { .. })),
+        "{changes:?}"
+    );
+}

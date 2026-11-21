@@ -3,6 +3,7 @@
 mod history;
 mod objects;
 mod remote;
+mod semantic;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -126,6 +127,18 @@ enum Command {
     },
     /// Show what changed in this workspace.
     Status,
+    /// List the symbols a source file declares.
+    Symbols {
+        /// File to read.
+        path: PathBuf,
+    },
+    /// Report what changed between two revisions, in symbols.
+    SemanticDiff {
+        /// Older revision.
+        old: String,
+        /// Newer revision.
+        new: String,
+    },
     /// Serve this repository so other agents can write to it.
     Daemon,
     /// Take, list or give back a lease.
@@ -184,6 +197,8 @@ fn run() -> Result<()> {
         Command::Log { oid } => history::log(oid.as_deref()),
         Command::Integrate { reference } => history::integrate(&reference),
         Command::Status => workspace::status(),
+        Command::Symbols { path } => semantic::symbols(&path),
+        Command::SemanticDiff { old, new } => semantic::diff(&old, &new),
         Command::Daemon => remote::daemon(),
         Command::Lease { action } => remote::lease(action),
         Command::Checkout {

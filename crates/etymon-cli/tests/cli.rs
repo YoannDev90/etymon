@@ -698,3 +698,57 @@ fn a_stale_socket_falls_back_to_local_writes() {
         String::from_utf8_lossy(&commit.stderr)
     );
 }
+
+#[test]
+fn symbols_lists_what_a_file_declares() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(
+        root.join("lib.rs"),
+        b"pub struct Parser;\n\nimpl Parser {\n    pub fn new() -> Self { Self }\n}\n\npub fn walk() {}\n",
+    )
+    .expect("write");
+
+    let listed = stdout(&run(root, &["symbols", "lib.rs"]));
+    assert!(listed.contains("struct"), "{listed}");
+    assert!(listed.contains("Parser::new"), "{listed}");
+    assert!(listed.contains("function"), "{listed}");
+    assert!(listed.contains("walk"), "{listed}");
+}
+
+#[test]
+fn a_function_that_changed_file_is_reported_as_moved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn walk(input: &str) -> usize {\n    input.len()\n}\n\npub fn render() -> u8 {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "refactor"]).status.success());
+
+    fs::write(
+        root.join("src/walk.rs"),
+        b"pub fn walk(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub mod walk;\n\npub fn render() -> u8 {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+
+    let report = stdout(&run(root, &["semantic-diff", "refactor", "main"]));
+    assert!(report.contains("moved"), "{report}");
+    assert!(report.contains("function walk"), "{report}");
+    assert!(report.contains("src/lib.rs → src/walk.rs"), "{report}");
+    assert!(report.contains("modified"), "{report}");
+    assert!(report.contains("function render"), "{report}");
+}

@@ -10,15 +10,16 @@ for many parallel agents. Two binaries: `etymon` (CLI, `etymon-cli`) and
 
 ## Build and test
 
-The toolchain is managed by `mise`. In a fresh shell, put the shims on `PATH`
-first, otherwise `cargo` is not found:
+`mise.toml` lists the tools, but the sandbox home directory has been reset and
+`mise` is not installed there any more. A rustup toolchain in `~/.cargo` works
+just as well and is what the last sessions used:
 
 ```sh
-export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
-mise install            # rust + cargo tools
+export PATH="$HOME/.cargo/bin:$PATH"
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+cargo deny check
 ```
 
 `mise` itself lives in `~/.local/bin/mise` and is installed from the GitHub
@@ -43,8 +44,8 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   reject anything that is not canonical.
 - Unknown headers are preserved; unknown object types and unknown log operations
   are rejected. Never guess.
-- `unsafe` is denied workspace-wide, except in `etymon-storage` and
-  `etymon-workspace`, which spell out their lint set explicitly because Cargo
-  cannot inherit workspace lints and override one of them.
+- `unsafe` is denied workspace-wide. The one place it is allowed is spelled out
+  with `#[allow(unsafe_code)]` and a comment: the CLI restores the default
+  `SIGPIPE` behaviour so that `etymon log | head` stops quietly.
 - Golden vectors are checked in. An encoding change must update them in the same
   commit, and the diff is the review.

@@ -1,0 +1,205 @@
+//! What a symbol is, and how a set of them is written down.
+
+use etymon_core::header::HeaderBlock;
+
+use crate::Error;
+
+/// What kind of thing a symbol names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    /// A free function.
+    Function,
+    /// A function inside an `impl`.
+    Method,
+    /// A struct.
+    Struct,
+    /// An enum.
+    Enum,
+    /// A union.
+    Union,
+    /// A trait.
+    Trait,
+    /// An `impl` block.
+    Impl,
+    /// A module.
+    Module,
+    /// A constant.
+    Constant,
+    /// A static.
+    Static,
+    /// A type alias.
+    Type,
+    /// A macro.
+    Macro,
+}
+
+impl Kind {
+    /// The name used on disk.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Method => "method",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Union => "union",
+            Self::Trait => "trait",
+            Self::Impl => "impl",
+            Self::Module => "module",
+            Self::Constant => "constant",
+            Self::Static => "static",
+            Self::Type => "type",
+            Self::Macro => "macro",
+        }
+    }
+
+    /// Reads a name written by [`Kind::as_str`].
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "function" => Self::Function,
+            "method" => Self::Method,
+            "struct" => Self::Struct,
+            "enum" => Self::Enum,
+            "union" => Self::Union,
+            "trait" => Self::Trait,
+            "impl" => Self::Impl,
+            "module" => Self::Module,
+            "constant" => Self::Constant,
+            "static" => Self::Static,
+            "type" => Self::Type,
+            "macro" => Self::Macro,
+            _ => return None,
+        })
+    }
+}
+
+/// One symbol, with the fingerprint that survives a move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    /// What it is.
+    pub kind: Kind,
+    /// Name, qualified by its enclosing impl or module: `Parser::parse`.
+    pub name: String,
+    /// First line, one-based.
+    pub start_line: usize,
+    /// Last line, one-based.
+    pub end_line: usize,
+    /// Hash of the tokens, with the name left out so that a rename is visible as
+    /// a rename rather than as a removal and an addition.
+    pub fingerprint: [u8; 32],
+}
+
+impl Symbol {
+    /// The fingerprint, as lowercase hex.
+    #[must_use]
+    pub fn fingerprint_hex(&self) -> String {
+        self.fingerprint
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+}
+
+/// Everything one extractor found in one blob.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extract {
+    /// Language the symbols were read from.
+    pub language: String,
+    /// Symbols, ordered by line.
+    pub symbols: Vec<Symbol>,
+}
+
+impl Extract {
+    /// Encodes the extract.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut block = HeaderBlock::new();
+        block.push("symbols", "1")?;
+        block.push("language", self.language.clone())?;
+        block.push("count", self.symbols.len().to_string())?;
+
+        let mut body = Vec::new();
+        for symbol in &self.symbols {
+            body.extend_from_slice(
+                format!(
+                    "{} {} {} {} {}\n",
+                    symbol.kind.as_str(),
+                    symbol.name,
+                    symbol.start_line,
+                    symbol.end_line,
+                    symbol.fingerprint_hex()
+                )
+                .as_bytes(),
+            );
+        }
+
+        let mut out = block.encode();
+        out.push(b'\n');
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+
+    /// Decodes an extract written by [`Extract::encode`].
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let (block, body) = HeaderBlock::parse(bytes)?;
+        if block.get("symbols") != Some("1") {
+            return Err(Error::Malformed("unknown extract version".to_string()));
+        }
+
+        let language = block
+            .get("language")
+            .ok_or_else(|| Error::Malformed("language is missing".to_string()))?
+            .to_string();
+
+        let text = std::str::from_utf8(body)
+            .map_err(|_| Error::Malformed("body is not text".to_string()))?;
+        let mut symbols = Vec::new();
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            symbols.push(parse_symbol(line)?);
+        }
+
+        Ok(Self { language, symbols })
+    }
+}
+
+fn parse_symbol(line: &str) -> Result<Symbol, Error> {
+    let mut parts = line.split(' ');
+    let kind = parts
+        .next()
+        .and_then(Kind::parse)
+        .ok_or_else(|| Error::Malformed(format!("unknown symbol kind in {line:?}")))?;
+    let name = parts
+        .next()
+        .ok_or_else(|| Error::Malformed(format!("symbol name is missing in {line:?}")))?;
+    let start_line = number(parts.next())?;
+    let end_line = number(parts.next())?;
+    let fingerprint = parts
+        .next()
+        .and_then(fingerprint_from_hex)
+        .ok_or_else(|| Error::Malformed(format!("bad fingerprint in {line:?}")))?;
+
+    Ok(Symbol {
+        kind,
+        name: name.to_string(),
+        start_line,
+        end_line,
+        fingerprint,
+    })
+}
+
+fn number(raw: Option<&str>) -> Result<usize, Error> {
+    raw.and_then(|raw| raw.parse().ok())
+        .ok_or_else(|| Error::Malformed("bad line number".to_string()))
+}
+
+fn fingerprint_from_hex(raw: &str) -> Option<[u8; 32]> {
+    if raw.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (index, chunk) in raw.as_bytes().chunks(2).enumerate() {
+        let text = std::str::from_utf8(chunk).ok()?;
+        out[index] = u8::from_str_radix(text, 16).ok()?;
+    }
+    Some(out)
+}
