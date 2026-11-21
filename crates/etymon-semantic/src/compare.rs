@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 
+use crate::similarity;
 use crate::{Kind, Symbol};
 
 /// One symbol that changed between two revisions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     /// Same symbol, other file.
     Moved {
@@ -24,6 +25,20 @@ pub enum Change {
         from: String,
         /// Name it has.
         to: String,
+    },
+    /// Same symbol after a move or an edit, recognised by similarity rather than
+    /// by equality.
+    Shifted {
+        /// The symbol, as it is now.
+        symbol: Symbol,
+        /// Where it was.
+        from_path: String,
+        /// What it was called.
+        from_name: String,
+        /// Where it is.
+        to_path: String,
+        /// Estimated Jaccard similarity of the token sets.
+        similarity: f32,
     },
     /// Same place, same name, different content.
     Modified {
@@ -123,6 +138,7 @@ pub fn compare(old: &Symbols, new: &Symbols) -> Vec<Change> {
         }
     }
 
+    let mut still_leftover: Vec<(String, Symbol)> = Vec::new();
     for (path, symbol) in leftover {
         match by_name.remove(&(path.clone(), symbol.name.clone(), symbol.kind)) {
             Some(index) => {
@@ -132,7 +148,55 @@ pub fn compare(old: &Symbols, new: &Symbols) -> Vec<Change> {
                     path,
                 });
             }
-            None => changes.push(Change::Removed { symbol, path }),
+            None => still_leftover.push((path, symbol)),
+        }
+    }
+
+    // Nothing matched by name: a symbol that moved or was renamed *and* edited is
+    // only reachable by similarity. The pairing is computed for every candidate
+    // and assigned best first, so that order does not decide the answer.
+    let mut paired = vec![false; still_leftover.len()];
+    if still_leftover.len() * newer.len() <= 200_000 {
+        let mut candidates: Vec<(f32, usize, usize)> = Vec::new();
+        for (old_index, (_, symbol)) in still_leftover.iter().enumerate() {
+            for (new_index, (_, candidate)) in newer.iter().enumerate() {
+                if used[new_index] {
+                    continue;
+                }
+                let score = similarity::jaccard(&symbol.sketch, &candidate.sketch);
+                if score >= similarity::THRESHOLD {
+                    candidates.push((score, old_index, new_index));
+                }
+            }
+        }
+        candidates.sort_by(|a, b| {
+            b.0.total_cmp(&a.0).then_with(|| {
+                let a_same = still_leftover[a.1].1.kind == newer[a.2].1.kind;
+                let b_same = still_leftover[b.1].1.kind == newer[b.2].1.kind;
+                b_same.cmp(&a_same)
+            })
+        });
+
+        for (score, old_index, new_index) in candidates {
+            if paired[old_index] || used[new_index] {
+                continue;
+            }
+            paired[old_index] = true;
+            used[new_index] = true;
+            let (path, symbol) = &still_leftover[old_index];
+            changes.push(Change::Shifted {
+                symbol: newer[new_index].1.clone(),
+                from_path: path.clone(),
+                from_name: symbol.name.clone(),
+                to_path: newer[new_index].0.clone(),
+                similarity: score,
+            });
+        }
+    }
+
+    for (index, (path, symbol)) in still_leftover.into_iter().enumerate() {
+        if !paired[index] {
+            changes.push(Change::Removed { symbol, path });
         }
     }
 

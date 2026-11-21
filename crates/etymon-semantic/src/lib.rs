@@ -12,6 +12,7 @@ pub mod cache;
 pub mod compare;
 pub mod extractor;
 pub mod rust;
+pub mod similarity;
 pub mod symbol;
 
 pub use cache::Cache;

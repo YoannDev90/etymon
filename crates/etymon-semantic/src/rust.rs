@@ -6,6 +6,7 @@ use tree_sitter::{Node, Parser};
 
 use crate::Error;
 use crate::extractor::SemanticExtractor;
+use crate::similarity;
 use crate::symbol::{Extract, Kind, Symbol};
 
 /// The Rust extractor.
@@ -126,12 +127,15 @@ fn push_named(
     let mut qualified = scope.to_vec();
     qualified.push(name.to_string());
 
+    let (fingerprint, sketch) = fingerprint(*node, source, skip);
+
     out.push(Symbol {
         kind,
         name: qualified.join("::"),
         start_line: node.start_position().row + 1,
         end_line: node.end_position().row + 1,
-        fingerprint: fingerprint(*node, source, skip),
+        fingerprint,
+        sketch,
     });
 }
 
@@ -160,14 +164,32 @@ fn impl_name(node: &Node<'_>, source: &[u8]) -> String {
 /// Hashes the tokens of a node, skipping comments and, optionally, its name.
 ///
 /// The name is left out so that a renamed function keeps its fingerprint: that is
-/// what turns a rename into a rename instead of a removal plus an addition.
-fn fingerprint(node: Node<'_>, source: &[u8], skip: Option<Node<'_>>) -> [u8; 32] {
+/// what turns a rename into a rename instead of a removal plus an addition. The
+/// sketch is built from the same tokens, so it also survives a rename, and it
+/// survives an edit, which the fingerprint does not.
+fn fingerprint(node: Node<'_>, source: &[u8], skip: Option<Node<'_>>) -> ([u8; 32], Vec<u64>) {
     let mut tokens = Vec::new();
-    collect(node, source, skip.map(|node| node.id()), &mut tokens);
-    *blake3::hash(&tokens).as_bytes()
+    let mut hashes = Vec::new();
+    collect(
+        node,
+        source,
+        skip.map(|node| node.id()),
+        &mut tokens,
+        &mut hashes,
+    );
+    (
+        *blake3::hash(&tokens).as_bytes(),
+        similarity::sketch(hashes),
+    )
 }
 
-fn collect(node: Node<'_>, source: &[u8], skip: Option<usize>, out: &mut Vec<u8>) {
+fn collect(
+    node: Node<'_>,
+    source: &[u8],
+    skip: Option<usize>,
+    out: &mut Vec<u8>,
+    hashes: &mut Vec<u64>,
+) {
     if skip == Some(node.id()) {
         return;
     }
@@ -176,13 +198,18 @@ fn collect(node: Node<'_>, source: &[u8], skip: Option<usize>, out: &mut Vec<u8>
     }
 
     if node.child_count() == 0 {
-        out.extend_from_slice(&source[node.byte_range()]);
+        let token = &source[node.byte_range()];
+        out.extend_from_slice(token);
         out.push(b' ');
+        let digest = blake3::hash(token);
+        let mut head = [0u8; 8];
+        head.copy_from_slice(&digest.as_bytes()[..8]);
+        hashes.push(u64::from_le_bytes(head));
         return;
     }
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect(child, source, skip, out);
+        collect(child, source, skip, out, hashes);
     }
 }

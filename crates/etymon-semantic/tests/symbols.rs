@@ -100,6 +100,7 @@ fn symbol(name: &str, fingerprint: u8) -> Symbol {
         start_line: 1,
         end_line: 1,
         fingerprint: [fingerprint; 32],
+        sketch: Vec::new(),
     }
 }
 
@@ -188,6 +189,70 @@ fn a_module_declaration_is_not_confused_with_a_function_of_the_same_name() {
         changes
             .iter()
             .all(|change| !matches!(change, Change::Modified { .. })),
+        "{changes:?}"
+    );
+}
+
+#[test]
+fn a_function_that_moved_and_changed_is_still_recognised() {
+    let before = extract(
+        "pub fn walk(input: &str) -> usize {\n    let mut total = 0;\n    for byte in input.bytes() {\n        total += byte as usize;\n    }\n    total\n}\n",
+    );
+    let after = extract(
+        "pub fn walk(input: &str) -> usize {\n    let mut total = 1;\n    for byte in input.bytes() {\n        total += byte as usize;\n    }\n    total\n}\n",
+    );
+
+    assert_ne!(before[0].fingerprint, after[0].fingerprint);
+    assert!(
+        etymon_semantic::similarity::jaccard(&before[0].sketch, &after[0].sketch)
+            >= etymon_semantic::similarity::THRESHOLD
+    );
+}
+
+#[test]
+fn a_move_with_an_edit_is_reported_as_moved() {
+    let before = one(
+        "src/lib.rs",
+        extract("pub fn walk(input: &str) -> usize {\n    let mut total = 0;\n    for byte in input.bytes() {\n        total += byte as usize;\n    }\n    total\n}\n")[0].clone(),
+    );
+    let after = one(
+        "src/walk.rs",
+        extract("pub fn walk(input: &str) -> usize {\n    let mut total = 1;\n    for byte in input.bytes() {\n        total += byte as usize;\n    }\n    total\n}\n")[0].clone(),
+    );
+
+    match compare(&before, &after).as_slice() {
+        [
+            Change::Shifted {
+                from_path,
+                to_path,
+                similarity,
+                ..
+            },
+        ] => {
+            assert_eq!(from_path, "src/lib.rs");
+            assert_eq!(to_path, "src/walk.rs");
+            assert!(*similarity >= etymon_semantic::similarity::THRESHOLD);
+        }
+        other => panic!("expected a shift, got {other:?}"),
+    }
+}
+
+#[test]
+fn unrelated_symbols_are_not_paired() {
+    let before = one(
+        "src/lib.rs",
+        extract("pub fn walk(input: &str) -> usize {\n    let mut total = 0;\n    for byte in input.bytes() {\n        total += byte as usize;\n    }\n    total\n}\n")[0].clone(),
+    );
+    let after = one(
+        "src/other.rs",
+        extract("pub struct Config {\n    name: String,\n    retries: usize,\n    verbose: bool,\n    timeout: u64,\n}\n")[0].clone(),
+    );
+
+    let changes = compare(&before, &after);
+    assert!(
+        !changes
+            .iter()
+            .any(|change| matches!(change, Change::Shifted { .. })),
         "{changes:?}"
     );
 }

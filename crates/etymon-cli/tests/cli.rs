@@ -752,3 +752,33 @@ fn a_function_that_changed_file_is_reported_as_moved() {
     assert!(report.contains("modified"), "{report}");
     assert!(report.contains("function render"), "{report}");
 }
+
+#[test]
+fn a_function_that_moved_and_changed_is_still_reported_as_moved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn walk(input: &str) -> usize {\n    let mut total = 0;\n    for byte in input.bytes() {\n        total += byte as usize;\n    }\n    total\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "refactor"]).status.success());
+
+    fs::write(
+        root.join("src/walk.rs"),
+        b"pub fn walk(input: &str) -> usize {\n    let mut total = 1;\n    for byte in input.bytes() {\n        total += byte as usize;\n    }\n    total\n}\n",
+    )
+    .expect("write");
+    fs::write(root.join("src/lib.rs"), b"pub mod walk;\n").expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+
+    let report = stdout(&run(root, &["semantic-diff", "refactor", "main"]));
+    assert!(report.contains("moved"), "{report}");
+    assert!(report.contains("function walk"), "{report}");
+    assert!(report.contains("src/lib.rs → src/walk.rs"), "{report}");
+    assert!(report.contains("similar"), "{report}");
+}

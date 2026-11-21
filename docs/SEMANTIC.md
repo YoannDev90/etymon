@@ -33,10 +33,22 @@ things follow from what is left out:
   fingerprint, which is what lets a rename be reported as a rename instead of a
   removal plus an addition.
 
-What the fingerprint does *not* survive is an edit to the body. A function that
-moves and changes at the same time is reported as a removal and an addition. That
-is the honest limit of exact matching, and the next step is similarity rather than
-equality.
+What the fingerprint does *not* survive is an edit to the body. That is what the
+sketch is for.
+
+## The sketch
+
+Each symbol also carries the smallest token hashes of its body: a bottom-k sketch
+of sixteen values.
+
+Comparing two sketches estimates the Jaccard similarity of their token sets
+without storing the sets themselves. The sample is the smallest hashes of the
+union, which are exactly the ones both sketches are guaranteed to hold, so
+membership is decidable from the sketches alone.
+
+Below sixty percent similarity, or below eight distinct tokens, two symbols are not
+paired: small symbols resemble each other by accident, and a getter looks like
+every other getter.
 
 ## The cache
 
@@ -50,16 +62,22 @@ disk use, and that is a garbage collection problem, not a correctness problem.
 ## Comparing two revisions
 
 `etymon semantic-diff <old> <new>` extracts every supported file of both trees,
-then pairs symbols:
+then pairs symbols in three passes:
 
-1. by fingerprint, which is the only signal that survives a change of file;
-2. then by kind, path and name, which turns a changed body into a modification.
+1. **by fingerprint**, which is the only exact signal that survives a change of
+   file;
+2. **by kind, path and name**, which turns a changed body into a modification;
+3. **by similarity**, for whatever is left, which is the only way to recognise a
+   symbol that moved *and* changed.
 
 ```
-moved     function walk            src/lib.rs → src/walk.rs
+moved     function walk            src/lib.rs → src/walk.rs (81% similar)
 modified  function render          src/lib.rs
 added     module walk              src/lib.rs
 ```
+
+Similarity pairs are assigned best first, so the order in which symbols are visited
+never decides the answer.
 
 Kind is part of the second key on purpose: `pub mod walk;` and `fn walk` share a
 name, and pairing them would report a declaration as a modification of a function.

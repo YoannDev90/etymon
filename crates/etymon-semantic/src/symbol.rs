@@ -88,6 +88,9 @@ pub struct Symbol {
     /// Hash of the tokens, with the name left out so that a rename is visible as
     /// a rename rather than as a removal and an addition.
     pub fingerprint: [u8; 32],
+    /// Smallest token hashes, for comparing a symbol with one that is not
+    /// identical to it.
+    pub sketch: Vec<u64>,
 }
 
 impl Symbol {
@@ -122,12 +125,13 @@ impl Extract {
         for symbol in &self.symbols {
             body.extend_from_slice(
                 format!(
-                    "{} {} {} {} {}\n",
+                    "{} {} {} {} {} {}\n",
                     symbol.kind.as_str(),
                     symbol.name,
                     symbol.start_line,
                     symbol.end_line,
-                    symbol.fingerprint_hex()
+                    symbol.fingerprint_hex(),
+                    sketch_hex(&symbol.sketch)
                 )
                 .as_bytes(),
             );
@@ -177,6 +181,7 @@ fn parse_symbol(line: &str) -> Result<Symbol, Error> {
         .next()
         .and_then(fingerprint_from_hex)
         .ok_or_else(|| Error::Malformed(format!("bad fingerprint in {line:?}")))?;
+    let sketch = parts.next().map(sketch_from_hex).unwrap_or_default();
 
     Ok(Symbol {
         kind,
@@ -184,6 +189,7 @@ fn parse_symbol(line: &str) -> Result<Symbol, Error> {
         start_line,
         end_line,
         fingerprint,
+        sketch,
     })
 }
 
@@ -202,4 +208,19 @@ fn fingerprint_from_hex(raw: &str) -> Option<[u8; 32]> {
         out[index] = u8::from_str_radix(text, 16).ok()?;
     }
     Some(out)
+}
+
+fn sketch_hex(sketch: &[u64]) -> String {
+    sketch
+        .iter()
+        .map(|hash| format!("{hash:016x}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn sketch_from_hex(raw: &str) -> Vec<u64> {
+    raw.split(',')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| u64::from_str_radix(part, 16).ok())
+        .collect()
 }

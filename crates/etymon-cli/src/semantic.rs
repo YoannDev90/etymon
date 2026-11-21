@@ -50,6 +50,28 @@ pub fn diff(old: &str, new: &str) -> Result<()> {
             Change::Renamed { symbol, from, to } => {
                 println!("{:<9} {:<24} {from} → {to}", "renamed", label(&symbol));
             }
+            Change::Shifted {
+                symbol,
+                from_path,
+                from_name,
+                to_path,
+                similarity,
+            } => {
+                let percent = (similarity * 100.0).round() as u32;
+                if from_path == to_path {
+                    println!(
+                        "{:<9} {:<24} {to_path} (was {from_name}) ({percent}% similar)",
+                        "renamed",
+                        label(&symbol)
+                    );
+                } else {
+                    println!(
+                        "{:<9} {:<24} {from_path} → {to_path} ({percent}% similar)",
+                        "moved",
+                        label(&symbol)
+                    );
+                }
+            }
             Change::Modified { symbol, path } => {
                 println!("{:<9} {:<24} {path}", "modified", label(&symbol));
             }
