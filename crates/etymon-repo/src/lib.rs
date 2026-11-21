@@ -17,12 +17,14 @@ use etymon_storage::atomic_write;
 
 pub mod commit_builder;
 pub mod dag;
+pub mod index;
 mod materialize;
 pub mod tree_builder;
 pub mod worktree;
 
 pub use commit_builder::create_commit;
 pub use dag::merge_base;
+pub use index::{DirStamp, Index};
 pub use materialize::{Stats, materialize, sync_tree};
 pub use tree_builder::{Change, PathChanges, TreeStore, fold};
 pub use worktree::{ObjectStore, diff};
@@ -51,6 +53,12 @@ pub enum Error {
     /// The header is missing a required field.
     #[error("repository header is missing {0}")]
     MissingField(&'static str),
+    /// The stats cache version is not supported.
+    #[error("unsupported stats version {0}")]
+    UnsupportedStatsVersion(u8),
+    /// The stats cache is malformed.
+    #[error("malformed stats entry: {0}")]
+    MalformedStats(String),
     /// The object is not a tree.
     #[error("object {0} is not a tree")]
     NotATree(Oid),

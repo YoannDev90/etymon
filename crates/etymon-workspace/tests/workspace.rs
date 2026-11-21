@@ -190,22 +190,6 @@ fn stats_path(repo: &Repo, work: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn stats_round_trip() {
-    let stamp = Stamp {
-        oid: Oid::from_bytes([3; 32]),
-        mode: EntryMode::Executable,
-        size: 12,
-        mtime: 1_700_000_000,
-        mtime_nanos: 123_456_789,
-        inode: 42,
-    };
-    let mut stats = Stats::default();
-    stats.replace(BTreeMap::from([(b"src/lib.rs".to_vec(), stamp)]));
-    let decoded = Stats::decode(&stats.encode()).expect("decode");
-    assert_eq!(decoded, stats);
-}
-
-#[test]
 fn a_stamp_that_matches_is_not_read_again() {
     let (_dir, repo, commit) = setup();
     let work = repo.root().join("work");
@@ -223,17 +207,20 @@ fn a_stamp_that_matches_is_not_read_again() {
     // the file is read, the claim disappears; if the stamp is trusted, it stays.
     let claimed = Oid::from_bytes([9; 32]);
     let mut stats = Stats::default();
-    stats.replace(BTreeMap::from([(
-        b"a.txt".to_vec(),
-        Stamp {
-            oid: claimed,
-            mode: EntryMode::File,
-            size: metadata.len(),
-            mtime: metadata.mtime(),
-            mtime_nanos: metadata.mtime_nsec(),
-            inode: metadata.ino(),
-        },
-    )]));
+    stats.replace(
+        BTreeMap::new(),
+        BTreeMap::from([(
+            b"a.txt".to_vec(),
+            Stamp {
+                oid: claimed,
+                mode: EntryMode::File,
+                size: metadata.len(),
+                mtime: metadata.mtime(),
+                mtime_nanos: metadata.mtime_nsec(),
+                inode: metadata.ino(),
+            },
+        )]),
+    );
     fs::write(stats_path(&repo, &work), stats.encode()).expect("write");
 
     let mut workspace = Workspace::find(&work).expect("find").expect("workspace");

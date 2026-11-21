@@ -11,12 +11,11 @@
 mod hex;
 mod marker;
 mod overlay;
-mod stats;
 mod workspace;
 
+pub use etymon_repo::Index as Stats;
 pub use marker::Marker;
 pub use overlay::Overlay;
-pub use stats::Stats;
 pub use workspace::{Status, Workspace};
 
 /// Errors from the workspace layer.
@@ -31,12 +30,6 @@ pub enum Error {
     /// A line of the overlay is malformed.
     #[error("malformed overlay entry {0:?}")]
     MalformedEntry(String),
-    /// The stats cache version is not supported.
-    #[error("unsupported stats version {0}")]
-    UnsupportedStatsVersion(u8),
-    /// The stats cache is malformed.
-    #[error("malformed stats entry: {0}")]
-    MalformedStats(String),
     /// A core encoding error.
     #[error(transparent)]
     Core(#[from] etymon_core::Error),

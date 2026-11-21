@@ -5,6 +5,7 @@
 //! derived from the base tree, not from the working directory.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -15,6 +16,7 @@ use etymon_core::tree::{EntryMode, Tree};
 use etymon_odb::ObjectDb;
 
 use crate::Error;
+use crate::index::{DirStamp, Index};
 use crate::tree_builder::{Change, PathChanges};
 
 /// Name of the file that marks a directory as a workspace.
@@ -100,7 +102,7 @@ pub type Files = BTreeMap<Vec<u8>, (Oid, EntryMode)>;
 
 /// Returns the changes that turn `base` into what `root` contains.
 pub fn diff(root: &Path, base: Option<Oid>, store: &dyn ObjectStore) -> Result<PathChanges, Error> {
-    diff_files(scan_files(root, store)?, base, store)
+    diff_files(&scan_files(root, store)?, base, store)
 }
 
 /// Like [`diff`], reading only the files whose stamp no longer matches.
@@ -108,14 +110,14 @@ pub fn diff_reusing(
     root: &Path,
     base: Option<Oid>,
     store: &dyn ObjectStore,
-    known: &BTreeMap<Vec<u8>, Stamp>,
-) -> Result<(PathChanges, BTreeMap<Vec<u8>, Stamp>), Error> {
-    let (work, stamps) = scan_files_reusing(root, store, known)?;
-    Ok((diff_files(work, base, store)?, stamps))
+    known: &Index,
+) -> Result<(PathChanges, Scan), Error> {
+    let scan = scan_files_reusing(root, store, known)?;
+    Ok((diff_files(&scan.files, base, store)?, scan))
 }
 
 fn diff_files(
-    work: Files,
+    work: &Files,
     base: Option<Oid>,
     store: &dyn ObjectStore,
 ) -> Result<PathChanges, Error> {
@@ -125,7 +127,7 @@ fn diff_files(
     };
 
     let mut changes = PathChanges::new();
-    for (path, (oid, mode)) in &work {
+    for (path, (oid, mode)) in work {
         match base_files.get(path) {
             Some((base_oid, base_mode)) if base_oid == oid && base_mode == mode => {}
             _ => {
@@ -152,71 +154,76 @@ fn diff_files(
 /// Nested workspaces are skipped: a directory carrying its own marker is another
 /// workspace's business, not a file of this one.
 pub fn scan_files(root: &Path, store: &dyn ObjectStore) -> Result<Files, Error> {
-    let (files, _) = scan_files_reusing(root, store, &BTreeMap::new())?;
-    Ok(files)
+    Ok(scan_files_reusing(root, store, &Index::default())?.files)
 }
 
-/// Scans a working directory, hashing only the files whose stamp no longer matches.
+/// What a scan found, and how much of the cache it could use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// Every file in the working tree.
+    pub files: Files,
+    /// Stamps for the next scan.
+    pub index: Index,
+    /// Directories that had to be listed.
+    pub listed: usize,
+    /// Files that had to be read and hashed.
+    pub read: usize,
+}
+
+/// Scans a working directory, reusing the stamps that still hold.
 ///
-/// Returns the files and the stamps to use next time. A stamp that matches is
-/// trusted: the blob is reused without reading the file.
+/// Returns the files and the stamps to use next time. A file stamp that matches is
+/// trusted, so the blob is reused without reading the file. A directory stamp that
+/// matches is trusted too, so the directory is not listed: a directory whose
+/// timestamp did not move cannot have gained or lost an entry.
 pub fn scan_files_reusing(
     root: &Path,
     store: &dyn ObjectStore,
-    known: &BTreeMap<Vec<u8>, Stamp>,
-) -> Result<(Files, BTreeMap<Vec<u8>, Stamp>), Error> {
-    let mut files = Files::new();
-    let mut stamps = BTreeMap::new();
-    scan(root, root, store, known, &mut files, &mut stamps, true)?;
-    Ok((files, stamps))
+    known: &Index,
+) -> Result<Scan, Error> {
+    let mut scan = Scan::default();
+    walk(root, &[], store, known, &mut scan, true)?;
+    Ok(scan)
 }
 
-/// Flattens a tree into path-keyed entries.
-pub fn flatten(tree: Oid, store: &dyn ObjectStore) -> Result<Files, Error> {
-    let mut files = Files::new();
-    flatten_into(tree, &mut Vec::new(), store, &mut files)?;
-    Ok(files)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn scan(
+fn walk(
     dir: &Path,
-    root: &Path,
+    relative: &[u8],
     store: &dyn ObjectStore,
-    known: &BTreeMap<Vec<u8>, Stamp>,
-    out: &mut Files,
-    stamps: &mut BTreeMap<Vec<u8>, Stamp>,
+    known: &Index,
+    scan: &mut Scan,
     top: bool,
 ) -> Result<(), Error> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(fs::DirEntry::file_name);
+    let metadata = fs::symlink_metadata(dir)?;
+    let stamp = DirStamp::from_metadata(&metadata);
+    let names = match known.dirs().get(relative) {
+        Some(known_stamp) if *known_stamp == stamp => cached_names(known, relative),
+        _ => {
+            scan.listed += 1;
+            listed_names(dir)?
+        }
+    };
+    scan.index.insert_dir(relative.to_vec(), stamp);
 
-    for entry in entries {
-        let name = entry.file_name();
-        if top && name == ".etymon" {
+    for name in names {
+        if top && name == b".etymon" {
             continue;
         }
         // The marker names a workspace; it is metadata, not content.
-        if name == MARKER {
+        if name == MARKER.as_bytes() {
             continue;
         }
-        let full = entry.path();
+        let full = dir.join(OsStr::from_bytes(&name));
+        let child = entry_path(relative, &name);
         let metadata = fs::symlink_metadata(&full)?;
 
         if metadata.is_dir() {
             if full.join(MARKER).is_file() {
                 continue;
             }
-            scan(&full, root, store, known, out, stamps, false)?;
+            walk(&full, &child, store, known, scan, false)?;
             continue;
         }
-
-        let relative = full
-            .strip_prefix(root)
-            .map_err(|_| Error::InvalidPath(full.as_os_str().as_bytes().to_vec()))?
-            .as_os_str()
-            .as_bytes()
-            .to_vec();
 
         let mode = if metadata.file_type().is_symlink() {
             EntryMode::Symlink
@@ -226,7 +233,7 @@ fn scan(
             EntryMode::File
         };
 
-        let oid = match known.get(&relative) {
+        let oid = match known.files().get(&child) {
             Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
             _ => {
                 let content = if metadata.file_type().is_symlink() {
@@ -234,12 +241,13 @@ fn scan(
                 } else {
                     fs::read(&full)?
                 };
+                scan.read += 1;
                 store.write_blob(&content)?
             }
         };
 
-        stamps.insert(
-            relative.clone(),
+        scan.index.insert_file(
+            child.clone(),
             Stamp {
                 oid,
                 mode,
@@ -249,9 +257,69 @@ fn scan(
                 inode: metadata.ino(),
             },
         );
-        out.insert(relative, (oid, mode));
+        scan.files.insert(child, (oid, mode));
     }
     Ok(())
+}
+
+fn entry_path(dir: &[u8], name: &[u8]) -> Vec<u8> {
+    if dir.is_empty() {
+        return name.to_vec();
+    }
+    let mut path = Vec::with_capacity(dir.len() + 1 + name.len());
+    path.extend_from_slice(dir);
+    path.push(b'/');
+    path.extend_from_slice(name);
+    path
+}
+
+fn listed_names(dir: &Path) -> Result<Vec<Vec<u8>>, Error> {
+    let mut names: Vec<Vec<u8>> = fs::read_dir(dir)?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .map(|entry| entry.file_name().as_bytes().to_vec())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The names a directory holds, taken from the cache instead of the filesystem.
+fn cached_names(known: &Index, dir: &[u8]) -> Vec<Vec<u8>> {
+    let prefix = if dir.is_empty() {
+        Vec::new()
+    } else {
+        entry_path(dir, b"")
+    };
+    let mut names = Vec::new();
+    let dirs = known
+        .dirs()
+        .range(prefix.clone()..)
+        .map(|(path, _)| path)
+        .take_while(|path| path.starts_with(&prefix));
+    let files = known
+        .files()
+        .range(prefix.clone()..)
+        .map(|(path, _)| path)
+        .take_while(|path| path.starts_with(&prefix));
+    for path in dirs.chain(files) {
+        let rest = &path[prefix.len()..];
+        // The directory's own key is in the map and names nothing.
+        if rest.is_empty() {
+            continue;
+        }
+        let name = rest.split(|&byte| byte == b'/').next().unwrap_or(rest);
+        names.push(name.to_vec());
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Flattens a tree into path-keyed entries.
+pub fn flatten(tree: Oid, store: &dyn ObjectStore) -> Result<Files, Error> {
+    let mut files = Files::new();
+    flatten_into(tree, &mut Vec::new(), store, &mut files)?;
+    Ok(files)
 }
 
 fn flatten_into(

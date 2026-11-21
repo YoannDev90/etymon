@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use etymon_core::id::Id128;
 use etymon_core::oid::Oid;
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::{Stamp, flatten, scan_files_reusing};
+use etymon_repo::worktree::{flatten, scan_files_reusing};
 use etymon_repo::{PathChanges, Repo};
 use etymon_storage::atomic_write;
 
 use crate::Error;
 use crate::marker::Marker;
 use crate::overlay::Overlay;
-use crate::stats::Stats;
+use etymon_repo::Index;
 
 /// What a working directory changed since it was last recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub struct Workspace {
     state: PathBuf,
     stats: PathBuf,
     overlay: Overlay,
-    stamps: Stats,
+    stamps: Index,
 }
 
 impl Workspace {
@@ -72,7 +72,7 @@ impl Workspace {
             state,
             stats,
             overlay,
-            stamps: Stats::default(),
+            stamps: Index::default(),
         })
     }
 
@@ -88,7 +88,7 @@ impl Workspace {
             let state = state_dir.join("state");
             let overlay = Overlay::decode(&fs::read(&state)?)?;
             let stats = state_dir.join("stats");
-            let stamps = Stats::read(&stats);
+            let stamps = Index::read(&stats);
             return Ok(Some(Self {
                 repo,
                 root: directory.to_path_buf(),
@@ -143,15 +143,15 @@ impl Workspace {
     pub fn record(&mut self) -> Result<Status, Error> {
         let scanned = self.compute(now_seconds())?;
         self.overlay.replace(scanned.entries);
-        self.stamps.replace(scanned.stamps);
+        self.stamps = scanned.stamps;
         self.persist()?;
         Ok(scanned.status)
     }
 
     fn compute(&self, now: i64) -> Result<Scanned, Error> {
         let store = self.repo.objects();
-        let (work, stamps) =
-            scan_files_reusing(&self.root, store, &self.stamps.trusted_before(now))?;
+        let scan = scan_files_reusing(&self.root, store, &self.stamps.trusted_before(now))?;
+        let work = &scan.files;
         let base = match self.overlay.base {
             Oid::ZERO => BTreeMap::new(),
             base => flatten(base_tree(&self.repo, base)?, store)?,
@@ -160,7 +160,7 @@ impl Workspace {
         let mut entries = BTreeMap::new();
         let mut status = Status::default();
 
-        for (path, (oid, mode)) in &work {
+        for (path, (oid, mode)) in work {
             let wanted = Change::Put {
                 oid: *oid,
                 mode: *mode,
@@ -195,7 +195,7 @@ impl Workspace {
         Ok(Scanned {
             entries,
             status,
-            stamps,
+            stamps: scan.index,
         })
     }
 
@@ -218,7 +218,7 @@ impl Workspace {
 struct Scanned {
     entries: BTreeMap<Vec<u8>, Change>,
     status: Status,
-    stamps: BTreeMap<Vec<u8>, Stamp>,
+    stamps: Index,
 }
 
 fn now_seconds() -> i64 {

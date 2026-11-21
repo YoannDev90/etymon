@@ -42,10 +42,8 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
 
     let index = repo.index_path();
     let known = Stats::read(&index).trusted_before(now_seconds());
-    let (changes, stamps) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
-
-    let mut stats = Stats::default();
-    stats.replace(stamps);
+    let (changes, scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
+    let stats = scan.index;
 
     if changes.is_empty() {
         stats.write(&index)?;

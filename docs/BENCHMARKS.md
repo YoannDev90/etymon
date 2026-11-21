@@ -227,6 +227,29 @@ check that skips untouched directories, or a filesystem notification stream
 (`fanotify`) feeding the index. Both are larger changes than the ones above, and
 both would show up in this same table.
 
+### Directories that have not moved are not listed
+
+A directory's timestamp moves when an entry is added, removed or renamed, so a
+directory whose stamp still matches cannot have gained or lost a file. The index
+records a stamp per directory, and an unchanged directory is walked from the cached
+names instead of being listed. The files inside are still `lstat`-ed: writing to a
+file does not touch its directory, so this saves the listing and nothing else.
+
+```sh
+FILES=5000 DIRS=500 COMMITS=10 benches/root.sh
+FILES=20000 DIRS=2000 COMMITS=6 benches/root.sh
+```
+
+| Shape | Before | After |
+|---|---|---|
+| 1000 files, 1 directory | 20.8 ms | 18.5 ms |
+| 5000 files, 1 directory | 51.4 ms | 48.0 ms |
+| 5000 files, 500 directories | 65.0 ms | 60.2 ms |
+| 20000 files, 2000 directories | 226.2 ms | 203.2 ms |
+
+Five to eleven percent, which is what removing 4.2 ms of listing from a 26.5 ms scan
+buys. The scan is still 5000 `lstat` calls in a trench coat.
+
 ## What is not measured
 
 - **Memory.** `hyperfine` reports wall time. Peak resident size needs a different
