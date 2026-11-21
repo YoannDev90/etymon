@@ -1,5 +1,221 @@
-//! # etymon-repo
+//! Repository layout and header.
 //!
-//! Repository handle tying objects, refs and index together.
-//!
-//! Roadmap: phase 1. Not implemented yet.
+//! A repository is a `.etymon` directory holding a `repo` header block and an
+//! object database. The header fixes the format version and the hash algorithm
+//! for the whole repository.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use etymon_core::Error as CoreError;
+use etymon_core::header::HeaderBlock;
+use etymon_core::object::Object;
+use etymon_core::oid::Oid;
+use etymon_odb::{Error as OdbError, ObjectDb};
+use etymon_storage::atomic_write;
+
+/// Current on-disk format version.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// Hash algorithm recorded in the header.
+pub const HASH_ALGORITHM: &str = "blake3";
+
+/// Errors from the repository layer.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The directory is already a repository.
+    #[error("a repository already exists at {0}")]
+    AlreadyExists(PathBuf),
+    /// The directory is not a repository.
+    #[error("not a repository: {0}")]
+    NotARepository(PathBuf),
+    /// The format version is not supported.
+    #[error("unsupported format version {0}")]
+    UnsupportedFormat(u32),
+    /// The hash algorithm is not supported.
+    #[error("unsupported hash algorithm {0}")]
+    UnsupportedHash(String),
+    /// The header is missing a required field.
+    #[error("repository header is missing {0}")]
+    MissingField(&'static str),
+    /// An encoding error.
+    #[error(transparent)]
+    Core(#[from] CoreError),
+    /// An object database error.
+    #[error(transparent)]
+    Odb(#[from] OdbError),
+    /// A filesystem error.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// The contents of the `repo` header block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoHeader {
+    /// Format version.
+    pub format: u32,
+    /// Hash algorithm name.
+    pub hash: String,
+    /// Repository identifier, 32 hex characters.
+    pub id: String,
+    /// Creation time, seconds since the Unix epoch.
+    pub created: i64,
+    /// Keys this version does not interpret, preserved verbatim.
+    pub extra: Vec<(String, String)>,
+}
+
+impl RepoHeader {
+    /// Creates a header with a fresh identifier.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            format: FORMAT_VERSION,
+            hash: HASH_ALGORITHM.to_string(),
+            id: uuid::Uuid::now_v7().simple().to_string(),
+            created: now_seconds(),
+            extra: Vec::new(),
+        }
+    }
+
+    /// Encodes the header block.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut block = HeaderBlock::new();
+        block.push("etymon", self.format.to_string())?;
+        block.push("hash", self.hash.clone())?;
+        block.push("id", self.id.clone())?;
+        block.push("created", self.created.to_string())?;
+        for (key, value) in &self.extra {
+            block.push(key.clone(), value.clone())?;
+        }
+        Ok(block.encode())
+    }
+
+    /// Decodes and validates a header block.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let (block, _) = HeaderBlock::parse(bytes)?;
+        let format = block
+            .get("etymon")
+            .ok_or(Error::MissingField("etymon"))?
+            .parse::<u32>()
+            .map_err(|_| Error::UnsupportedFormat(0))?;
+        if format != FORMAT_VERSION {
+            return Err(Error::UnsupportedFormat(format));
+        }
+        let hash = block.get("hash").ok_or(Error::MissingField("hash"))?;
+        if hash != HASH_ALGORITHM {
+            return Err(Error::UnsupportedHash(hash.to_string()));
+        }
+        let id = block.get("id").ok_or(Error::MissingField("id"))?;
+        let created = block
+            .get("created")
+            .ok_or(Error::MissingField("created"))?
+            .parse::<i64>()
+            .map_err(|_| Error::MissingField("created"))?;
+        let extra = block
+            .entries()
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "etymon" | "hash" | "id" | "created"))
+            .cloned()
+            .collect();
+        Ok(Self {
+            format,
+            hash: hash.to_string(),
+            id: id.to_string(),
+            created,
+            extra,
+        })
+    }
+}
+
+impl Default for RepoHeader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// An open repository.
+#[derive(Clone, Debug)]
+pub struct Repo {
+    root: PathBuf,
+    header: RepoHeader,
+    objects: ObjectDb,
+}
+
+impl Repo {
+    /// Returns the `.etymon` directory for a working directory.
+    #[must_use]
+    pub fn metadata_dir(root: &Path) -> PathBuf {
+        root.join(".etymon")
+    }
+
+    /// Creates a repository at `root`.
+    pub fn init(root: &Path) -> Result<Self, Error> {
+        let meta = Self::metadata_dir(root);
+        if meta.exists() {
+            return Err(Error::AlreadyExists(root.to_path_buf()));
+        }
+        fs::create_dir_all(meta.join("objects"))?;
+
+        let header = RepoHeader::new();
+        atomic_write(&meta.join("repo"), &header.encode()?)?;
+
+        Ok(Self {
+            root: root.to_path_buf(),
+            objects: ObjectDb::open(meta.join("objects")),
+            header,
+        })
+    }
+
+    /// Opens an existing repository.
+    pub fn open(root: &Path) -> Result<Self, Error> {
+        let meta = Self::metadata_dir(root);
+        let bytes = match fs::read(meta.join("repo")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::NotARepository(root.to_path_buf()));
+            }
+            Err(error) => return Err(Error::Io(error)),
+        };
+        Ok(Self {
+            root: root.to_path_buf(),
+            header: RepoHeader::decode(&bytes)?,
+            objects: ObjectDb::open(meta.join("objects")),
+        })
+    }
+
+    /// Returns the working directory.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Returns the repository header.
+    #[must_use]
+    pub fn header(&self) -> &RepoHeader {
+        &self.header
+    }
+
+    /// Returns the object database.
+    #[must_use]
+    pub fn objects(&self) -> &ObjectDb {
+        &self.objects
+    }
+
+    /// Writes an object and returns its identifier.
+    pub fn write_object(&self, object: &Object) -> Result<Oid, Error> {
+        Ok(self.objects.write_object(object)?)
+    }
+
+    /// Reads an object, verifying it.
+    pub fn read_object(&self, oid: Oid) -> Result<Object, Error> {
+        Ok(self.objects.read(oid)?)
+    }
+}
+
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

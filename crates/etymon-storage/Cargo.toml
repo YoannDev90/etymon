@@ -1,12 +1,14 @@
 [package]
 name = "etymon-storage"
-description = "Content-defined chunking, compression, mmap and reflink"
+description = "Atomic file primitives: fsync, rename and locks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+
+[dependencies]
 
 # Workspace lints cannot be inherited and overridden at once, so they are spelled
 # out here with the one difference: this crate may use `unsafe`.
@@ -16,3 +18,6 @@ missing_docs = "warn"
 
 [lints.clippy]
 all = "warn"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,68 @@
+//! Repository creation and opening.
+
+use etymon_core::object::Object;
+use etymon_repo::{Error, FORMAT_VERSION, Repo};
+
+#[test]
+fn init_creates_the_layout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+
+    assert!(dir.path().join(".etymon/repo").is_file());
+    assert!(dir.path().join(".etymon/objects").is_dir());
+    assert_eq!(repo.header().format, FORMAT_VERSION);
+    assert_eq!(repo.header().hash, "blake3");
+    assert_eq!(repo.header().id.len(), 32);
+}
+
+#[test]
+fn init_twice_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    Repo::init(dir.path()).expect("first init");
+    assert!(matches!(
+        Repo::init(dir.path()),
+        Err(Error::AlreadyExists(_))
+    ));
+}
+
+#[test]
+fn open_reads_the_header_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let created = Repo::init(dir.path()).expect("init");
+    let reopened = Repo::open(dir.path()).expect("open");
+    assert_eq!(created.header(), reopened.header());
+}
+
+#[test]
+fn open_outside_a_repository_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(matches!(
+        Repo::open(dir.path()),
+        Err(Error::NotARepository(_))
+    ));
+}
+
+#[test]
+fn rejects_an_unknown_format_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    Repo::init(dir.path()).expect("init");
+
+    let path = dir.path().join(".etymon/repo");
+    let text = std::fs::read_to_string(&path).expect("read");
+    std::fs::write(&path, text.replace("etymon: 1", "etymon: 99")).expect("write");
+
+    assert!(matches!(
+        Repo::open(dir.path()),
+        Err(Error::UnsupportedFormat(99))
+    ));
+}
+
+#[test]
+fn objects_round_trip_through_the_repo() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+
+    let blob = Object::Blob(b"hello\n".to_vec());
+    let oid = repo.write_object(&blob).expect("write");
+    assert_eq!(repo.read_object(oid).expect("read"), blob);
+}

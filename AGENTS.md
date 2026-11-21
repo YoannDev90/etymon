@@ -24,6 +24,12 @@ cargo fmt --all
 `mise` itself lives in `~/.local/bin/mise` and is installed from the GitHub
 release tarball, not from a pipe-to-shell script.
 
+The sandbox home directory has been reset at least once, which removes
+`~/.local`, `~/.cargo` and `~/.rustup`. If `cargo` disappears, reinstall: fetch
+`mise-<tag>-linux-x64.tar.gz` from the mise GitHub releases, copy `mise/bin/mise`
+to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tools
+(`nextest`, `deny`, `audit`, `machete`) compile for several minutes and can wait.
+
 ## Where the truth lives
 
 - `docs/FORMAT.md` is normative for every byte on disk. Change it before changing

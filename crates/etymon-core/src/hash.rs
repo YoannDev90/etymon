@@ -25,8 +25,8 @@ pub fn encode_object(kind: ObjectType, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Verifies a stored object and returns its type and identifier.
-pub fn verify_object(bytes: &[u8]) -> Result<(ObjectType, Oid), Error> {
+/// Splits a stored object into its type and payload, checking the length.
+pub fn decode_object(bytes: &[u8]) -> Result<(ObjectType, &[u8]), Error> {
     let (&type_byte, rest) = bytes.split_first().ok_or(Error::UnexpectedEof(0))?;
     let kind = ObjectType::from_byte(type_byte)?;
     let (declared, used) = varint::read(rest)?;
@@ -37,5 +37,11 @@ pub fn verify_object(bytes: &[u8]) -> Result<(ObjectType, Oid), Error> {
             actual: payload.len(),
         });
     }
+    Ok((kind, payload))
+}
+
+/// Verifies a stored object and returns its type and identifier.
+pub fn verify_object(bytes: &[u8]) -> Result<(ObjectType, Oid), Error> {
+    let (kind, payload) = decode_object(bytes)?;
     Ok((kind, hash_payload(kind, payload)))
 }

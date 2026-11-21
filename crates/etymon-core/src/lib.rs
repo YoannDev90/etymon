@@ -28,7 +28,7 @@ pub use commit::{Commit, Identity};
 pub use error::Error;
 pub use hash::{encode_object, hash_payload, verify_object};
 pub use header::HeaderBlock;
-pub use object::ObjectType;
+pub use object::{Object, ObjectType};
 pub use oid::{OID_LEN, Oid};
 pub use tag::Tag;
 pub use tree::{EntryMode, Tree, TreeEntry};

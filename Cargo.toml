@@ -12,6 +12,7 @@ authors = ["YoannDev90"]
 
 [workspace.dependencies]
 thiserror = "2"
+uuid = { version = "1", features = ["v7"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

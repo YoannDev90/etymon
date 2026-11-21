@@ -1,12 +1,22 @@
 [package]
 name = "etymon-repo"
-description = "Repository handle tying objects, refs and index together"
+description = "Repository layout, header and object access"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+
+[dependencies]
+etymon-core = { path = "../etymon-core" }
+etymon-odb = { path = "../etymon-odb" }
+etymon-storage = { path = "../etymon-storage" }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

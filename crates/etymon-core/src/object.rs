@@ -1,4 +1,8 @@
+use crate::commit::Commit;
 use crate::error::Error;
+use crate::oid::Oid;
+use crate::tag::Tag;
+use crate::tree::Tree;
 
 /// The four kinds of object in a repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,5 +56,59 @@ impl ObjectType {
             "tag" => Ok(ObjectType::Tag),
             _ => Err(Error::UnknownObjectType(0)),
         }
+    }
+}
+
+/// A decoded object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Object {
+    /// File content.
+    Blob(Vec<u8>),
+    /// Directory listing.
+    Tree(Tree),
+    /// Clean snapshot.
+    Commit(Commit),
+    /// Annotated tag.
+    Tag(Tag),
+}
+
+impl Object {
+    /// Returns the type of this object.
+    #[must_use]
+    pub const fn kind(&self) -> ObjectType {
+        match self {
+            Object::Blob(_) => ObjectType::Blob,
+            Object::Tree(_) => ObjectType::Tree,
+            Object::Commit(_) => ObjectType::Commit,
+            Object::Tag(_) => ObjectType::Tag,
+        }
+    }
+
+    /// Encodes the payload, without the type and length header.
+    pub fn encode_payload(&self) -> Result<Vec<u8>, Error> {
+        match self {
+            Object::Blob(bytes) => Ok(bytes.clone()),
+            Object::Tree(tree) => Ok(tree.encode_payload()),
+            Object::Commit(commit) => commit.encode_payload(),
+            Object::Tag(tag) => tag.encode_payload(),
+        }
+    }
+
+    /// Decodes a payload of the given type.
+    pub fn decode(kind: ObjectType, payload: &[u8]) -> Result<Self, Error> {
+        match kind {
+            ObjectType::Blob => Ok(Object::Blob(payload.to_vec())),
+            ObjectType::Tree => Ok(Object::Tree(Tree::decode_payload(payload)?)),
+            ObjectType::Commit => Ok(Object::Commit(Commit::decode_payload(payload)?)),
+            ObjectType::Tag => Ok(Object::Tag(Tag::decode_payload(payload)?)),
+        }
+    }
+
+    /// Returns the object identifier.
+    pub fn oid(&self) -> Result<Oid, Error> {
+        Ok(crate::hash::hash_payload(
+            self.kind(),
+            &self.encode_payload()?,
+        ))
     }
 }

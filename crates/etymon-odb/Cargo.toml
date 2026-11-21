@@ -1,12 +1,20 @@
 [package]
 name = "etymon-odb"
-description = "Object database backends"
+description = "Object database: loose objects, fanout and verification"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+
+[dependencies]
+etymon-core = { path = "../etymon-core" }
+etymon-storage = { path = "../etymon-storage" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
