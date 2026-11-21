@@ -7,5 +7,5 @@
 pub mod app;
 pub mod ui;
 
-pub use app::{App, Caller, Row};
+pub use app::{App, Body, Caller, Row, key};
 pub use ui::{render_once, run, terminal_size};

@@ -914,4 +914,12 @@ fn review_draws_the_change_grouped_by_symbol() {
     assert!(screen.contains("added"), "{screen}");
     assert!(screen.contains("function extra"), "{screen}");
     assert!(screen.contains("q quit"), "{screen}");
+    assert!(
+        screen.contains("- pub fn parse(input: &str) -> usize {"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("+ pub fn parse(input: &str, twice: bool) -> usize {"),
+        "{screen}"
+    );
 }

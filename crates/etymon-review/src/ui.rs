@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind};
-use etymon_semantic::{Change, Symbol};
+use etymon_semantic::{Change, DiffLine, Symbol, body_diff};
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
@@ -68,11 +68,13 @@ pub fn render_once(app: &App, width: u16, height: u16) -> String {
 pub fn draw(frame: &mut Frame, app: &App) {
     let [main, status] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(frame.area());
-    let [list, detail] =
-        Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(main);
+    let [list, right] =
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(main);
+    let [facts, body] = Layout::vertical([Constraint::Length(9), Constraint::Min(3)]).areas(right);
 
     render_list(frame, app, list);
-    render_detail(frame, app, detail);
+    render_detail(frame, app, facts);
+    render_body(frame, app, body);
     render_status(frame, app, status);
 }
 
@@ -172,6 +174,40 @@ fn render_status(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                 Style::new().add_modifier(Modifier::DIM),
             ),
         ])),
+        area,
+    );
+}
+
+/// The body of the selected symbol, old and new, with the lines that did not change
+/// around it.
+fn render_body(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+    let mut lines: Vec<Line> = Vec::new();
+
+    if let Some(body) = app.selected_body() {
+        let old = body.old.as_deref().unwrap_or("");
+        let new = body.new.as_deref().unwrap_or("");
+
+        for line in body_diff(old, new) {
+            lines.push(match line {
+                DiffLine::Same(text) => Line::from(format!("  {text}")),
+                DiffLine::Removed(text) => Line::from(Span::styled(
+                    format!("- {text}"),
+                    Style::new().fg(Color::Red),
+                )),
+                DiffLine::Added(text) => Line::from(Span::styled(
+                    format!("+ {text}"),
+                    Style::new().fg(Color::Green),
+                )),
+                DiffLine::Gap(count) => Line::from(Span::styled(
+                    format!("… {count} unchanged"),
+                    Style::new().add_modifier(Modifier::DIM),
+                )),
+            });
+        }
+    }
+
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" Body ")),
         area,
     );
 }

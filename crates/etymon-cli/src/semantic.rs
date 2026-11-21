@@ -10,8 +10,8 @@ use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{ObjectStore, Repo};
-use etymon_review::{App, Caller, render_once, run, terminal_size};
-use etymon_semantic::{Cache, Change, Extract, Rust, SemanticExtractor, Symbols};
+use etymon_review::{App, Body, Caller, key, render_once, run, terminal_size};
+use etymon_semantic::{Cache, Change, Extract, Rust, SemanticExtractor, Symbol, Symbols, body_of};
 
 use crate::{discover, parse_oid};
 
@@ -369,7 +369,21 @@ pub fn review(old: &str, new: &str, once: bool) -> Result<()> {
         found.dedup_by(|a, b| a.from == b.from && a.path == b.path);
     }
 
-    let app = App::new(etymon_semantic::compare(&before, &after), callers);
+    let changes = etymon_semantic::compare(&before, &after);
+
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    for change in &changes {
+        for (path, _) in ends(change) {
+            if !path.is_empty() {
+                paths.insert(path.to_string());
+            }
+        }
+    }
+    let old_sources = sources(&repo, resolve(&repo, old)?, &paths)?;
+    let new_sources = sources(&repo, resolve(&repo, new)?, &paths)?;
+    let bodies = bodies(&before, &after, &old_sources, &new_sources, &changes);
+
+    let app = App::new(changes, callers, bodies);
 
     if once || !std::io::stdout().is_terminal() {
         // A fixed size keeps the output of `--once` the same everywhere.
@@ -379,4 +393,104 @@ pub fn review(old: &str, new: &str, once: bool) -> Result<()> {
     }
 
     run(app)
+}
+
+/// The file and symbol name at each end of a change.
+fn ends(change: &Change) -> [(&str, &str); 2] {
+    match change {
+        Change::Moved { symbol, from, to } => [
+            (from.as_str(), symbol.name.as_str()),
+            (to.as_str(), symbol.name.as_str()),
+        ],
+        Change::Renamed { path, from, to, .. } => {
+            [(path.as_str(), from.as_str()), (path.as_str(), to.as_str())]
+        }
+        Change::Shifted {
+            symbol,
+            from_path,
+            from_name,
+            to_path,
+            ..
+        } => [
+            (from_path.as_str(), from_name.as_str()),
+            (to_path.as_str(), symbol.name.as_str()),
+        ],
+        Change::Modified { symbol, path } => [
+            (path.as_str(), symbol.name.as_str()),
+            (path.as_str(), symbol.name.as_str()),
+        ],
+        Change::Added { symbol, path } => [("", ""), (path.as_str(), symbol.name.as_str())],
+        Change::Removed { symbol, path } => [(path.as_str(), symbol.name.as_str()), ("", "")],
+    }
+}
+
+/// Reads the sources of the files a comparison touches.
+fn sources(repo: &Repo, commit: Oid, paths: &BTreeSet<String>) -> Result<HashMap<String, String>> {
+    let tree = match repo.read_object(commit)? {
+        Object::Commit(commit) => commit.tree,
+        _ => bail!("{commit} is not a commit"),
+    };
+
+    let mut out = HashMap::new();
+    for (path, (blob, _)) in flatten(tree, repo.objects())? {
+        let path = String::from_utf8_lossy(&path).into_owned();
+        if paths.contains(&path) {
+            let source = repo.objects().read_blob(blob)?;
+            out.insert(path, String::from_utf8_lossy(&source).into_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// The body of each changed symbol, before and after.
+fn bodies(
+    before: &Symbols,
+    after: &Symbols,
+    old_sources: &HashMap<String, String>,
+    new_sources: &HashMap<String, String>,
+    changes: &[Change],
+) -> HashMap<String, Body> {
+    let index = |symbols: &Symbols| {
+        symbols
+            .iter()
+            .flat_map(|(path, symbols)| {
+                symbols
+                    .iter()
+                    .map(move |symbol| ((path.clone(), symbol.name.clone()), symbol.clone()))
+            })
+            .collect::<HashMap<(String, String), Symbol>>()
+    };
+    let (old_index, new_index) = (index(before), index(after));
+
+    let mut out = HashMap::new();
+    for change in changes {
+        let [old_end, new_end] = ends(change);
+        let old_body = body_of_end(old_end, &old_index, old_sources);
+        let new_body = body_of_end(new_end, &new_index, new_sources);
+
+        // A removal has no new end: file the bodies under where it used to live.
+        let (path, name) = if new_end.0.is_empty() {
+            old_end
+        } else {
+            new_end
+        };
+        out.insert(
+            key(path, name),
+            Body {
+                old: old_body,
+                new: new_body,
+            },
+        );
+    }
+    out
+}
+
+fn body_of_end(
+    (path, name): (&str, &str),
+    index: &HashMap<(String, String), Symbol>,
+    sources: &HashMap<String, String>,
+) -> Option<String> {
+    let symbol = index.get(&(path.to_string(), name.to_string()))?;
+    let source = sources.get(path)?;
+    Some(body_of(source, symbol))
 }

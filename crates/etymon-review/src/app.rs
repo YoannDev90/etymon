@@ -34,17 +34,37 @@ pub enum Row {
     },
 }
 
+/// The two bodies of a changed symbol, when the file could be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Body {
+    /// The body in the older revision.
+    pub old: Option<String>,
+    /// The body in the newer revision.
+    pub new: Option<String>,
+}
+
+/// The key under which a symbol's bodies are stored.
+#[must_use]
+pub fn key(path: &str, name: &str) -> String {
+    format!("{path}::{name}")
+}
+
 /// The state of the review screen.
 pub struct App {
     rows: Vec<Row>,
     selected: usize,
     callers: HashMap<String, Vec<Caller>>,
+    bodies: HashMap<String, Body>,
 }
 
 impl App {
     /// Builds the screen from a comparison and the callers of the newer revision.
     #[must_use]
-    pub fn new(changes: Vec<Change>, callers: HashMap<String, Vec<Caller>>) -> Self {
+    pub fn new(
+        changes: Vec<Change>,
+        callers: HashMap<String, Vec<Caller>>,
+        bodies: HashMap<String, Body>,
+    ) -> Self {
         let mut by_path: BTreeMap<String, Vec<Change>> = BTreeMap::new();
         for change in changes {
             by_path
@@ -76,6 +96,7 @@ impl App {
             rows,
             selected,
             callers,
+            bodies,
         }
     }
 
@@ -112,10 +133,29 @@ impl App {
         }
     }
 
+    /// The bodies of the selected symbol, when they were read.
+    #[must_use]
+    pub fn selected_body(&self) -> Option<&Body> {
+        let (path, change) = self.selected_change()?;
+        self.bodies.get(&key(path, &symbol(change).name))
+    }
+
     /// The callers of a symbol, as far as the graph knows them.
     #[must_use]
     pub fn callers_of(&self, symbol: &str) -> &[Caller] {
         self.callers.get(symbol).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The symbol a change is about, as it is now.
+fn symbol(change: &Change) -> &etymon_semantic::Symbol {
+    match change {
+        Change::Moved { symbol, .. }
+        | Change::Renamed { symbol, .. }
+        | Change::Shifted { symbol, .. }
+        | Change::Modified { symbol, .. }
+        | Change::Added { symbol, .. }
+        | Change::Removed { symbol, .. } => symbol,
     }
 }
 

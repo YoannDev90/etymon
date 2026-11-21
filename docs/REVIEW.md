@@ -8,14 +8,26 @@ A change read as code: a list of files, each holding the symbols that changed, a
 a panel that says what happened to the symbol under the cursor and who calls it.
 
 ```
-┌ Changes ────────────────────────────────────────────┐┌ Detail ───────────────────────────────────┐
-│src/lib.rs  2                                        ││function parse                             │
-│  modified function parse                            ││                                           │
-│  added    function new_helper                       ││the body changed, the name did not         │
-│src/render.rs  1                                     ││                                           │
-│  modified function render                           ││called by 1                                │
-│                                                     ││  render  src/render.rs:4                  ││
-└─────────────────────────────────────────────────────┘└───────────────────────────────────────────┘
+┌ Changes ──────────────────────────────────┐┌ Detail ─────────────────────────────────────────────┐
+│src/lib.rs  2                              ││function parse                                       │
+│  modified function parse                  ││                                                     │
+│  added    function new_helper             ││the body changed, the name did not                   │
+│src/render.rs  1                           ││                                                     │
+│  modified function render                 ││called by 1                                          │
+│                                           ││  render  src/render.rs:4                            │
+│                                           │└─────────────────────────────────────────────────────┘
+│                                           │┌ Body ───────────────────────────────────────────────┐
+│                                           ││- pub fn parse(input: &str) -> usize {               │
+│                                           ││-     tokenize(input) * 2                            │
+│                                           ││+ pub fn parse(input: &str, twice: bool) -> usize {  │
+│                                           ││+     let tokens = tokenize(input);                  │
+│                                           ││+     if twice {                                     │
+│                                           ││+         tokens * 2                                 │
+│                                           ││+     } else {                                       │
+│                                           ││+         tokens                                     │
+│                                           ││+     }                                              │
+│                                           ││  }                                                  │
+└───────────────────────────────────────────┘└─────────────────────────────────────────────────────┘
 q quit   j/k move   2/5
 ```
 
@@ -42,6 +54,18 @@ The detail panel shows the callers the graph knows about. It says "no caller kno
 in this repository" rather than nothing, because the two mean different things: no
 caller, or a caller the extractor could not see, such as a call inside a macro.
 
-There is no side-by-side text diff yet. The screen answers "what changed in the
-code" and not "which lines moved", and the second question still belongs to
-`semantic-diff` or to a pager.
+## The body pane
+
+The bottom right shows the symbol itself: the lines it had, the lines it has. The
+comparison is `body_diff` in `etymon-semantic`, not in this crate, so an agent and a
+human read the same lines.
+
+It is a line comparison and nothing more, and that is on purpose: the semantic work
+already happened when the pair was chosen. Comparing the bodies of two symbols that
+are known to be the same function is a solved problem, and a cleverer algorithm
+there would only be a source of surprises.
+
+Three lines of context are kept around each change, and longer runs of unchanged
+lines collapse to a count. A body larger than a million line pairs is reported as
+wholly replaced rather than compared, which keeps a pathological file from
+allocating a table nobody asked for.

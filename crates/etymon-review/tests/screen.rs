@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use etymon_review::{App, Caller, render_once};
+use etymon_review::{App, Body, Caller, key, render_once};
 use etymon_semantic::{Change, Kind, Symbol};
 
 fn symbol(name: &str, start: usize) -> Symbol {
@@ -35,6 +35,7 @@ fn changes_are_grouped_under_their_file() {
             modified("render", "src/render.rs"),
         ],
         HashMap::new(),
+        HashMap::new(),
     );
 
     let screen = render(&app);
@@ -52,6 +53,7 @@ fn a_moved_symbol_is_filed_where_it_lives_now() {
             from: "src/lib.rs".to_string(),
             to: "src/walk.rs".to_string(),
         }],
+        HashMap::new(),
         HashMap::new(),
     );
 
@@ -75,7 +77,11 @@ fn the_detail_panel_shows_the_callers_of_the_selected_symbol() {
             line: 4,
         }],
     );
-    let app = App::new(vec![modified("parse", "src/lib.rs")], callers);
+    let app = App::new(
+        vec![modified("parse", "src/lib.rs")],
+        callers,
+        HashMap::new(),
+    );
 
     let screen = render(&app);
     assert!(screen.contains("called by 1"), "{screen}");
@@ -90,6 +96,7 @@ fn moving_the_cursor_moves_the_detail() {
             modified("render", "src/render.rs"),
         ],
         HashMap::new(),
+        HashMap::new(),
     );
 
     let first = render(&app);
@@ -103,7 +110,11 @@ fn moving_the_cursor_moves_the_detail() {
 
 #[test]
 fn the_cursor_stops_at_the_ends() {
-    let mut app = App::new(vec![modified("parse", "src/lib.rs")], HashMap::new());
+    let mut app = App::new(
+        vec![modified("parse", "src/lib.rs")],
+        HashMap::new(),
+        HashMap::new(),
+    );
 
     app.previous();
     assert_eq!(app.selected(), 0);
@@ -114,7 +125,52 @@ fn the_cursor_stops_at_the_ends() {
 
 #[test]
 fn an_empty_comparison_says_nothing_rather_than_panicking() {
-    let app = App::new(Vec::new(), HashMap::new());
+    let app = App::new(Vec::new(), HashMap::new(), HashMap::new());
     let screen = render(&app);
     assert!(screen.contains("0/0"), "{screen}");
+}
+
+#[test]
+fn the_body_pane_shows_what_changed_inside_the_symbol() {
+    let mut bodies = HashMap::new();
+    bodies.insert(
+        key("src/lib.rs", "parse"),
+        Body {
+            old: Some("fn parse(input: &str) -> usize {\n    tokenize(input)\n}".to_string()),
+            new: Some(
+                "fn parse(input: &str, twice: bool) -> usize {\n    let n = tokenize(input);\n    if twice { n * 2 } else { n }\n}"
+                    .to_string(),
+            ),
+        },
+    );
+    let app = App::new(
+        vec![modified("parse", "src/lib.rs")],
+        HashMap::new(),
+        bodies,
+    );
+
+    let screen = render(&app);
+    assert!(screen.contains("Body"), "{screen}");
+    assert!(
+        screen.contains("- fn parse(input: &str) -> usize {"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("+ fn parse(input: &str, twice: bool) -> usize {"),
+        "{screen}"
+    );
+    assert!(screen.contains("  }"), "{screen}");
+}
+
+#[test]
+fn a_symbol_without_bodies_says_nothing_in_the_body_pane() {
+    let app = App::new(
+        vec![modified("parse", "src/lib.rs")],
+        HashMap::new(),
+        HashMap::new(),
+    );
+
+    let screen = render(&app);
+    assert!(screen.contains("Body"), "{screen}");
+    assert!(!screen.contains("+ "), "{screen}");
 }
