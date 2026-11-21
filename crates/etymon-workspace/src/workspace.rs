@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use etymon_core::id::Id128;
 use etymon_core::oid::Oid;
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::{flatten, scan_files_reusing};
+use etymon_repo::worktree::{flatten, scan_files_reusing, scan_files_watching};
 use etymon_repo::{PathChanges, Repo};
 use etymon_storage::atomic_write;
 
@@ -133,7 +133,9 @@ impl Workspace {
 
     /// Compares the working directory with the base, without writing anything.
     pub fn status(&self) -> Result<Status, Error> {
-        Ok(self.compute(now_seconds())?.status)
+        let now = now_seconds();
+        let known = self.stamps.trusted_before(now);
+        Ok(self.compute(now, &known, None)?.status)
     }
 
     /// Rescans the working directory and rewrites the overlay.
@@ -141,16 +143,59 @@ impl Workspace {
     /// Only the files whose stamp no longer matches are read: the rest keep the
     /// blob they had last time.
     pub fn record(&mut self) -> Result<Status, Error> {
-        let scanned = self.compute(now_seconds())?;
+        self.record_watching(None, None)
+    }
+
+    /// Records the workspace, reading only the paths `dirty` names.
+    ///
+    /// `watcher` is the watch those paths were reported under, kept with the stamps
+    /// so that the next record can ask the same watch what moved since.
+    pub fn record_watching(
+        &mut self,
+        dirty: Option<&BTreeSet<Vec<u8>>>,
+        watcher: Option<(i64, u64)>,
+    ) -> Result<Status, Error> {
+        let now = now_seconds();
+        let known = self.stamps.trusted_before(now);
+        let mut paths = BTreeSet::new();
+        let dirty = dirty.map(|dirty| {
+            paths.clone_from(dirty);
+            // A stamp taken in this same second is not trustworthy either way.
+            paths.extend(
+                self.stamps
+                    .files()
+                    .iter()
+                    .filter(|(_, stamp)| stamp.mtime >= now)
+                    .map(|(path, _)| path.clone()),
+            );
+            &paths
+        });
+
+        let scanned = self.compute(now, &known, dirty)?;
         self.overlay.replace(scanned.entries);
         self.stamps = scanned.stamps;
+        self.stamps.set_watcher(watcher);
         self.persist()?;
         Ok(scanned.status)
     }
 
-    fn compute(&self, now: i64) -> Result<Scanned, Error> {
+    /// Returns the watch the stamps were taken under, if any.
+    #[must_use]
+    pub fn watcher(&self) -> Option<(i64, u64)> {
+        self.stamps.watcher()
+    }
+
+    fn compute(
+        &self,
+        _now: i64,
+        known: &Index,
+        dirty: Option<&BTreeSet<Vec<u8>>>,
+    ) -> Result<Scanned, Error> {
         let store = self.repo.objects();
-        let scan = scan_files_reusing(&self.root, store, &self.stamps.trusted_before(now))?;
+        let scan = match dirty {
+            Some(paths) => scan_files_watching(&self.root, store, known, paths)?,
+            None => scan_files_reusing(&self.root, store, known)?,
+        };
         let work = &scan.files;
         let base = match self.overlay.base {
             Oid::ZERO => BTreeMap::new(),

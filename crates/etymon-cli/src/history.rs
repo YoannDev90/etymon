@@ -47,10 +47,10 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
 
     // The watcher is asked before the scan, so that anything moving during the
     // scan is reported next time rather than assumed to be in these stamps.
-    let watching = remote::watching();
+    let watching = remote::watching(None);
     let dirty = match (watching, all.watcher()) {
         (Some((started, _)), Some((known, version))) if started == known => {
-            remote::dirty(version).filter(|(at, _, _)| *at == started)
+            remote::dirty(version, None).filter(|(at, _, _)| *at == started)
         }
         _ => None,
     };
@@ -220,7 +220,21 @@ pub fn log(raw: Option<&str>) -> Result<()> {
 }
 
 fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
-    let status = workspace.record()?;
+    let root = workspace.root().to_path_buf();
+    let watching = remote::watching(Some(&root));
+    let dirty = match (watching, workspace.watcher()) {
+        (Some((started, _)), Some((known, version))) if started == known => {
+            remote::dirty(version, Some(&root)).filter(|(at, _, _)| *at == started)
+        }
+        _ => None,
+    };
+
+    let status = match dirty {
+        Some((started, version, paths)) => {
+            workspace.record_watching(Some(&paths), Some((started, version)))?
+        }
+        None => workspace.record_watching(None, watching)?,
+    };
     if status.is_empty() {
         println!("nothing to commit");
         return Ok(());

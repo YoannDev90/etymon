@@ -164,6 +164,65 @@ impl Watcher {
     }
 }
 
+/// Watches for the trees other than the repository's own directory.
+///
+/// A workspace is a tree of its own, often outside the repository, and the agent
+/// that owns it asks about it by path. The registry keeps the ones in use and drops
+/// the least recently asked when it runs out of room: a workspace nobody comes back
+/// to costs a walk, not a leak.
+#[derive(Debug)]
+pub struct Watches {
+    trees: Vec<(PathBuf, Watcher)>,
+}
+
+/// Most trees watched at once.
+const TREES: usize = 64;
+
+impl Default for Watches {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Watches {
+    /// Starts with no tree watched.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { trees: Vec::new() }
+    }
+
+    /// Returns the watcher for `root`, starting one if there is none.
+    ///
+    /// `None` means the watch could not be started, and the caller should scan.
+    pub fn get(&mut self, root: &Path) -> Option<&Watcher> {
+        // Two spellings of the same directory are one tree.
+        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if let Some(index) = self.trees.iter().position(|(path, _)| *path == key) {
+            let tree = self.trees.remove(index);
+            self.trees.push(tree);
+        } else {
+            let watcher = Watcher::start(root).ok()?;
+            if self.trees.len() == TREES {
+                self.trees.remove(0);
+            }
+            self.trees.push((key, watcher));
+        }
+        self.trees.last().map(|(_, watcher)| watcher)
+    }
+
+    /// Returns how many trees are watched.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.trees.len()
+    }
+
+    /// Returns whether no tree is watched.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.trees.is_empty()
+    }
+}
+
 fn is_repository_state(relative: &Path) -> bool {
     relative.components().next().map(|part| part.as_os_str()) == Some(OsStr::new(".etymon"))
 }

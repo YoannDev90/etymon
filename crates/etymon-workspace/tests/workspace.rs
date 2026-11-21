@@ -283,3 +283,33 @@ fn a_corrupt_stats_file_costs_a_scan_and_nothing_else() {
     let status = workspace.record().expect("record");
     assert!(status.is_empty());
 }
+
+#[test]
+fn a_record_can_be_told_what_moved() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+    let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+    workspace.record().expect("record");
+
+    fs::write(work.join("a.txt"), b"changed\n").expect("write");
+    fs::write(work.join("b.txt"), b"new\n").expect("write");
+
+    // The watcher says only `b.txt` moved; `a.txt` is read anyway because its stamp
+    // is older than the scan, so the change is not lost.
+    let moved: std::collections::BTreeSet<Vec<u8>> = [b"b.txt".to_vec()].into_iter().collect();
+    let status = workspace
+        .record_watching(Some(&moved), Some((1_700_000_000, 4)))
+        .expect("record");
+    assert_eq!(status.added, vec![b"b.txt".to_vec()]);
+    assert_eq!(status.modified, vec![b"a.txt".to_vec()]);
+    assert_eq!(workspace.watcher(), Some((1_700_000_000, 4)));
+
+    // A record that was not told anything forgets the watch rather than claiming it.
+    workspace.record().expect("record");
+    assert_eq!(workspace.watcher(), None);
+}

@@ -49,9 +49,14 @@ pub enum Request {
     Dirty {
         /// Version the client's index was written at.
         since: u64,
+        /// Tree to ask about: empty for the repository's own directory.
+        root: Vec<u8>,
     },
-    /// Ask whether the tree is being watched, and from which version.
-    Watching,
+    /// Ask whether a tree is being watched, and from which version.
+    Watching {
+        /// Tree to ask about: empty for the repository's own directory.
+        root: Vec<u8>,
+    },
     /// Hand the daemon a fresh set of stamps for the index it owns.
     Record {
         /// The encoded index, without a watcher marker.
@@ -163,14 +168,14 @@ impl Request {
                 block.push("request", "holders")?;
                 Vec::new()
             }
-            Self::Dirty { since } => {
+            Self::Dirty { since, root } => {
                 block.push("request", "dirty")?;
                 block.push("since", since.to_string())?;
-                Vec::new()
+                root.clone()
             }
-            Self::Watching => {
+            Self::Watching { root } => {
                 block.push("request", "watching")?;
-                Vec::new()
+                root.clone()
             }
             Self::Record { stamps, watcher } => {
                 block.push("request", "record")?;
@@ -222,8 +227,11 @@ impl Request {
             "holders" => Self::Holders,
             "dirty" => Self::Dirty {
                 since: number(&block, "since")?,
+                root: body.to_vec(),
             },
-            "watching" => Self::Watching,
+            "watching" => Self::Watching {
+                root: body.to_vec(),
+            },
             "record" => Self::Record {
                 stamps: body.to_vec(),
                 watcher: match (block.get("started"), block.get("version")) {

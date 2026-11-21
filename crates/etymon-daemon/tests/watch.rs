@@ -3,7 +3,7 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use etymon_daemon::{Snapshot, Watcher};
+use etymon_daemon::{Snapshot, Watcher, Watches};
 
 fn wait_for(watcher: &Watcher, path: &[u8]) -> Snapshot {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -122,4 +122,22 @@ fn a_watcher_says_when_it_started() {
     assert_eq!(snapshot.started, watcher.started());
     assert!(snapshot.started > 0);
     drop(dir);
+}
+
+#[test]
+fn one_tree_is_watched_once() {
+    let first = tempfile::tempdir().expect("tempdir");
+    let second = tempfile::tempdir().expect("tempdir");
+    let mut watches = Watches::new();
+    assert!(watches.is_empty());
+
+    watches.get(first.path()).expect("watch");
+    assert_eq!(watches.len(), 1);
+
+    // The same directory under another spelling is the same tree.
+    watches.get(&first.path().join(".")).expect("watch");
+    assert_eq!(watches.len(), 1, "a tree was watched twice");
+
+    watches.get(second.path()).expect("watch");
+    assert_eq!(watches.len(), 2);
 }

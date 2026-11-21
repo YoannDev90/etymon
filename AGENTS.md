@@ -84,6 +84,11 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   stay). `etymon daemon --stop` asks it to leave now.
 - A connection that fails is the client's problem, not the daemon's: `serve` logs and
   carries on, and a client that hangs up before the answer is ignored.
+- Workspaces are watched on request: `Watching` and `Dirty` carry the tree root in
+  the frame body, empty meaning the repository's own directory. `Watches` keeps up to
+  64 trees, least recently asked dropped first. A workspace's stamps and its marker
+  live in `.etymon/workspaces/<id>/stats` and are written by the client, because that
+  file has one writer by construction; only the shared `.etymon/index` is the daemon's.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

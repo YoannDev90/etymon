@@ -314,6 +314,25 @@ restarted daemon — or an overflowed watcher, scans the tree as it always did. 
 a commit with no daemon at all, which is the default: the watcher is what a machine
 running dozens of agents gets, not what one `etymon commit` needs.
 
+## Workspaces are watched too
+
+A workspace is a tree of its own, often outside the repository, and it is the tree the
+agents actually commit from. The daemon watches it on request: the client names the
+path, the daemon starts a watch for it, keeps up to 64 trees and drops the least
+recently asked. The stamps and the watch marker stay in
+`.etymon/workspaces/<id>/stats`, written by the client, because that file has one
+writer by construction — unlike the shared index.
+
+The first commit in a workspace pays for the watch twice: the daemon walks the tree to
+put a watch on it, then the client walks it again to take its stamps. From the second
+commit on, the client reads only what the kernel reported. At 5000 files, one agent,
+ten commits:
+
+| | Before | After |
+|---|---|---|
+| p50 | 34.2 ms | 25.4 ms |
+| p95, the first commit | 238 ms | 255 ms |
+
 ## Two fsyncs per object
 
 Every object used to be written through `atomic_write`: a temporary file, an

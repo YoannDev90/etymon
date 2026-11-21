@@ -1389,3 +1389,68 @@ fn a_second_root_commit_records_what_changed() {
     assert_eq!(fs::read(out.join("new.txt")).expect("read"), b"new\n");
     assert!(!out.join("gone.txt").exists(), "a deleted file came back");
 }
+
+#[test]
+fn a_workspace_commit_reads_what_the_daemon_watched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    fs::write(root.join("src/lib.rs"), b"fn a() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let work = root.join("work");
+    assert!(
+        run(root, &["checkout", "main", work.to_str().expect("path")])
+            .status
+            .success()
+    );
+    let daemon = start_daemon(root);
+
+    // The first commit in a workspace is what tells the daemon to watch it.
+    fs::write(work.join("a.txt"), b"two\n").expect("write");
+    let first = alone(&work, &["commit", "-m", "in the workspace"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let again = alone(&work, &["commit", "-m", "nothing"]);
+    assert!(String::from_utf8_lossy(&again.stdout).contains("nothing to commit"));
+
+    // Everything a watch can miss: a modification, an addition and a deletion, all
+    // after the watch started.
+    fs::write(work.join("src/new.rs"), b"fn b() {}\n").expect("write");
+    fs::remove_file(work.join("src/lib.rs")).expect("remove");
+    let third = alone(&work, &["commit", "-m", "third"]);
+    assert!(
+        third.status.success(),
+        "{}",
+        String::from_utf8_lossy(&third.stderr)
+    );
+
+    let watched = fs::read_dir(root.join(".etymon/workspaces"))
+        .expect("workspaces")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join("stats"))
+        .any(|stats| etymon_repo::Index::read(&stats).watcher().is_some());
+    assert!(
+        watched,
+        "the workspace never recorded the watch it was given"
+    );
+    drop(daemon);
+
+    let out = root.join("out");
+    assert!(
+        run(root, &["checkout", "main", out.to_str().expect("path")])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(out.join("a.txt")).expect("read"), b"two\n");
+    assert_eq!(
+        fs::read(out.join("src/new.rs")).expect("read"),
+        b"fn b() {}\n"
+    );
+    assert!(!out.join("src/lib.rs").exists(), "a deleted file came back");
+}

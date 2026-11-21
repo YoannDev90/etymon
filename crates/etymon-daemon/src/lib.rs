@@ -21,7 +21,7 @@ pub use client::call;
 pub use lease::Leases;
 pub use protocol::{Holder, Request, Response, VERSION};
 pub use server::{Daemon, serve};
-pub use watch::{Snapshot, Watcher};
+pub use watch::{Snapshot, Watcher, Watches};
 
 /// Errors from the daemon and its protocol.
 #[derive(Debug, thiserror::Error)]

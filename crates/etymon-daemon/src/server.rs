@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::io::BufReader;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,7 +19,7 @@ use crate::Error;
 use crate::frame;
 use crate::lease::Leases;
 use crate::protocol::{Request, Response};
-use crate::watch::Watcher;
+use crate::watch::{Watcher, Watches};
 
 /// A repository held by one writer.
 #[derive(Debug)]
@@ -26,6 +27,7 @@ pub struct Daemon {
     log: Log,
     leases: Leases,
     watcher: Option<Watcher>,
+    workspaces: Watches,
     index: PathBuf,
     stopping: bool,
 }
@@ -45,6 +47,7 @@ impl Daemon {
             log: Log::open_writer(repo.log_dir())?,
             leases: Leases::default(),
             watcher,
+            workspaces: Watches::new(),
             index: repo.index_path(),
             stopping: false,
         })
@@ -77,7 +80,7 @@ impl Daemon {
                 Ok(()) => Response::Recorded,
                 Err(error) => Response::Error(error.to_string()),
             },
-            Request::Watching => match &self.watcher {
+            Request::Watching { root } => match self.tree(&root) {
                 Some(watcher) => {
                     let snapshot = watcher.snapshot(u64::MAX);
                     Response::Watching {
@@ -87,7 +90,7 @@ impl Daemon {
                 }
                 None => Response::Error("this daemon is not watching the tree".to_string()),
             },
-            Request::Dirty { since } => match &self.watcher {
+            Request::Dirty { since, root } => match self.tree(&root) {
                 Some(watcher) => {
                     let snapshot = watcher.snapshot(since);
                     Response::Dirty {
@@ -130,6 +133,19 @@ impl Daemon {
             Ok(()) => Response::Appended,
             Err(error) => Response::Error(error.to_string()),
         }
+    }
+
+    /// Returns the watcher for the tree `root` names, if it has one.
+    ///
+    /// An empty path is the repository's own directory, watched since the daemon
+    /// started. Any other path is a workspace, watched from the moment it is asked
+    /// about.
+    fn tree(&mut self, root: &[u8]) -> Option<&Watcher> {
+        if root.is_empty() {
+            return self.watcher.as_ref();
+        }
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(root));
+        self.workspaces.get(&path)
     }
 
     /// Writes the stamps the client took.

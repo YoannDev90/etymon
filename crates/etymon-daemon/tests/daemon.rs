@@ -206,7 +206,9 @@ fn the_daemon_writes_the_index_and_checks_the_marker() {
     let written = etymon_repo::Index::read(&repo.index_path());
     assert_eq!(written.watcher(), None, "a stranger's marker was kept");
 
-    let Response::Watching { started, version } = daemon.handle(Request::Watching) else {
+    let Response::Watching { started, version } =
+        daemon.handle(Request::Watching { root: Vec::new() })
+    else {
         panic!("no watcher");
     };
     assert!(version <= 1);

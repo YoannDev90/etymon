@@ -5,6 +5,7 @@
 //! enforced.
 
 use std::collections::BTreeSet;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -76,9 +77,10 @@ fn start(repo: &etymon_repo::Repo, socket: &Path) -> bool {
 ///
 /// Taken before a scan: the version returned here is the one an index may record,
 /// because anything that moves after it will be reported next time.
-pub fn watching() -> Option<(i64, u64)> {
-    let socket = socket()?;
-    match etymon_daemon::call(&socket, &Request::Watching) {
+pub fn watching(root: Option<&Path>) -> Option<(i64, u64)> {
+    let socket = ensure()?;
+    let request = Request::Watching { root: tree(root) };
+    match etymon_daemon::call(&socket, &request) {
         Ok(Response::Watching { started, version }) => Some((started, version)),
         _ => None,
     }
@@ -90,9 +92,13 @@ pub fn watching() -> Option<(i64, u64)> {
 /// were written, a watcher that lost events, or a protocol the client does not
 /// understand. Every one of those is a reason to be slower, none a reason to be
 /// wrong.
-pub fn dirty(since: u64) -> Option<(i64, u64, BTreeSet<Vec<u8>>)> {
-    let socket = socket()?;
-    match etymon_daemon::call(&socket, &Request::Dirty { since }) {
+pub fn dirty(since: u64, root: Option<&Path>) -> Option<(i64, u64, BTreeSet<Vec<u8>>)> {
+    let socket = ensure()?;
+    let request = Request::Dirty {
+        since,
+        root: tree(root),
+    };
+    match etymon_daemon::call(&socket, &request) {
         Ok(Response::Dirty {
             started,
             version,
@@ -101,6 +107,12 @@ pub fn dirty(since: u64) -> Option<(i64, u64, BTreeSet<Vec<u8>>)> {
         }) if !overflow => Some((started, version, paths.into_iter().collect())),
         _ => None,
     }
+}
+
+/// Names the tree a watch request is about: empty is the repository itself.
+fn tree(root: Option<&Path>) -> Vec<u8> {
+    root.map(|path| path.as_os_str().as_bytes().to_vec())
+        .unwrap_or_default()
 }
 
 /// Hands the stamps to the daemon, which owns the index.
