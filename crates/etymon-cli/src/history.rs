@@ -1,6 +1,7 @@
 //! Commits, branches and the log.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 use etymon_core::object::Object;
@@ -9,12 +10,20 @@ use etymon_log::{ChangeId, Entry, EntryId, Log, Operation};
 use etymon_repo::tree_builder::fold;
 use etymon_repo::worktree::diff;
 use etymon_repo::{Repo, create_commit};
+use etymon_workspace::Workspace;
 
 use crate::{actor, discover, identity_from_env, now_seconds, parse_oid};
 
 const MAIN: &str = "refs/heads/main";
 
 pub fn commit(message: &str, branch: &str) -> Result<()> {
+    match Workspace::find(Path::new("."))? {
+        Some(workspace) => commit_workspace(workspace, message),
+        None => commit_root(message, branch),
+    }
+}
+
+fn commit_root(message: &str, branch: &str) -> Result<()> {
     let repo = discover()?;
     let mut log = Log::open(repo.log_dir())?;
 
@@ -162,5 +171,84 @@ pub fn log(raw: Option<&str>) -> Result<()> {
             stack.push(*parent);
         }
     }
+    Ok(())
+}
+
+fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
+    let status = workspace.record()?;
+    if status.is_empty() {
+        println!("nothing to commit");
+        return Ok(());
+    }
+
+    let repo = workspace.repo().clone();
+    let mut log = Log::open(repo.log_dir())?;
+
+    let ref_name = workspace.branch().to_string();
+    if ref_name.is_empty() {
+        bail!("this workspace is detached; check out a branch first");
+    }
+
+    let base = workspace.base();
+    let tip = log
+        .state()
+        .refs
+        .get(&ref_name)
+        .copied()
+        .unwrap_or(Oid::ZERO);
+    if tip != base {
+        bail!(
+            "{ref_name} is at {tip} but this workspace is based on {base}; integration is not implemented yet"
+        );
+    }
+
+    let base_tree = match base {
+        Oid::ZERO => None,
+        commit => match repo.read_object(commit)? {
+            Object::Commit(commit) => Some(commit.tree),
+            _ => bail!("{commit} is not a commit"),
+        },
+    };
+
+    let tree = fold(base_tree, &workspace.changes(), repo.objects())?;
+    let identity = identity_from_env()?;
+    let parents: Vec<Oid> = if base == Oid::ZERO {
+        Vec::new()
+    } else {
+        vec![base]
+    };
+    let commit_oid = create_commit(
+        &repo,
+        tree,
+        &parents,
+        &identity,
+        &identity,
+        message.as_bytes(),
+        Vec::new(),
+    )?;
+
+    let change = ChangeId::now();
+    log.append(Entry {
+        id: EntryId::now(),
+        actor: actor(),
+        epoch: log.state().epoch.max(1),
+        sequence: log.state().sequence + 1,
+        time: now_seconds(),
+        operations: vec![
+            Operation::ChangeCreated { change, base },
+            Operation::ChangeSealed {
+                change,
+                commit: commit_oid,
+            },
+            Operation::RefUpdated {
+                name: ref_name,
+                old: base,
+                new: commit_oid,
+            },
+        ],
+    })?;
+
+    workspace.advance(commit_oid)?;
+    println!("{commit_oid}");
     Ok(())
 }

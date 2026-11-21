@@ -1,6 +1,6 @@
 [package]
 name = "etymon-workspace"
-description = "Workspaces and copy-on-write materialization"
+description = "Workspace overlays: working directories without worktrees"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,14 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-# Workspace lints cannot be inherited and overridden at once, so they are spelled
-# out here with the one difference: this crate may use `unsafe`.
-[lints.rust]
-unsafe_code = "allow"
-missing_docs = "warn"
+[dependencies]
+etymon-core = { path = "../etymon-core", version = "0.0.0" }
+etymon-repo = { path = "../etymon-repo", version = "0.0.0" }
+etymon-storage = { path = "../etymon-storage", version = "0.0.0" }
+thiserror = { workspace = true }
 
-[lints.clippy]
-all = "warn"
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

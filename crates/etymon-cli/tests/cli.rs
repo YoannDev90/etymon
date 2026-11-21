@@ -302,3 +302,87 @@ fn checkout_refuses_a_non_empty_directory() {
         b"keep\n"
     );
 }
+
+#[test]
+fn workspace_commit_advances_its_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    let base = stdout(&run(root, &["branch"]))
+        .split_whitespace()
+        .nth(1)
+        .expect("tip")
+        .to_string();
+
+    assert!(run(root, &["checkout", "main", "work"]).status.success());
+    let work = root.join("work");
+    fs::write(work.join("a.txt"), b"two\n").expect("write");
+    fs::write(work.join("b.txt"), b"new\n").expect("write");
+
+    let status = stdout(&run(&work, &["status"]));
+    assert!(status.contains("M a.txt"), "{status}");
+    assert!(status.contains("A b.txt"), "{status}");
+
+    let commit = run(&work, &["commit", "-m", "second"]);
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    let tip = stdout(&commit).trim().to_string();
+
+    let listed = stdout(&run(root, &["branch"]));
+    assert!(listed.contains(&tip), "{listed}");
+    assert_ne!(tip, base);
+
+    let log = stdout(&run(root, &["log"]));
+    assert!(log.contains("second"));
+    assert!(log.contains("first"));
+
+    // The workspace is clean once its change is sealed.
+    assert!(stdout(&run(&work, &["status"])).contains("clean"));
+}
+
+#[test]
+fn a_nested_workspace_is_not_part_of_its_parent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    assert!(run(root, &["checkout", "main", "work"]).status.success());
+
+    fs::write(root.join("work/secret.txt"), b"inner\n").expect("write");
+
+    // Committing at the root must not pick up the workspace's files.
+    assert!(stdout(&run(root, &["commit", "-m", "again"])).contains("nothing to commit"));
+
+    let status = stdout(&run(root.join("work").as_path(), &["status"]));
+    assert!(status.contains("A secret.txt"), "{status}");
+}
+
+#[test]
+fn a_workspace_refuses_to_commit_when_its_branch_moved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    assert!(run(root, &["checkout", "main", "work"]).status.success());
+
+    // Someone else advances main.
+    fs::write(root.join("a.txt"), b"moved\n").expect("write");
+    assert!(run(root, &["commit", "-m", "elsewhere"]).status.success());
+
+    fs::write(root.join("work/a.txt"), b"mine\n").expect("write");
+    let commit = run(root.join("work").as_path(), &["commit", "-m", "mine"]);
+    assert!(!commit.status.success());
+    let stderr = String::from_utf8_lossy(&commit.stderr);
+    assert!(
+        stderr.contains("integration is not implemented"),
+        "{stderr}"
+    );
+}

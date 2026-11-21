@@ -42,6 +42,9 @@ pub enum Error {
     /// An identity line does not match `Name <email> <time> <tz>`.
     #[error("invalid identity {0:?}")]
     InvalidIdentity(String),
+    /// A 128-bit identifier is not 32 lowercase hex characters.
+    #[error("{0} is not a 128-bit identifier")]
+    InvalidId(String),
     /// A varint uses more bytes than needed.
     #[error("non-canonical varint")]
     NonCanonicalVarint,

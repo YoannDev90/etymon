@@ -1,0 +1,168 @@
+//! Workspace behaviour.
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use etymon_core::commit::Identity;
+use etymon_core::id::Id128;
+use etymon_core::object::Object;
+use etymon_core::oid::Oid;
+use etymon_core::tree::{EntryMode, Tree, TreeEntry};
+use etymon_repo::tree_builder::Change;
+use etymon_repo::{Repo, create_commit, materialize};
+use etymon_workspace::{Overlay, Workspace};
+
+fn setup() -> (tempfile::TempDir, Repo, Oid) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+
+    let blob = repo
+        .write_object(&Object::Blob(b"one\n".to_vec()))
+        .expect("blob");
+    let tree = Tree::new(vec![
+        TreeEntry::new(EntryMode::File, "a.txt", blob).expect("entry"),
+    ])
+    .expect("tree");
+    let tree_oid = repo.write_object(&Object::Tree(tree)).expect("tree oid");
+    let identity = Identity::new("t", "t@example.com", 0, "+0000").expect("identity");
+    let commit = create_commit(
+        &repo,
+        tree_oid,
+        &[],
+        &identity,
+        &identity,
+        b"first",
+        Vec::new(),
+    )
+    .expect("commit");
+
+    (dir, repo, commit)
+}
+
+#[test]
+fn overlay_round_trips() {
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        b"src/lib.rs".to_vec(),
+        Change::Put {
+            oid: Oid::from_bytes([7; 32]),
+            mode: EntryMode::Executable,
+        },
+    );
+    entries.insert(b"gone.txt".to_vec(), Change::Delete);
+
+    let mut overlay = Overlay::new(Id128::from_bytes([1; 16]), "refs/heads/main", Oid::ZERO);
+    overlay.replace(entries.clone());
+
+    let encoded = overlay.encode().expect("encode");
+    let decoded = Overlay::decode(&encoded).expect("decode");
+    assert_eq!(decoded.entries(), &entries);
+    assert_eq!(decoded.branch, "refs/heads/main");
+}
+
+#[test]
+fn record_tracks_additions_modifications_and_deletions() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+
+    let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+
+    assert!(workspace.status().expect("status").is_empty());
+
+    fs::write(work.join("a.txt"), b"changed\n").expect("write");
+    fs::write(work.join("b.txt"), b"new\n").expect("write");
+
+    let status = workspace.record().expect("record");
+    assert_eq!(status.modified, vec![b"a.txt".to_vec()]);
+    assert_eq!(status.added, vec![b"b.txt".to_vec()]);
+    assert!(status.deleted.is_empty());
+
+    let changes = workspace.changes();
+    assert_eq!(changes.len(), 2);
+    assert!(matches!(
+        changes.get(b"a.txt".as_slice()),
+        Some(Change::Put { .. })
+    ));
+
+    fs::remove_file(work.join("b.txt")).expect("remove");
+    let status = workspace.record().expect("record");
+    assert!(
+        status.is_empty(),
+        "a file added then removed leaves nothing"
+    );
+
+    fs::remove_file(work.join("a.txt")).expect("remove");
+    let status = workspace.record().expect("record");
+    assert_eq!(status.deleted, vec![b"a.txt".to_vec()]);
+    assert!(matches!(
+        workspace.changes().get(b"a.txt".as_slice()),
+        Some(Change::Delete)
+    ));
+}
+
+#[test]
+fn advance_clears_the_overlay() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+
+    let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+    fs::write(work.join("a.txt"), b"changed\n").expect("write");
+    workspace.record().expect("record");
+    assert!(!workspace.changes().is_empty());
+
+    let blob = repo
+        .write_object(&Object::Blob(b"changed\n".to_vec()))
+        .expect("blob");
+    let tree = Tree::new(vec![
+        TreeEntry::new(EntryMode::File, "a.txt", blob).expect("entry"),
+    ])
+    .expect("tree");
+    let tree_oid = repo.write_object(&Object::Tree(tree)).expect("tree oid");
+    let identity = Identity::new("t", "t@example.com", 0, "+0000").expect("identity");
+    let second = create_commit(
+        &repo,
+        tree_oid,
+        &[commit],
+        &identity,
+        &identity,
+        b"second",
+        Vec::new(),
+    )
+    .expect("commit");
+
+    workspace.advance(second).expect("advance");
+    assert_eq!(workspace.base(), second);
+    assert!(workspace.changes().is_empty());
+    assert!(workspace.status().expect("status").is_empty());
+}
+
+#[test]
+fn find_walks_up_from_a_subdirectory() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+    Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+
+    fs::create_dir_all(work.join("nested/deep")).expect("mkdir");
+    let found = Workspace::find(&work.join("nested/deep"))
+        .expect("find")
+        .expect("workspace");
+    assert_eq!(found.root(), work.canonicalize().expect("canonical"));
+    assert_eq!(found.base(), commit);
+
+    assert!(Workspace::find(repo.root()).expect("find").is_none());
+}

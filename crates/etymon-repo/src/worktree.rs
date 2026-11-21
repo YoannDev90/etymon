@@ -17,6 +17,9 @@ use etymon_odb::ObjectDb;
 use crate::Error;
 use crate::tree_builder::{Change, PathChanges};
 
+/// Name of the file that marks a directory as a workspace.
+pub const MARKER: &str = ".etymon-workspace";
+
 /// Reads trees and writes blobs and trees.
 pub trait ObjectStore {
     /// Reads a tree by identifier.
@@ -59,15 +62,16 @@ impl ObjectStore for ObjectDb {
     }
 }
 
+/// A file present in a working directory or a tree.
+pub type Files = BTreeMap<Vec<u8>, (Oid, EntryMode)>;
+
 /// Returns the changes that turn `base` into what `root` contains.
 pub fn diff(root: &Path, base: Option<Oid>, store: &dyn ObjectStore) -> Result<PathChanges, Error> {
-    let mut work: BTreeMap<Vec<u8>, (Oid, EntryMode)> = BTreeMap::new();
-    scan(root, root, store, &mut work, true)?;
-
-    let mut base_files: BTreeMap<Vec<u8>, (Oid, EntryMode)> = BTreeMap::new();
-    if let Some(tree) = base {
-        flatten(tree, &mut Vec::new(), store, &mut base_files)?;
-    }
+    let work = scan_files(root, store)?;
+    let base_files = match base {
+        Some(tree) => flatten(tree, store)?,
+        None => Files::new(),
+    };
 
     let mut changes = PathChanges::new();
     for (path, (oid, mode)) in &work {
@@ -92,11 +96,28 @@ pub fn diff(root: &Path, base: Option<Oid>, store: &dyn ObjectStore) -> Result<P
     Ok(changes)
 }
 
+/// Hashes every file under `root` into the object store.
+///
+/// Nested workspaces are skipped: a directory carrying its own marker is another
+/// workspace's business, not a file of this one.
+pub fn scan_files(root: &Path, store: &dyn ObjectStore) -> Result<Files, Error> {
+    let mut files = Files::new();
+    scan(root, root, store, &mut files, true)?;
+    Ok(files)
+}
+
+/// Flattens a tree into path-keyed entries.
+pub fn flatten(tree: Oid, store: &dyn ObjectStore) -> Result<Files, Error> {
+    let mut files = Files::new();
+    flatten_into(tree, &mut Vec::new(), store, &mut files)?;
+    Ok(files)
+}
+
 fn scan(
     dir: &Path,
     root: &Path,
     store: &dyn ObjectStore,
-    out: &mut BTreeMap<Vec<u8>, (Oid, EntryMode)>,
+    out: &mut Files,
     top: bool,
 ) -> Result<(), Error> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -107,19 +128,27 @@ fn scan(
         if top && name == ".etymon" {
             continue;
         }
+        // The marker names a workspace; it is metadata, not content.
+        if name == MARKER {
+            continue;
+        }
         let full = entry.path();
+        let metadata = fs::symlink_metadata(&full)?;
+
+        if metadata.is_dir() {
+            if full.join(MARKER).is_file() {
+                continue;
+            }
+            scan(&full, root, store, out, false)?;
+            continue;
+        }
+
         let relative = full
             .strip_prefix(root)
             .map_err(|_| Error::InvalidPath(full.as_os_str().as_bytes().to_vec()))?
             .as_os_str()
             .as_bytes()
             .to_vec();
-        let metadata = fs::symlink_metadata(&full)?;
-
-        if metadata.is_dir() {
-            scan(&full, root, store, out, false)?;
-            continue;
-        }
 
         let (content, mode) = if metadata.file_type().is_symlink() {
             (
@@ -144,11 +173,11 @@ fn scan(
     Ok(())
 }
 
-fn flatten(
+fn flatten_into(
     tree: Oid,
     prefix: &mut Vec<u8>,
     store: &dyn ObjectStore,
-    out: &mut BTreeMap<Vec<u8>, (Oid, EntryMode)>,
+    out: &mut Files,
 ) -> Result<(), Error> {
     for entry in store.read_tree(tree)?.entries() {
         let length = prefix.len();
@@ -158,7 +187,7 @@ fn flatten(
         prefix.extend_from_slice(&entry.name);
 
         if entry.mode == EntryMode::Tree {
-            flatten(entry.oid, prefix, store, out)?;
+            flatten_into(entry.oid, prefix, store, out)?;
         } else {
             out.insert(prefix.clone(), (entry.oid, entry.mode));
         }

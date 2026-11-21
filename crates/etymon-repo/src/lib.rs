@@ -239,6 +239,12 @@ impl Repo {
         &self.header
     }
 
+    /// Returns the directory holding workspace state.
+    #[must_use]
+    pub fn workspaces_dir(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("workspaces")
+    }
+
     /// Returns the directory holding the operation log.
     #[must_use]
     pub fn log_dir(&self) -> PathBuf {

@@ -17,9 +17,6 @@ pub use store::Log;
 /// Errors from the log.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// A 128-bit identifier is not 32 lowercase hex characters.
-    #[error("{0} is not a 128-bit identifier")]
-    InvalidId(String),
     /// An operation line could not be parsed.
     #[error("malformed operation: {0}")]
     MalformedOperation(String),

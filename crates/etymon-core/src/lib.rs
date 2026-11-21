@@ -13,6 +13,7 @@ pub mod error;
 pub mod hash;
 /// The `key: value` header block shared by commits, tags and log entries.
 pub mod header;
+pub mod id;
 /// The object type tag.
 pub mod object;
 /// Content-addressed identifiers.
@@ -28,6 +29,7 @@ pub use commit::{Commit, Identity};
 pub use error::Error;
 pub use hash::{encode_object, hash_payload, verify_object};
 pub use header::HeaderBlock;
+pub use id::Id128;
 pub use object::{Object, ObjectType};
 pub use oid::{OID_LEN, Oid};
 pub use tag::Tag;

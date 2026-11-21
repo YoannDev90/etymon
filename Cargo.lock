@@ -189,6 +189,7 @@ dependencies = [
  "etymon-core",
  "etymon-log",
  "etymon-repo",
+ "etymon-workspace",
  "tempfile",
 ]
 
@@ -206,6 +207,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -287,6 +289,13 @@ version = "0.0.0"
 [[package]]
 name = "etymon-workspace"
 version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "etymon-repo",
+ "etymon-storage",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "fastrand"
