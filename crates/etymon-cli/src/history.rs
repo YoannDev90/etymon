@@ -15,7 +15,7 @@ use etymon_repo::worktree::flatten;
 use etymon_repo::{PathChanges, Repo, create_commit, merge_base, sync_tree};
 use etymon_workspace::Workspace;
 
-use crate::{actor, discover, identity_from_env, now_seconds, parse_oid};
+use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
 
 const MAIN: &str = "refs/heads/main";
 
@@ -80,7 +80,7 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
             },
         ],
     };
-    log.append(entry)?;
+    remote::append(&mut log, entry)?;
     println!("{commit_oid}");
     Ok(())
 }
@@ -127,7 +127,7 @@ pub fn branch(name: Option<&str>, start: Option<&str>) -> Result<()> {
         bail!("branch {name} already exists at {old}");
     }
 
-    log.append(Entry {
+    let entry = Entry {
         id: EntryId::now(),
         actor: actor(),
         epoch: log.state().epoch.max(1),
@@ -138,7 +138,8 @@ pub fn branch(name: Option<&str>, start: Option<&str>) -> Result<()> {
             old: Oid::ZERO,
             new: target,
         }],
-    })?;
+    };
+    remote::append(&mut log, entry)?;
     Ok(())
 }
 
@@ -237,7 +238,7 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
     )?;
 
     let change = ChangeId::now();
-    log.append(Entry {
+    let entry = Entry {
         id: EntryId::now(),
         actor: actor(),
         epoch: log.state().epoch.max(1),
@@ -255,7 +256,8 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
                 new: commit_oid,
             },
         ],
-    })?;
+    };
+    remote::append(&mut log, entry)?;
 
     workspace.advance(commit_oid)?;
     println!("{commit_oid}");
@@ -385,14 +387,15 @@ pub fn integrate(reference: &str) -> Result<()> {
 fn append_ref(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {
     let sequence = log.state().sequence + 1;
     let epoch = log.state().epoch.max(1);
-    log.append(Entry {
+    let entry = Entry {
         id: EntryId::now(),
         actor: actor(),
         epoch,
         sequence,
         time: now_seconds(),
         operations: vec![Operation::RefUpdated { name, old, new }],
-    })?;
+    };
+    remote::append(log, entry)?;
     Ok(())
 }
 

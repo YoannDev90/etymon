@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
 
 fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_etymon"))
@@ -565,5 +566,135 @@ fn integrate_names_the_conflicting_lines() {
     assert_eq!(
         fs::read_to_string(work.join("lib.rs")).expect("read"),
         "fn a() { 1 }\nfn b() {}\n"
+    );
+}
+
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_daemon(root: &Path) -> Daemon {
+    let child = Command::new(env!("CARGO_BIN_EXE_etymon"))
+        .arg("daemon")
+        .current_dir(root)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn daemon");
+    let daemon = Daemon(child);
+
+    let socket = root.join(".etymon/etyemond.sock");
+    for _ in 0..300 {
+        if socket.exists() {
+            return daemon;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the daemon did not start");
+}
+
+fn run_with_lease(root: &Path, token: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_etymon"))
+        .current_dir(root)
+        .env("ETYMON_LEASE", token)
+        .args(args)
+        .output()
+        .expect("run etymon")
+}
+
+#[test]
+fn commits_go_through_a_running_daemon() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    let daemon = start_daemon(root);
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let first = run(root, &["commit", "-m", "through the daemon"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    let second = run(root, &["commit", "-m", "again"]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    let log = stdout(&run(root, &["log"]));
+    assert!(log.contains("again"), "{log}");
+    assert!(log.contains("through the daemon"), "{log}");
+
+    drop(daemon);
+}
+
+#[test]
+fn a_lease_keeps_another_writer_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    let daemon = start_daemon(root);
+
+    let token = stdout(&run(
+        root,
+        &["lease", "acquire", "refs/heads/main", "--holder", "alice"],
+    ))
+    .trim()
+    .to_string();
+    assert!(!token.is_empty());
+
+    let listed = stdout(&run(root, &["lease", "list"]));
+    assert!(listed.contains("alice"), "{listed}");
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let refused = run(root, &["commit", "-m", "no lease"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("leased"));
+
+    let allowed = run_with_lease(root, &token, &["commit", "-m", "with lease"]);
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+
+    drop(daemon);
+}
+
+#[test]
+fn a_stale_socket_falls_back_to_local_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    let daemon = start_daemon(root);
+    drop(daemon);
+    assert!(
+        root.join(".etymon/etyemond.sock").exists(),
+        "the killed daemon should leave its socket behind"
+    );
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let commit = run(root, &["commit", "-m", "after the daemon"]);
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&commit.stderr).contains("the daemon is gone"),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
     );
 }

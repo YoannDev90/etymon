@@ -187,10 +187,12 @@ dependencies = [
  "anyhow",
  "clap",
  "etymon-core",
+ "etymon-daemon",
  "etymon-diff",
  "etymon-log",
  "etymon-repo",
  "etymon-workspace",
+ "libc",
  "tempfile",
 ]
 
@@ -209,6 +211,17 @@ dependencies = [
  "blake3",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "etymon-daemon"
+version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "etymon-log",
+ "etymon-repo",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

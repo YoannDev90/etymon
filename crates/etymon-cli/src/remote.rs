@@ -1,0 +1,102 @@
+//! Talking to the daemon when one is running.
+//!
+//! The daemon is optional. Without it the client appends to the log itself, which
+//! is what one agent needs; with it, the log has a single writer and leases are
+//! enforced.
+
+use std::path::PathBuf;
+
+use anyhow::{Result, anyhow, bail};
+use etymon_daemon::{Request, Response};
+use etymon_log::{Entry, Log};
+
+use crate::{LeaseAction, discover};
+
+/// Returns the socket of a running daemon for this repository.
+pub fn socket() -> Option<PathBuf> {
+    let repo = discover().ok()?;
+    let socket = repo.socket_path();
+    socket.exists().then_some(socket)
+}
+
+/// Appends an entry, through the daemon when one is running.
+pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
+    let Some(socket) = socket() else {
+        log.append(entry)?;
+        return Ok(());
+    };
+
+    let bytes = entry.encode()?;
+    let request = Request::Append {
+        token: std::env::var("ETYMON_LEASE").ok(),
+        entry: bytes.clone(),
+    };
+
+    match etymon_daemon::call(&socket, &request) {
+        Ok(Response::Appended) => Ok(()),
+        Ok(Response::Error(message)) => bail!("{message}"),
+        Ok(other) => bail!("unexpected response from the daemon: {other:?}"),
+        // The socket file outlived its daemon. Nothing is listening, so nobody is
+        // coordinating either: appending locally is the honest fallback.
+        Err(etymon_daemon::Error::Io(error))
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            eprintln!("etymon: the daemon is gone; appending locally");
+            log.append(Entry::decode(&bytes)?)?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Serves this repository until interrupted.
+pub fn daemon() -> Result<()> {
+    let repo = discover()?;
+    let socket = repo.socket_path();
+    println!("serving {} on {}", repo.root().display(), socket.display());
+    etymon_daemon::serve(&repo, &socket)?;
+    Ok(())
+}
+
+/// Takes, lists or releases a lease.
+pub fn lease(action: LeaseAction) -> Result<()> {
+    let socket = socket().ok_or_else(|| anyhow!("no daemon is running for this repository"))?;
+
+    let request = match action {
+        LeaseAction::Acquire { name, ttl, holder } => Request::Acquire {
+            name,
+            holder: holder.unwrap_or_else(default_holder),
+            ttl,
+        },
+        LeaseAction::List => Request::Holders,
+        LeaseAction::Release { token } => Request::Release { token },
+    };
+
+    match etymon_daemon::call(&socket, &request)? {
+        Response::Granted { token, ttl } => {
+            println!("{token}");
+            eprintln!("export ETYMON_LEASE={token}   # valid for {ttl}s");
+            Ok(())
+        }
+        Response::Released => Ok(()),
+        Response::Holders(holders) if holders.is_empty() => {
+            println!("no leases");
+            Ok(())
+        }
+        Response::Holders(holders) => {
+            for holder in holders {
+                println!("{}\t{}\t{}s", holder.name, holder.holder, holder.remaining);
+            }
+            Ok(())
+        }
+        Response::Error(message) => bail!("{message}"),
+        other => bail!("unexpected response from the daemon: {other:?}"),
+    }
+}
+
+fn default_holder() -> String {
+    std::env::var("ETYMON_HOLDER").unwrap_or_else(|_| format!("pid-{}", std::process::id()))
+}

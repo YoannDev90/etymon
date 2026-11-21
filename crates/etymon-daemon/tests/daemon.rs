@@ -1,0 +1,190 @@
+//! The daemon over a real socket.
+
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use etymon_core::oid::Oid;
+use etymon_daemon::{Request, Response, call};
+use etymon_log::{Entry, EntryId, Log, Operation};
+use etymon_repo::Repo;
+
+fn start(dir: &Path) -> (PathBuf, JoinHandle<()>) {
+    let repo = Repo::init(dir).expect("init");
+    let socket = repo.socket_path();
+    let root = repo.root().to_path_buf();
+
+    let bound = socket.clone();
+    let handle = std::thread::spawn(move || {
+        let repo = Repo::open(&root).expect("open");
+        etymon_daemon::serve(&repo, &bound).expect("serve");
+    });
+
+    for _ in 0..200 {
+        if socket.exists() {
+            return (socket, handle);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the daemon did not start");
+}
+
+fn entry(name: &str, new: u8) -> Entry {
+    Entry {
+        id: EntryId::now(),
+        actor: "test".to_string(),
+        epoch: 1,
+        sequence: 0,
+        time: 0,
+        operations: vec![Operation::RefUpdated {
+            name: name.to_string(),
+            old: Oid::ZERO,
+            new: Oid::from_bytes([new; 32]),
+        }],
+    }
+}
+
+fn stop(socket: &Path, handle: JoinHandle<()>) {
+    let _ = call(socket, &Request::Shutdown);
+    handle.join().expect("daemon thread");
+}
+
+#[test]
+fn the_daemon_answers_a_ping() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+
+    assert_eq!(call(&socket, &Request::Ping).expect("ping"), Response::Pong);
+
+    stop(&socket, handle);
+}
+
+#[test]
+fn concurrent_appends_are_ordered_by_the_daemon() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+
+    let mut writers = Vec::new();
+    for index in 0..8u8 {
+        let socket = socket.clone();
+        writers.push(std::thread::spawn(move || {
+            let response = call(
+                &socket,
+                &Request::Append {
+                    token: None,
+                    entry: entry(&format!("refs/heads/b{index}"), index + 1)
+                        .encode()
+                        .expect("encode"),
+                },
+            )
+            .expect("call");
+            assert_eq!(response, Response::Appended);
+        }));
+    }
+    for writer in writers {
+        writer.join().expect("writer");
+    }
+
+    stop(&socket, handle);
+
+    let log = Log::open(Repo::open(dir.path()).expect("open").log_dir()).expect("log");
+    assert_eq!(log.entries().len(), 8);
+    let sequences: Vec<u64> = log.entries().iter().map(|entry| entry.sequence).collect();
+    assert_eq!(sequences, (1..=8).collect::<Vec<_>>());
+    assert_eq!(log.state().refs.len(), 8);
+}
+
+#[test]
+fn a_lease_keeps_other_holders_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+
+    let granted = call(
+        &socket,
+        &Request::Acquire {
+            name: "refs/heads/main".to_string(),
+            holder: "alice".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("acquire");
+    let Response::Granted { token, .. } = granted else {
+        panic!("expected a lease, got {granted:?}");
+    };
+
+    let refused = call(
+        &socket,
+        &Request::Acquire {
+            name: "refs/heads/main".to_string(),
+            holder: "bob".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("acquire");
+    assert!(matches!(refused, Response::Error(_)), "{refused:?}");
+
+    let without = call(
+        &socket,
+        &Request::Append {
+            token: None,
+            entry: entry("refs/heads/main", 1).encode().expect("encode"),
+        },
+    )
+    .expect("append");
+    assert!(matches!(without, Response::Error(_)), "{without:?}");
+
+    let with = call(
+        &socket,
+        &Request::Append {
+            token: Some(token.clone()),
+            entry: entry("refs/heads/main", 1).encode().expect("encode"),
+        },
+    )
+    .expect("append");
+    assert_eq!(with, Response::Appended);
+
+    let holders = call(&socket, &Request::Holders).expect("holders");
+    let Response::Holders(holders) = holders else {
+        panic!("expected holders");
+    };
+    assert_eq!(holders.len(), 1);
+    assert_eq!(holders[0].holder, "alice");
+
+    assert_eq!(
+        call(&socket, &Request::Release { token }).expect("release"),
+        Response::Released
+    );
+
+    stop(&socket, handle);
+}
+
+#[test]
+fn an_expired_lease_stops_protecting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+
+    let granted = call(
+        &socket,
+        &Request::Acquire {
+            name: "refs/heads/main".to_string(),
+            holder: "alice".to_string(),
+            ttl: 1,
+        },
+    )
+    .expect("acquire");
+    assert!(matches!(granted, Response::Granted { .. }));
+
+    std::thread::sleep(Duration::from_millis(1200));
+
+    let free = call(
+        &socket,
+        &Request::Append {
+            token: None,
+            entry: entry("refs/heads/main", 1).encode().expect("encode"),
+        },
+    )
+    .expect("append");
+    assert_eq!(free, Response::Appended);
+
+    stop(&socket, handle);
+}

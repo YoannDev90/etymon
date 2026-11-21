@@ -2,6 +2,7 @@
 
 mod history;
 mod objects;
+mod remote;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -22,6 +23,29 @@ use etymon_core::oid::Oid;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// What to do with a lease.
+#[derive(Subcommand)]
+pub enum LeaseAction {
+    /// Take an exclusive lease on a name.
+    Acquire {
+        /// Name to lease, usually a branch.
+        name: String,
+        /// Lifetime in seconds.
+        #[arg(long, default_value_t = 60)]
+        ttl: u64,
+        /// Who holds it, for reporting.
+        #[arg(long)]
+        holder: Option<String>,
+    },
+    /// List live leases.
+    List,
+    /// Give a lease back.
+    Release {
+        /// Lease token.
+        token: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -102,6 +126,13 @@ enum Command {
     },
     /// Show what changed in this workspace.
     Status,
+    /// Serve this repository so other agents can write to it.
+    Daemon,
+    /// Take, list or give back a lease.
+    Lease {
+        #[command(subcommand)]
+        action: LeaseAction,
+    },
     /// Write a commit into a directory.
     Checkout {
         /// Branch, tag or commit to check out.
@@ -113,6 +144,14 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // A closed pipe is not an error. `etymon log | head` should stop quietly
+    // rather than panic on a failed print.
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -145,6 +184,8 @@ fn run() -> Result<()> {
         Command::Log { oid } => history::log(oid.as_deref()),
         Command::Integrate { reference } => history::integrate(&reference),
         Command::Status => workspace::status(),
+        Command::Daemon => remote::daemon(),
+        Command::Lease { action } => remote::lease(action),
         Command::Checkout {
             reference,
             directory,

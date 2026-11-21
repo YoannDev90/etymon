@@ -1,0 +1,131 @@
+//! The single writer.
+//!
+//! One thread, one connection at a time. That is the whole concurrency story: the
+//! log has one writer, so sequences and ref updates are ordered by arrival rather
+//! than by a lock the clients have to get right.
+
+use std::fs;
+use std::io::BufReader;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+
+use etymon_log::{Entry, Log, Operation};
+use etymon_repo::Repo;
+
+use crate::Error;
+use crate::frame;
+use crate::lease::Leases;
+use crate::protocol::{Request, Response};
+
+/// A repository held by one writer.
+#[derive(Debug)]
+pub struct Daemon {
+    log: Log,
+    leases: Leases,
+    stopping: bool,
+}
+
+impl Daemon {
+    /// Opens the repository's log.
+    pub fn open(repo: &Repo) -> Result<Self, Error> {
+        Ok(Self {
+            log: Log::open(repo.log_dir())?,
+            leases: Leases::default(),
+            stopping: false,
+        })
+    }
+
+    /// Answers one request.
+    pub fn handle(&mut self, request: Request) -> Response {
+        match request {
+            Request::Ping => Response::Pong,
+            Request::Append { token, entry } => self.append(token, &entry),
+            Request::Acquire { name, holder, ttl } => {
+                match self.leases.acquire(&name, &holder, ttl) {
+                    Some((token, ttl)) => Response::Granted { token, ttl },
+                    None => Response::Error(format!("{name} is already leased")),
+                }
+            }
+            Request::Renew { token, ttl } => match self.leases.renew(&token, ttl) {
+                Some(ttl) => Response::Renewed { ttl },
+                None => Response::Error("unknown or expired lease".to_string()),
+            },
+            Request::Release { token } => {
+                if self.leases.release(&token) {
+                    Response::Released
+                } else {
+                    Response::Error("unknown or expired lease".to_string())
+                }
+            }
+            Request::Holders => Response::Holders(self.leases.holders()),
+            Request::Shutdown => {
+                self.stopping = true;
+                Response::Bye
+            }
+        }
+    }
+
+    fn append(&mut self, token: Option<String>, bytes: &[u8]) -> Response {
+        let mut entry = match Entry::decode(bytes) {
+            Ok(entry) => entry,
+            Err(error) => return Response::Error(error.to_string()),
+        };
+
+        for operation in &entry.operations {
+            let Operation::RefUpdated { name, .. } = operation else {
+                continue;
+            };
+            if let Some(held) = self.leases.token_of(name) {
+                if Some(&held) != token.as_ref() {
+                    return Response::Error(format!("{name} is leased"));
+                }
+            }
+        }
+
+        entry.sequence = self.log.state().sequence + 1;
+        entry.epoch = entry.epoch.max(self.log.state().epoch.max(1));
+
+        match self.log.append(entry) {
+            Ok(()) => Response::Appended,
+            Err(error) => Response::Error(error.to_string()),
+        }
+    }
+
+    fn connection(&mut self, stream: UnixStream) -> Result<(), Error> {
+        let mut writer = stream.try_clone()?;
+        let mut reader = BufReader::new(stream);
+
+        let response = match frame::read_frame(&mut reader) {
+            Ok(bytes) => match Request::decode(&bytes) {
+                Ok(request) => self.handle(request),
+                Err(error) => Response::Error(error.to_string()),
+            },
+            Err(error) => Response::Error(error.to_string()),
+        };
+
+        let payload = response.encode()?;
+        frame::write_frame(&mut writer, &payload)?;
+        Ok(())
+    }
+}
+
+/// Serves `repo` on `socket` until asked to stop.
+pub fn serve(repo: &Repo, socket: &Path) -> Result<(), Error> {
+    if let Some(parent) = socket.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _ = fs::remove_file(socket);
+    let listener = UnixListener::bind(socket)?;
+
+    let mut daemon = Daemon::open(repo)?;
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        daemon.connection(stream)?;
+        if daemon.stopping {
+            break;
+        }
+    }
+
+    let _ = fs::remove_file(socket);
+    Ok(())
+}

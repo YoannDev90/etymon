@@ -60,7 +60,7 @@ run = [
 
 [tasks.daemon]
 description = "Run the daemon"
-run = "cargo run -p etymon-control --bin etymond"
+run = "cargo run -p etymon-daemon --bin etyemond"
 
 [tasks.cli]
 description = "Run the CLI"

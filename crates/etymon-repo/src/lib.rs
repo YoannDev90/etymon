@@ -247,6 +247,12 @@ impl Repo {
         Self::metadata_dir(&self.root).join("workspaces")
     }
 
+    /// Path of the daemon socket.
+    #[must_use]
+    pub fn socket_path(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("etyemond.sock")
+    }
+
     /// Returns the directory holding the operation log.
     #[must_use]
     pub fn log_dir(&self) -> PathBuf {
