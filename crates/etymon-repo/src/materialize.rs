@@ -1,0 +1,79 @@
+//! Writing a tree into a working directory.
+//!
+//! Every file is written to a temporary name, flushed, then renamed, so an
+//! interrupted checkout leaves either the old file or the new one. Modes come
+//! from the tree, never from the ambient umask.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use etymon_core::oid::Oid;
+use etymon_core::tree::EntryMode;
+use etymon_storage::atomic_write;
+
+use crate::Error;
+use crate::worktree::ObjectStore;
+
+/// What a materialisation wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Regular files written.
+    pub files: u64,
+    /// Directories created.
+    pub directories: u64,
+    /// Symbolic links created.
+    pub symlinks: u64,
+    /// Bytes written for regular files.
+    pub bytes: u64,
+}
+
+/// Writes the tree `root` into `target`.
+pub fn materialize(root: Oid, target: &Path, store: &dyn ObjectStore) -> Result<Stats, Error> {
+    let mut stats = Stats::default();
+    write_tree(root, target, store, &mut stats)?;
+    Ok(stats)
+}
+
+fn write_tree(
+    root: Oid,
+    directory: &Path,
+    store: &dyn ObjectStore,
+    stats: &mut Stats,
+) -> Result<(), Error> {
+    fs::create_dir_all(directory)?;
+
+    for entry in store.read_tree(root)?.entries() {
+        let path = directory.join(OsStr::from_bytes(&entry.name));
+        match entry.mode {
+            EntryMode::Tree => {
+                stats.directories += 1;
+                write_tree(entry.oid, &path, store, stats)?;
+            }
+            EntryMode::Symlink => {
+                let link_target = PathBuf::from(OsStr::from_bytes(&store.read_blob(entry.oid)?));
+                if fs::symlink_metadata(&path).is_ok() {
+                    fs::remove_file(&path)?;
+                }
+                std::os::unix::fs::symlink(link_target, &path)?;
+                stats.symlinks += 1;
+            }
+            EntryMode::Gitlink => return Err(Error::UnsupportedMode(EntryMode::Gitlink)),
+            mode => {
+                let content = store.read_blob(entry.oid)?;
+                atomic_write(&path, &content)?;
+                let permissions = if mode == EntryMode::Executable {
+                    0o755
+                } else {
+                    0o644
+                };
+                fs::set_permissions(&path, fs::Permissions::from_mode(permissions))?;
+                stats.files += 1;
+                stats.bytes += content.len() as u64;
+            }
+        }
+    }
+    Ok(())
+}

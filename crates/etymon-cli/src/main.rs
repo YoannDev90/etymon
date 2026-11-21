@@ -2,6 +2,7 @@
 
 mod history;
 mod objects;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -94,6 +95,14 @@ enum Command {
         /// Commit to start from.
         oid: Option<String>,
     },
+    /// Write a commit into a directory.
+    Checkout {
+        /// Branch, tag or commit to check out.
+        reference: String,
+        /// Directory to fill; it must be absent or empty.
+        #[arg(default_value = ".")]
+        directory: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -127,6 +136,10 @@ fn run() -> Result<()> {
         Command::Commit { message, branch } => history::commit(&message, &branch),
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
         Command::Log { oid } => history::log(oid.as_deref()),
+        Command::Checkout {
+            reference,
+            directory,
+        } => workspace::checkout(&reference, &directory),
     }
 }
 

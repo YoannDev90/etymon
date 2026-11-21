@@ -16,11 +16,14 @@ use etymon_odb::{Error as OdbError, ObjectDb};
 use etymon_storage::atomic_write;
 
 pub mod commit_builder;
+mod materialize;
 pub mod tree_builder;
 pub mod worktree;
 
 pub use commit_builder::create_commit;
+pub use materialize::{Stats, materialize};
 pub use tree_builder::{Change, PathChanges, TreeStore, fold};
+pub use worktree::{ObjectStore, diff};
 
 /// Current on-disk format version.
 pub const FORMAT_VERSION: u32 = 1;
@@ -52,6 +55,12 @@ pub enum Error {
     /// The object is not a commit.
     #[error("object {0} is not a commit")]
     NotACommit(Oid),
+    /// The object is not a blob.
+    #[error("object {0} is not a blob")]
+    NotABlob(Oid),
+    /// A tree entry uses a mode this version cannot materialise.
+    #[error("cannot materialise mode {0:?}")]
+    UnsupportedMode(etymon_core::tree::EntryMode),
     /// A path would be both a file and a directory.
     #[error("path conflict at {0:?}")]
     PathConflict(Vec<u8>),

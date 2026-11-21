@@ -25,6 +25,8 @@ pub trait ObjectStore {
     fn write_tree(&self, tree: &Tree) -> Result<Oid, Error>;
     /// Writes a blob and returns its identifier.
     fn write_blob(&self, bytes: &[u8]) -> Result<Oid, Error>;
+    /// Reads a blob.
+    fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, Error>;
 }
 
 impl ObjectStore for ObjectDb {
@@ -47,6 +49,13 @@ impl ObjectStore for ObjectDb {
             self,
             &etymon_core::object::Object::Blob(bytes.to_vec()),
         )?)
+    }
+
+    fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, Error> {
+        match ObjectDb::read(self, oid)? {
+            etymon_core::object::Object::Blob(bytes) => Ok(bytes),
+            _ => Err(Error::NotABlob(oid)),
+        }
     }
 }
 

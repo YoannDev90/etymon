@@ -231,3 +231,74 @@ fn branch_creates_and_lists() {
     assert!(!moved.status.success());
     assert!(String::from_utf8_lossy(&moved.stderr).contains("already exists"));
 }
+
+#[test]
+fn checkout_materialises_a_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/lib.rs"), b"pub fn a() {}\n").expect("write");
+    fs::write(root.join("README.md"), b"# demo\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let out = root.join("copy");
+    let checkout = run(root, &["checkout", "main", "copy"]);
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    assert_eq!(
+        fs::read(out.join("src/lib.rs")).expect("read"),
+        b"pub fn a() {}\n"
+    );
+    assert_eq!(fs::read(out.join("README.md")).expect("read"), b"# demo\n");
+}
+
+#[test]
+fn checkout_preserves_modes_and_symlinks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("run.sh"), b"#!/bin/sh\n").expect("write");
+    fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::os::unix::fs::symlink("run.sh", root.join("link")).expect("symlink");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let checkout = run(root, &["checkout", "main", "copy"]);
+    assert!(checkout.status.success());
+
+    let mode = fs::metadata(root.join("copy/run.sh"))
+        .expect("metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111, "executable bit lost");
+
+    let link = fs::read_link(root.join("copy/link")).expect("read_link");
+    assert_eq!(link, Path::new("run.sh"));
+}
+
+#[test]
+fn checkout_refuses_a_non_empty_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"a\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    fs::create_dir(root.join("busy")).expect("mkdir");
+    fs::write(root.join("busy/keep.txt"), b"keep\n").expect("write");
+
+    let output = run(root, &["checkout", "main", "busy"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not empty"));
+    assert_eq!(
+        fs::read(root.join("busy/keep.txt")).expect("read"),
+        b"keep\n"
+    );
+}
