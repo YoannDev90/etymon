@@ -191,8 +191,12 @@ the consensus path:
   locally, and it makes partitions uneventful.
 - **Epoch-based collection.** An object is deleted only when it is unreachable
   from every active epoch.
-- **Wire protocol, authentication, per-scope authorization.** Agents are untrusted
-  clients; they can never install code that runs on behalf of another agent.
+- **Two planes.** gRPC carries control: sessions, leases, appends, watches and
+  queries. Plain HTTP carries objects: `GET`, `HEAD` and `PUT` on `/objects/{oid}`,
+  with `Range` for resumption and an `ETag` that is the object ID. The wire is never
+  the log: entries are decoded and re-encoded canonically before appending.
+- **Authentication, per-scope authorization.** Agents are untrusted clients; they
+  can never install code that runs on behalf of another agent.
 - **Failure model, written and tested.** Agent death, node death, partition, clock
   skew.
 - **Deployment.** The log is replicated from day one but runs as a single-node
@@ -376,6 +380,7 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
   that a change is a migration rather than a rewrite.
 - **Object encoding.** Trees are binary; commits, tags and changes are header
   blocks with unknown fields preserved. Derived artifacts may use `rkyv`.
+- **Wire protocol.** gRPC for control; plain HTTP, content-addressed, for objects.
 - **Change identity.** A 128-bit UUIDv7 generated client-side and stored in the
   log, never inside commit bytes, so a commit stays a pure function of its content
   and re-importing a repository deduplicates.

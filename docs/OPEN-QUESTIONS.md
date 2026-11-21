@@ -18,6 +18,10 @@ must be settled before the corresponding code is written.
       log entity (`change.created`, `change.rewritten`, `change.abandoned`) rather
       than inside the commit bytes. Commits stay pure functions of their content,
       so importing the same repository twice deduplicates.
+- [x] **Wire protocol.** gRPC for control (sessions, leases, appends, watches,
+      queries); plain content-addressed HTTP for objects, with `Range` resumption
+      and the object ID as `ETag`. The wire is never the log: entries are re-encoded
+      canonically before appending.
 - [x] **Log scope.** Only durable, agreed state goes in the log: changes, refs, GC
       epochs and policy. Leases, workspaces, object writes and reads stay out.
       Leases are ephemeral and fenced by the leader epoch.
@@ -36,8 +40,6 @@ must be settled before the corresponding code is written.
 
 ## Blocking the first commit
 
-- [ ] **[blocking] Wire protocol.** gRPC/tonic with protobuf, or custom framing?
-      How is streaming done for object fetch?
 - [ ] **[blocking] Lease scope.** Paths, globs, symbols, branches? How is a scope
       expressed, and how is it enforced on write?
 - [ ] **[blocking] Conflict representation.** How is a concurrent edit
