@@ -118,19 +118,26 @@ to the worktree.
 
 The foundation: deterministic, memory-safe, and boring.
 
-- **Content-addressed objects.** Clear enums for `Blob`, `Tree`, `Commit` and `Tag`,
-  with explicit serialization and a modern cryptographic hash. The hash algorithm
-  and the hash domain (type tag plus length prefix) are fixed by the on-disk format
-  version, not hardcoded at call sites.
+- **Content-addressed objects.** Clear enums for `Blob`, `Tree`, `Commit` and `Tag`.
+  Identity is **BLAKE3**, hashed over the object type and its length plus the
+  content, so a blob and a tree with identical bytes never collide. The algorithm
+  is fixed by the on-disk format version, never hardcoded at call sites.
+- **Two encodings, chosen by volume and volatility.** Trees use a compact binary
+  layout: sorted entries, NUL-terminated names, fixed-size object IDs, varint
+  lengths, so a path lookup is a binary search over mapped bytes. Commits, tags and
+  changes use header blocks whose unknown fields are preserved verbatim, which
+  keeps commit metadata cheap to extend and makes the Git round-trip exact.
+  Derived artifacts may use a zero-copy encoding such as `rkyv`, because they are
+  rebuildable.
 - **Canonical form.** Tree entries are sorted by a documented, tested rule. Object
   IDs are newtypes over fixed-size byte arrays, validated at every parse boundary.
 - **Commit DAG and refs.** Symbolic `HEAD`, `refs/heads/*`, `refs/tags/*`, a strict
-  ref-name grammar, `packed-refs`, and a reflog from the start — it is the only
-  undo you will have.
-- **Staging index.** A compact, sorted index that also records file stat data
-  (size, mtime, inode), including the "racily clean" case where a file's mtime
-  matches the index's. Without this, `status` rehashes the whole worktree on every
-  run.
+  ref-name grammar, the ref projection over the log, and a reflog from the start —
+  it is the only undo you will have.
+- **Stat cache.** A per-workspace record of size, mtime and inode for every
+  materialised file, including the "racily clean" case where a file's mtime
+  matches the snapshot's. There is no staging area; without the stat cache,
+  `status` would rehash the whole worktree on every run.
 - **Atomic writes.** Temp file, `fsync`, atomic `rename`, directory `fsync`, and a
   lockfile with stale-lock recovery. On Windows, an equivalent replace primitive.
 - **Commands.** `init`, `log`, `branch`, `fsck`, and whatever else is needed to
@@ -347,7 +354,7 @@ Phase 1 is next.
 The scope for now is two deliverables: the `etymon` command-line interface and
 the `etymond` daemon. Everything else, including the review TUI, comes later.
 
-## Open decisions
+## Decisions
 
 - **On-disk format.** Etymon defines its own versioned format from the start. Git
   is an inspiration, not a compatibility target. A supported bridge
@@ -356,8 +363,10 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
 - **Consensus implementation.** An embedded replicated log (`openraft`) inside the
   daemon rather than an external etcd, so the product stays a single binary. The
   cluster starts at one node.
-- **Hash function.** Fixed by the format version so that it can be changed with a
-  migration rather than a rewrite.
+- **Hash function.** BLAKE3, with the algorithm recorded in the repository header so
+  that a change is a migration rather than a rewrite.
+- **Object encoding.** Trees are binary; commits, tags and changes are header
+  blocks with unknown fields preserved. Derived artifacts may use `rkyv`.
 - **Platform scope.** Linux first; the filesystem-specific optimizations are
   documented as such.
 - **Trust model.** Agents are untrusted clients of the daemon and are authorized

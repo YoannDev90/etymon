@@ -6,6 +6,14 @@ must be settled before the corresponding code is written.
 
 ## Decisions taken
 
+- [x] **BLAKE3** for object identity, with domain separation (object type and
+      length are hashed with the content), the algorithm recorded in the
+      repository header, and 128-bit truncated IDs for display only.
+- [x] **Two encodings.** Trees are a compact binary layout: sorted entries,
+      NUL-terminated names, fixed-size IDs, varint lengths. Commits, tags and
+      changes are header blocks whose unknown fields survive verbatim. Derived
+      artifacts may use a zero-copy encoding such as `rkyv`, because they are
+      rebuildable.
 - [x] Own on-disk format from day one, with a **supported** Git import/export
       bridge (`etymon-git`) rather than a throwaway importer.
 - [x] References are a projection of the operation log, not a separate store.
@@ -17,11 +25,6 @@ must be settled before the corresponding code is written.
 
 ## Blocking the first commit
 
-- [ ] **[blocking] Hash function.** BLAKE3 or SHA-256? BLAKE3 is much faster and
-      parallel; SHA-256 has hardware acceleration and is the conservative choice.
-      Whichever is chosen is fixed by the format version.
-- [ ] **[blocking] Object encoding.** Hand-written binary, `rkyv` (zero-copy,
-      `mmap`-friendly, but schema churn), or `bincode`/CBOR (simple, slower)?
 - [ ] **[blocking] Change identity.** What is a change ID, and how is it generated
       without coordination? UUIDv7, `hash(author, counter, random)`, or a
       monotonic counter per client? It must survive amend and rebase.
