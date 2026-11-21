@@ -1,6 +1,6 @@
 //! Symbols, for looking at code rather than at lines.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::Path;
 
@@ -10,11 +10,14 @@ use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{ObjectStore, Repo, merge_base};
-use etymon_review::{App, Body, Caller, key, render_once, run, terminal_size};
+use etymon_review::{
+    App, Body, Call, Caller, Candidate, Outcome, View, key, render_once, run, terminal_size,
+};
 use etymon_semantic::{
     Cache, Change, Extract, Rust, SemanticExtractor, Symbol, Symbols, Verdict, body_of,
 };
 
+use crate::history::MAIN;
 use crate::{discover, parse_oid};
 
 /// A call, with both ends placed in the repository.
@@ -105,7 +108,11 @@ pub fn diff(old: &str, new: &str) -> Result<()> {
 /// Lists the symbols that call a name.
 pub fn callers(name: &str, rev: &str) -> Result<()> {
     let repo = discover()?;
-    let edges = graph(&collect(&repo, &cache_for(&repo)?, resolve(&repo, rev)?)?);
+    let cache = cache_for(&repo)?;
+    let commit = resolve(&repo, rev)?;
+    let files = collect(&repo, &cache, commit)?;
+    let tests = collect_tests(&repo, &cache, commit)?;
+    let edges = graph(&files, &tests);
 
     let mut seen = BTreeSet::new();
     for edge in &edges {
@@ -120,7 +127,8 @@ pub fn callers(name: &str, rev: &str) -> Result<()> {
 pub fn impact(name: &str, rev: &str) -> Result<()> {
     let repo = discover()?;
     let files = collect(&repo, &cache_for(&repo)?, resolve(&repo, rev)?)?;
-    let edges = graph(&files);
+    let tests = collect_tests(&repo, &cache_for(&repo)?, resolve(&repo, rev)?)?;
+    let edges = graph(&files, &tests);
 
     let mut frontier: BTreeSet<(String, String)> = files
         .iter()
@@ -169,6 +177,15 @@ pub(crate) fn cache_for(repo: &Repo) -> Result<Cache> {
 
 /// Extracts every supported file of a commit, through the cache.
 fn collect(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Vec<(String, String, Extract)>> {
+    collect_where(repo, cache, commit, module_of)
+}
+
+fn collect_where(
+    repo: &Repo,
+    cache: &Cache,
+    commit: Oid,
+    module_of: fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String, Extract)>> {
     let tree = match repo.read_object(commit)? {
         Object::Commit(commit) => commit.tree,
         _ => bail!("{commit} is not a commit"),
@@ -222,7 +239,7 @@ fn symbols_of(files: &[(String, String, Extract)]) -> Symbols {
 ///
 /// Each file is extracted alone, so an import can only be followed here, once
 /// every module of the repository is known.
-fn graph(files: &[(String, String, Extract)]) -> Vec<Edge> {
+fn graph(files: &[(String, String, Extract)], tests: &[(String, String, Extract)]) -> Vec<Edge> {
     let mut table: HashMap<String, (String, String)> = HashMap::new();
     for (path, module, extract) in files {
         table.insert(module.clone(), (path.clone(), String::new()));
@@ -235,7 +252,7 @@ fn graph(files: &[(String, String, Extract)]) -> Vec<Edge> {
     }
 
     let mut edges = Vec::new();
-    for (path, module, extract) in files {
+    for (path, module, extract) in files.iter().chain(tests) {
         for link in &extract.links {
             edges.push(Edge {
                 from_path: path.clone(),
@@ -274,14 +291,34 @@ fn follow_import(
         if import.local != name {
             continue;
         }
-        let canonical = canonicalize(&import.path, module);
-        if let Some((path, symbol)) = table.get(&canonical)
-            && !symbol.is_empty()
-        {
-            return Some((path.clone(), symbol.clone()));
+        for candidate in candidates(&import.path, module) {
+            if let Some((path, symbol)) = table.get(&candidate)
+                && !symbol.is_empty()
+            {
+                return Some((path.clone(), symbol.clone()));
+            }
         }
     }
     None
+}
+
+/// The names an import may be pointing at.
+///
+/// As written, and — when the first segment is a plain name — with that segment read
+/// as the crate itself. An integration test reaches the library through its package
+/// name, and from here the package is the crate.
+fn candidates(path: &str, module: &str) -> Vec<String> {
+    let mut out = vec![canonicalize(path, module)];
+    let mut segments = path.split("::");
+    if let Some(first) = segments.next()
+        && !matches!(first, "crate" | "self" | "super" | "std" | "core" | "alloc")
+    {
+        let rest: Vec<&str> = segments.collect();
+        if !rest.is_empty() {
+            out.push(format!("crate::{}", rest.join("::")));
+        }
+    }
+    out
 }
 
 /// Turns a path written in a `use` into a path from the crate root.
@@ -315,6 +352,34 @@ fn canonicalize(path: &str, module: &str) -> String {
 }
 
 /// The module a file stands for, or nothing when it is not part of the crate.
+/// Test files, which belong to crates of their own.
+///
+/// Their symbols are not the library's, so they are not part of the symbol index;
+/// their calls into the library are, because a reviewer wants to know which tests a
+/// change reaches.
+fn collect_tests(
+    repo: &Repo,
+    cache: &Cache,
+    commit: Oid,
+) -> Result<Vec<(String, String, Extract)>> {
+    collect_where(repo, cache, commit, test_module_of)
+}
+
+fn test_module_of(path: &str) -> Option<String> {
+    let path = path.strip_prefix("./").unwrap_or(path);
+    let rest = path.strip_prefix("tests/")?.strip_suffix(".rs")?;
+    let mut parts: Vec<&str> = rest.split('/').collect();
+    let stem = parts.pop()?;
+    if !matches!(stem, "lib" | "main" | "mod") {
+        parts.push(stem);
+    }
+    Some(if parts.is_empty() {
+        "test".to_string()
+    } else {
+        format!("test::{}", parts.join("::"))
+    })
+}
+
 fn module_of(path: &str) -> Option<String> {
     let path = path.strip_prefix("./").unwrap_or(path);
     for excluded in ["tests/", "examples/", "benches/", "src/bin/"] {
@@ -354,20 +419,77 @@ fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
     parse_oid(raw)
 }
 
-/// Opens a change in a terminal, grouped by symbol.
-pub fn review(old: &str, new: &str, once: bool) -> Result<()> {
+/// Opens a change in a terminal, on the impact screen by default.
+///
+/// With no revision given, it opens the queue: every branch holding commits that
+/// `main` does not have, oldest first.
+pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&str>) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
+    let queue = waiting(&repo)?;
 
-    let before = symbols_of(&collect(&repo, &cache, resolve(&repo, old)?)?);
-    let after_files = collect(&repo, &cache, resolve(&repo, new)?)?;
+    let (mut from, mut to) = match (old, new) {
+        (Some(old), Some(new)) => (old.to_string(), new.to_string()),
+        (Some(old), None) => (old.to_string(), MAIN.to_string()),
+        (None, _) => match queue.first() {
+            Some(candidate) => (candidate.from.clone(), candidate.to.clone()),
+            None => bail!("nothing is waiting to be read"),
+        },
+    };
+
+    loop {
+        let app = screen(&repo, &cache, &from, &to, &queue, view)?;
+
+        if once || !std::io::stdout().is_terminal() {
+            // A fixed size keeps the output of `--once` the same everywhere.
+            let (width, height) = if once { (100, 24) } else { terminal_size() };
+            print!("{}", render_once(&app, width, height));
+            return Ok(());
+        }
+
+        match run(app)? {
+            Outcome::Quit => return Ok(()),
+            Outcome::Open {
+                from: next,
+                to: previous,
+            } => {
+                from = next;
+                to = previous;
+            }
+        }
+    }
+}
+
+/// Builds the screen for one comparison.
+fn screen(
+    repo: &Repo,
+    cache: &Cache,
+    old: &str,
+    new: &str,
+    queue: &[Candidate],
+    view: Option<&str>,
+) -> Result<App> {
+    let old_oid = resolve(repo, old)?;
+    let new_oid = resolve(repo, new)?;
+
+    let before = symbols_of(&collect(repo, cache, old_oid)?);
+    let after_files = collect(repo, cache, new_oid)?;
     let after = symbols_of(&after_files);
 
+    let tests = collect_tests(repo, cache, new_oid)?;
     let mut callers: HashMap<String, Vec<Caller>> = HashMap::new();
-    for edge in graph(&after_files) {
+    let mut calls: Vec<Call> = Vec::new();
+    for edge in graph(&after_files, &tests) {
         callers.entry(edge.to.clone()).or_default().push(Caller {
             from: edge.from.clone(),
             path: edge.from_path.clone(),
+            line: edge.line,
+        });
+        calls.push(Call {
+            from: edge.from,
+            from_path: edge.from_path,
+            to: edge.to,
+            to_path: edge.to_path,
             line: edge.line,
         });
     }
@@ -386,20 +508,94 @@ pub fn review(old: &str, new: &str, once: bool) -> Result<()> {
             }
         }
     }
-    let old_sources = sources(&repo, resolve(&repo, old)?, &paths)?;
-    let new_sources = sources(&repo, resolve(&repo, new)?, &paths)?;
+    let old_sources = sources(repo, old_oid, &paths)?;
+    let new_sources = sources(repo, new_oid, &paths)?;
     let bodies = bodies(&before, &after, &old_sources, &new_sources, &changes);
 
-    let app = App::new(changes, callers, bodies);
+    let mut app = App::new(changes, callers, bodies)
+        .with_calls(&calls)
+        .with_queue(queue.to_vec());
 
-    if once || !std::io::stdout().is_terminal() {
-        // A fixed size keeps the output of `--once` the same everywhere.
-        let (width, height) = if once { (100, 24) } else { terminal_size() };
-        print!("{}", render_once(&app, width, height));
-        return Ok(());
+    if let Some(view) = view {
+        let view = match view {
+            "impact" => View::Impact,
+            "changes" => View::Changes,
+            "queue" => View::Queue,
+            other => bail!("unknown view {other}"),
+        };
+        app.show(view);
     }
 
-    run(app)
+    Ok(app)
+}
+
+/// The branches holding commits that `main` does not have, oldest first.
+fn waiting(repo: &Repo) -> Result<Vec<Candidate>> {
+    let log = Log::open(repo.log_dir())?;
+    let state = log.state();
+    let Some(main) = state.refs.get(MAIN).copied() else {
+        return Ok(Vec::new());
+    };
+
+    let mut out = Vec::new();
+    for (name, tip) in &state.refs {
+        let Some(branch) = name.strip_prefix("refs/heads/") else {
+            continue;
+        };
+        if *tip == main {
+            continue;
+        }
+        let Some(base) = merge_base(repo, main, *tip)? else {
+            continue;
+        };
+        if base == *tip {
+            // Everything on this branch is already in main.
+            continue;
+        }
+        let ahead = count_between(repo, base, *tip)?;
+        out.push((
+            commit_time(repo, *tip)?,
+            Candidate {
+                label: branch.to_string(),
+                from: main.to_hex(),
+                to: tip.to_hex(),
+                note: if ahead == 1 {
+                    "1 commit main does not have".to_string()
+                } else {
+                    format!("{ahead} commits main does not have")
+                },
+            },
+        ));
+    }
+
+    out.sort_by(|a, b| (a.0, &a.1.label).cmp(&(b.0, &b.1.label)));
+    Ok(out.into_iter().map(|(_, candidate)| candidate).collect())
+}
+
+/// How many commits `tip` has that `base` does not.
+fn count_between(repo: &Repo, base: Oid, tip: Oid) -> Result<usize> {
+    let mut seen: HashSet<Oid> = HashSet::new();
+    let mut stack = vec![tip];
+    let mut count = 0;
+    while let Some(oid) = stack.pop() {
+        if oid == base || !seen.insert(oid) {
+            continue;
+        }
+        let Object::Commit(commit) = repo.read_object(oid)? else {
+            continue;
+        };
+        count += 1;
+        stack.extend(commit.parents.iter().copied());
+    }
+    Ok(count)
+}
+
+/// When a commit was made, for ordering the queue.
+fn commit_time(repo: &Repo, oid: Oid) -> Result<i64> {
+    match repo.read_object(oid)? {
+        Object::Commit(commit) => Ok(commit.committer.time),
+        _ => Ok(0),
+    }
 }
 
 /// The file and symbol name at each end of a change.

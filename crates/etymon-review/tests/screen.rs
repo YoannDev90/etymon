@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use etymon_review::{App, Body, Caller, key, render_once};
+use etymon_review::{App, Body, Caller, View, key, render_once};
 use etymon_semantic::{Change, Kind, Symbol};
 
 fn symbol(name: &str, start: usize) -> Symbol {
@@ -27,16 +27,23 @@ fn render(app: &App) -> String {
     render_once(app, 100, 20)
 }
 
+/// These tests read the changes screen; the impact screen is covered further down.
+fn on_changes(app: App) -> App {
+    let mut app = app;
+    app.show(View::Changes);
+    app
+}
+
 #[test]
 fn changes_are_grouped_under_their_file() {
-    let app = App::new(
+    let app = on_changes(App::new(
         vec![
             modified("parse", "src/lib.rs"),
             modified("render", "src/render.rs"),
         ],
         HashMap::new(),
         HashMap::new(),
-    );
+    ));
 
     let screen = render(&app);
     assert!(screen.contains("src/lib.rs"), "{screen}");
@@ -47,7 +54,7 @@ fn changes_are_grouped_under_their_file() {
 
 #[test]
 fn a_moved_symbol_is_filed_where_it_lives_now() {
-    let app = App::new(
+    let app = on_changes(App::new(
         vec![Change::Moved {
             symbol: symbol("walk", 1),
             from: "src/lib.rs".to_string(),
@@ -55,7 +62,7 @@ fn a_moved_symbol_is_filed_where_it_lives_now() {
         }],
         HashMap::new(),
         HashMap::new(),
-    );
+    ));
 
     let screen = render(&app);
     // The heading counts the changes it holds, so it is the file row and not the
@@ -77,11 +84,11 @@ fn the_detail_panel_shows_the_callers_of_the_selected_symbol() {
             line: 4,
         }],
     );
-    let app = App::new(
+    let app = on_changes(App::new(
         vec![modified("parse", "src/lib.rs")],
         callers,
         HashMap::new(),
-    );
+    ));
 
     let screen = render(&app);
     assert!(screen.contains("called by 1"), "{screen}");
@@ -90,14 +97,14 @@ fn the_detail_panel_shows_the_callers_of_the_selected_symbol() {
 
 #[test]
 fn moving_the_cursor_moves_the_detail() {
-    let mut app = App::new(
+    let mut app = on_changes(App::new(
         vec![
             modified("parse", "src/lib.rs"),
             modified("render", "src/render.rs"),
         ],
         HashMap::new(),
         HashMap::new(),
-    );
+    ));
 
     let first = render(&app);
     assert!(first.contains("the body changed"), "{first}");
@@ -110,11 +117,11 @@ fn moving_the_cursor_moves_the_detail() {
 
 #[test]
 fn the_cursor_stops_at_the_ends() {
-    let mut app = App::new(
+    let mut app = on_changes(App::new(
         vec![modified("parse", "src/lib.rs")],
         HashMap::new(),
         HashMap::new(),
-    );
+    ));
 
     app.previous();
     assert_eq!(app.selected(), 0);
@@ -143,11 +150,11 @@ fn the_body_pane_shows_what_changed_inside_the_symbol() {
             ),
         },
     );
-    let app = App::new(
+    let app = on_changes(App::new(
         vec![modified("parse", "src/lib.rs")],
         HashMap::new(),
         bodies,
-    );
+    ));
 
     let screen = render(&app);
     assert!(screen.contains("Body"), "{screen}");
@@ -173,4 +180,110 @@ fn a_symbol_without_bodies_says_nothing_in_the_body_pane() {
     let screen = render(&app);
     assert!(screen.contains("Body"), "{screen}");
     assert!(!screen.contains("+ "), "{screen}");
+}
+
+fn call(from: &str, from_path: &str, to: &str, line: usize) -> etymon_review::Call {
+    etymon_review::Call {
+        from: from.to_string(),
+        from_path: from_path.to_string(),
+        to: to.to_string(),
+        to_path: "src/lib.rs".to_string(),
+        line,
+    }
+}
+
+#[test]
+fn the_impact_screen_opens_on_what_the_change_reaches() {
+    let calls = vec![
+        call("render", "src/render.rs", "parse", 4),
+        call("test_render", "tests/render.rs", "render", 4),
+    ];
+    let mut app = App::new(
+        vec![modified("parse", "src/lib.rs")],
+        HashMap::new(),
+        HashMap::new(),
+    )
+    .with_calls(&calls);
+
+    assert_eq!(app.view(), View::Impact);
+    let screen = render(&app);
+    assert!(screen.contains("modified function parse"), "{screen}");
+    assert!(screen.contains("<- render"), "{screen}");
+    assert!(screen.contains("<- test_render"), "{screen}");
+    assert!(screen.contains("tests/render.rs:4"), "{screen}");
+    assert!(screen.contains("2 reached, 1 test file(s)"), "{screen}");
+
+    // Moving onto the caller says how it is reached.
+    app.next();
+    let screen = render(&app);
+    assert!(screen.contains("reached by parse in 1 step"), "{screen}");
+
+    app.next();
+    let screen = render(&app);
+    assert!(screen.contains("reached by render in 2 steps"), "{screen}");
+}
+
+#[test]
+fn a_change_that_reaches_nothing_says_so() {
+    let app = App::new(
+        vec![modified("parse", "src/lib.rs")],
+        HashMap::new(),
+        HashMap::new(),
+    )
+    .with_calls(&[]);
+    let screen = render(&app);
+    assert!(screen.contains("modified function parse"), "{screen}");
+    assert!(screen.contains("0 reached, 0 test file(s)"), "{screen}");
+}
+
+#[test]
+fn the_queue_says_what_is_waiting() {
+    let app = App::new(Vec::new(), HashMap::new(), HashMap::new()).with_queue(vec![
+        etymon_review::Candidate {
+            label: "feature".to_string(),
+            from: "aaaa".to_string(),
+            to: "bbbb".to_string(),
+            note: "2 commits main does not have".to_string(),
+        },
+    ]);
+    let mut app = app;
+    app.show(View::Queue);
+
+    let screen = render(&app);
+    assert!(screen.contains("feature"), "{screen}");
+    assert!(screen.contains("2 commits main does not have"), "{screen}");
+    assert!(screen.contains("enter opens it"), "{screen}");
+    assert_eq!(
+        app.selected_candidate()
+            .map(|candidate| candidate.to.as_str()),
+        Some("bbbb")
+    );
+}
+
+#[test]
+fn the_walk_stops_at_the_depth_it_is_given() {
+    let calls = vec![
+        call("a", "src/a.rs", "parse", 1),
+        call("b", "src/b.rs", "a", 2),
+        call("c", "src/c.rs", "b", 3),
+    ];
+    let reached = etymon_review::reach(&calls, "parse", 2);
+    let names: Vec<&str> = reached.iter().map(|found| found.symbol.as_str()).collect();
+    assert_eq!(names, ["a", "b"], "the walk went further than it was told");
+    assert_eq!(reached[0].depth, 1);
+    assert_eq!(reached[1].depth, 2);
+}
+
+#[test]
+fn a_symbol_that_calls_itself_is_not_reached_by_its_own_change() {
+    let calls = vec![call("parse", "src/lib.rs", "parse", 3)];
+    assert!(etymon_review::reach(&calls, "parse", 3).is_empty());
+}
+
+#[test]
+fn a_test_is_recognised_by_where_it_lives_or_what_it_is_called() {
+    assert!(etymon_review::is_test("tests/cli.rs", "anything"));
+    assert!(etymon_review::is_test("src/store_tests.rs", "anything"));
+    assert!(etymon_review::is_test("src/lib.rs", "test_parse"));
+    assert!(!etymon_review::is_test("src/lib.rs", "parse"));
 }

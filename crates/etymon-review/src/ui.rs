@@ -4,35 +4,49 @@ use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind};
 use etymon_semantic::{Change, DiffLine, Symbol, body_diff};
 use ratatui::backend::TestBackend;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 
-use crate::app::{App, Row};
+use crate::app::{App, ImpactRow, Outcome, Row, View, is_test, symbol};
 
-/// Runs the review until the user quits.
-pub fn run(mut app: App) -> Result<()> {
+/// Runs the review until the reader quits or opens another change.
+pub fn run(mut app: App) -> Result<Outcome> {
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
     ratatui::restore();
     result
 }
 
-fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> {
+fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<Outcome> {
     loop {
         terminal.draw(|frame| draw(frame, app))?;
-        if let Event::Key(key) = crossterm::event::read()? {
-            if key.kind != KeyEventKind::Press {
-                continue;
+        let Event::Key(key) = crossterm::event::read()? else {
+            continue;
+        };
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => return Ok(Outcome::Quit),
+            KeyCode::Down | KeyCode::Char('j') => app.next(),
+            KeyCode::Up | KeyCode::Char('k') => app.previous(),
+            KeyCode::Tab => app.next_view(),
+            KeyCode::BackTab => app.previous_view(),
+            KeyCode::Char('1') => app.show(View::Impact),
+            KeyCode::Char('2') => app.show(View::Changes),
+            KeyCode::Char('3') => app.show(View::Queue),
+            KeyCode::Enter => {
+                if let Some(candidate) = app.selected_candidate() {
+                    return Ok(Outcome::Open {
+                        from: candidate.from.clone(),
+                        to: candidate.to.clone(),
+                    });
+                }
             }
-            match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                KeyCode::Down | KeyCode::Char('j') => app.next(),
-                KeyCode::Up | KeyCode::Char('k') => app.previous(),
-                _ => {}
-            }
+            _ => {}
         }
     }
 }
@@ -78,9 +92,103 @@ pub fn draw(frame: &mut Frame, app: &App) {
     render_status(frame, app, status);
 }
 
-fn render_list(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let items: Vec<ListItem> = app
-        .rows()
+/// The tabs across the top of the list, with the current one lit.
+fn tabs(app: &App) -> Line<'static> {
+    let mut spans = Vec::new();
+    for view in View::ALL {
+        let style = if view == app.view() {
+            Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::new().add_modifier(Modifier::DIM)
+        };
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(view.title(), style));
+        spans.push(Span::raw(" "));
+    }
+    Line::from(spans)
+}
+
+fn render_list(frame: &mut Frame, app: &App, area: Rect) {
+    let block = Block::bordered().title(tabs(app));
+    let items: Vec<ListItem> = match app.view() {
+        View::Impact => impact_items(app),
+        View::Changes => change_items(app),
+        View::Queue => queue_items(app),
+    };
+
+    if items.is_empty() {
+        let empty = match app.view() {
+            View::Impact => "no change here reaches any other symbol",
+            View::Changes => "nothing changed",
+            View::Queue => "nothing is waiting to be read",
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                empty,
+                Style::new().add_modifier(Modifier::DIM),
+            ))
+            .block(block)
+            .wrap(Wrap { trim: false }),
+            area,
+        );
+        return;
+    }
+
+    let mut state = ListState::default().with_selected(Some(app.selected()));
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(block)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        area,
+        &mut state,
+    );
+}
+
+fn impact_items(app: &App) -> Vec<ListItem<'static>> {
+    app.impact()
+        .iter()
+        .map(|row| match row {
+            ImpactRow::Changed { change, .. } => ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", verb(change)),
+                    Style::new().fg(colour(change)).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    label(symbol(change)),
+                    Style::new().add_modifier(Modifier::BOLD),
+                ),
+            ])),
+            ImpactRow::Reached { reached, .. } => {
+                let indent = "  ".repeat(reached.depth);
+                let mut spans = vec![
+                    Span::raw(format!("{indent}<- ")),
+                    Span::styled(
+                        reached.symbol.clone(),
+                        if is_test(&reached.path, &reached.symbol) {
+                            Style::new().fg(Color::Cyan)
+                        } else {
+                            Style::new()
+                        },
+                    ),
+                    Span::styled(
+                        format!("  {}:{}", reached.path, reached.line),
+                        Style::new().add_modifier(Modifier::DIM),
+                    ),
+                ];
+                if is_test(&reached.path, &reached.symbol) {
+                    spans.push(Span::styled(
+                        "  test",
+                        Style::new().fg(Color::Cyan).add_modifier(Modifier::DIM),
+                    ));
+                }
+                ListItem::new(Line::from(spans))
+            }
+        })
+        .collect()
+}
+
+fn change_items(app: &App) -> Vec<ListItem<'static>> {
+    app.rows()
         .iter()
         .map(|row| match row {
             Row::File { path, changes } => ListItem::new(Line::from(vec![
@@ -98,35 +206,83 @@ fn render_list(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                 Span::styled(label(symbol(change)), Style::new()),
             ])),
         })
-        .collect();
-
-    let mut state = ListState::default().with_selected(Some(app.selected()));
-    frame.render_stateful_widget(
-        List::new(items)
-            .block(Block::bordered().title(" Changes "))
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
-        area,
-        &mut state,
-    );
+        .collect()
 }
 
-fn render_detail(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+fn queue_items(app: &App) -> Vec<ListItem<'static>> {
+    app.queue()
+        .iter()
+        .map(|candidate| {
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!("{:<24}", candidate.label),
+                    Style::new().add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    candidate.note.clone(),
+                    Style::new().add_modifier(Modifier::DIM),
+                ),
+            ]))
+        })
+        .collect()
+}
+
+fn render_detail(frame: &mut Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
+
+    if app.view() == View::Queue {
+        match app.selected_candidate() {
+            Some(candidate) => {
+                lines.push(Line::from(Span::styled(
+                    candidate.label.clone(),
+                    Style::new().add_modifier(Modifier::BOLD),
+                )));
+                lines.push(Line::from(candidate.note.clone()));
+                lines.push(Line::from(""));
+                lines.push(Line::from(format!("from {}", short(&candidate.from))));
+                lines.push(Line::from(format!("to   {}", short(&candidate.to))));
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    "enter opens it",
+                    Style::new().add_modifier(Modifier::DIM),
+                )));
+            }
+            None => lines.push(Line::from("select a change to review")),
+        }
+        frame.render_widget(
+            Paragraph::new(lines)
+                .block(Block::bordered().title(" Detail "))
+                .wrap(Wrap { trim: false }),
+            area,
+        );
+        return;
+    }
 
     match app.selected_change() {
         Some((path, change)) => {
+            let name = label(symbol(change));
             lines.push(Line::from(Span::styled(
-                label(symbol(change)).to_string(),
+                name.clone(),
                 Style::new().add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(""));
 
-            for line in describe(change) {
-                lines.push(Line::from(line));
+            if let Some(reached) = app.selected_reached() {
+                lines.push(Line::from(format!(
+                    "reached by {} in {} step{}",
+                    reached.through,
+                    reached.depth,
+                    if reached.depth == 1 { "" } else { "s" }
+                )));
+                lines.push(Line::from(""));
+            } else {
+                for line in describe(change) {
+                    lines.push(Line::from(line));
+                }
+                lines.push(Line::from(""));
             }
 
-            let callers = app.callers_of(&symbol(change).name);
-            lines.push(Line::from(""));
+            let callers = app.callers_of(symbol(change).name.as_str());
             if callers.is_empty() {
                 lines.push(Line::from(Span::styled(
                     "no caller known in this repository",
@@ -137,7 +293,7 @@ fn render_detail(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
                     format!("called by {}", callers.len()),
                     Style::new().add_modifier(Modifier::DIM),
                 )));
-                for caller in callers {
+                for caller in callers.iter().take(4) {
                     lines.push(Line::from(format!(
                         "  {}  {}:{}",
                         caller.from, caller.path, caller.line
@@ -162,28 +318,41 @@ fn render_detail(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     );
 }
 
-fn render_status(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let total = app.rows().len();
+fn render_status(frame: &mut Frame, app: &App, area: Rect) {
+    let total = app.len();
     let position = if total == 0 { 0 } else { app.selected() + 1 };
 
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::raw("q quit   j/k move   "),
-            Span::styled(
-                format!("{position}/{total}"),
-                Style::new().add_modifier(Modifier::DIM),
-            ),
-        ])),
-        area,
-    );
+    let mut spans = vec![
+        Span::raw("q quit   1/2/3 view   tab next   j/k move"),
+        Span::styled(
+            format!("   {position}/{total}"),
+            Style::new().add_modifier(Modifier::DIM),
+        ),
+    ];
+
+    if app.view() == View::Impact && !app.is_empty() {
+        let reached = app.symbols_reached();
+        let tests = app.tests_reached();
+        spans.push(Span::styled(
+            format!("   {reached} reached, {tests} test file(s)"),
+            Style::new().add_modifier(Modifier::DIM),
+        ));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 /// The body of the selected symbol, old and new, with the lines that did not change
 /// around it.
-fn render_body(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
+fn render_body(frame: &mut Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
 
-    if let Some(body) = app.selected_body() {
+    if app.view() == View::Queue {
+        lines.push(Line::from(Span::styled(
+            "select a change to read its body",
+            Style::new().add_modifier(Modifier::DIM),
+        )));
+    } else if let Some(body) = app.selected_body() {
         let old = body.old.as_deref().unwrap_or("");
         let new = body.new.as_deref().unwrap_or("");
 
@@ -210,6 +379,11 @@ fn render_body(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         Paragraph::new(lines).block(Block::bordered().title(" Body ")),
         area,
     );
+}
+
+/// The first sixteen characters of an object id, which is enough to recognise one.
+fn short(oid: &str) -> &str {
+    oid.get(..16).unwrap_or(oid)
 }
 
 /// The verb shown for a change.
@@ -239,17 +413,6 @@ fn colour(change: &Change) -> Color {
         Change::Modified { .. } => Color::Yellow,
         Change::Moved { .. } | Change::Shifted { .. } => Color::Magenta,
         Change::Renamed { .. } => Color::Cyan,
-    }
-}
-
-fn symbol(change: &Change) -> &Symbol {
-    match change {
-        Change::Moved { symbol, .. }
-        | Change::Renamed { symbol, .. }
-        | Change::Shifted { symbol, .. }
-        | Change::Modified { symbol, .. }
-        | Change::Added { symbol, .. }
-        | Change::Removed { symbol, .. } => symbol,
     }
 }
 

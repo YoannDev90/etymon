@@ -1,8 +1,23 @@
 //! What the review shows, and where the cursor is.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use etymon_semantic::Change;
+
+/// One call edge, as the graph knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// Qualified name of the caller.
+    pub from: String,
+    /// File holding the caller.
+    pub from_path: String,
+    /// Qualified name of the callee.
+    pub to: String,
+    /// File holding the callee.
+    pub to_path: String,
+    /// Line of the call.
+    pub line: usize,
+}
 
 /// One caller of a symbol.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,6 +28,21 @@ pub struct Caller {
     pub path: String,
     /// Line of the call.
     pub line: usize,
+}
+
+/// A symbol a change reaches, and how far away it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reached {
+    /// Qualified name of the reached symbol.
+    pub symbol: String,
+    /// File holding it.
+    pub path: String,
+    /// Line where it calls what leads to the change.
+    pub line: usize,
+    /// One for a direct caller, two for its caller, and so on.
+    pub depth: usize,
+    /// The symbol it calls, which is nearer to the change.
+    pub through: String,
 }
 
 /// A line of the list: a file heading, or a change inside it.
@@ -34,6 +64,102 @@ pub enum Row {
     },
 }
 
+/// A line of the impact list: a changed symbol, or something its change reaches.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImpactRow {
+    /// The change everything below it follows from.
+    Changed {
+        /// File holding the symbol.
+        path: String,
+        /// The change itself.
+        change: Change,
+    },
+    /// A symbol that calls the change, or calls something that does.
+    Reached {
+        /// File holding the changed symbol.
+        path: String,
+        /// The change it follows from.
+        change: Change,
+        /// The symbol reached.
+        reached: Reached,
+    },
+}
+
+/// A change waiting to be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// What to call it, usually the branch.
+    pub label: String,
+    /// Older revision.
+    pub from: String,
+    /// Newer revision.
+    pub to: String,
+    /// What the queue knows about it, in one line.
+    pub note: String,
+}
+
+/// What the reader asked for when the screen closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing more.
+    Quit,
+    /// Open another change.
+    Open {
+        /// Older revision.
+        from: String,
+        /// Newer revision.
+        to: String,
+    },
+}
+
+/// Which of the three screens is showing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// What a change reaches through the call graph.
+    Impact,
+    /// The changes themselves, by symbol.
+    Changes,
+    /// The changes waiting to be read.
+    Queue,
+}
+
+impl View {
+    /// The views, in the order the tabs are drawn.
+    pub const ALL: [Self; 3] = [Self::Impact, Self::Changes, Self::Queue];
+
+    /// Position in [`View::ALL`].
+    #[must_use]
+    pub fn index(self) -> usize {
+        match self {
+            Self::Impact => 0,
+            Self::Changes => 1,
+            Self::Queue => 2,
+        }
+    }
+
+    /// Name shown on the tab.
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Impact => "Impact",
+            Self::Changes => "Changes",
+            Self::Queue => "Queue",
+        }
+    }
+
+    /// The next view, wrapping.
+    #[must_use]
+    pub fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    /// The previous view, wrapping.
+    #[must_use]
+    pub fn previous(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
 /// The two bodies of a changed symbol, when the file could be read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Body {
@@ -49,12 +175,91 @@ pub fn key(path: &str, name: &str) -> String {
     format!("{path}::{name}")
 }
 
+/// Whether a path looks like a test.
+///
+/// A reviewer wants to know which tests a change reaches, and nothing in the language
+/// says it: the paths and names everybody uses are the best that is on offer.
+#[must_use]
+pub fn is_test(path: &str, symbol: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.starts_with("tests/")
+        || path.contains("/tests/")
+        || path.contains("/test/")
+        || path.ends_with("_test.rs")
+        || path.ends_with("_tests.rs")
+        || path.ends_with("_test.go")
+        || path.ends_with("_spec.rb")
+        || path.starts_with("test_")
+        || path.contains("/test_")
+        || symbol.starts_with("test")
+        || symbol.starts_with("should_")
+}
+
+/// What changing `symbol` reaches, nearest first.
+///
+/// A change to a symbol breaks whoever calls it, and whoever calls them may have to
+/// change too. `limit` caps the walk: a call graph is not a tree, and the reach of a
+/// widely used name is the whole program.
+#[must_use]
+pub fn reach(calls: &[Call], symbol: &str, limit: usize) -> Vec<Reached> {
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut frontier: BTreeSet<String> = [symbol.to_string()].into_iter().collect();
+    let mut reached = Vec::new();
+
+    for depth in 1..=limit {
+        let mut next = BTreeSet::new();
+        for call in calls {
+            let Some(through) = frontier
+                .iter()
+                .find(|target| answers_to(&call.to, target))
+                .cloned()
+            else {
+                continue;
+            };
+            // A symbol that calls itself is not reached by its own change.
+            if answers_to(&call.from, symbol) {
+                continue;
+            }
+            if !seen.insert((call.from_path.clone(), call.from.clone())) {
+                continue;
+            }
+            reached.push(Reached {
+                symbol: call.from.clone(),
+                path: call.from_path.clone(),
+                line: call.line,
+                depth,
+                through,
+            });
+            next.insert(call.from.clone());
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+
+    reached.sort_by(|a, b| {
+        (a.depth, &a.path, a.line, &a.symbol).cmp(&(b.depth, &b.path, b.line, &b.symbol))
+    });
+    reached
+}
+
+/// Whether a qualified name answers to a name typed by hand.
+fn answers_to(qualified: &str, name: &str) -> bool {
+    qualified == name || qualified.ends_with(&format!("::{name}"))
+}
+
 /// The state of the review screen.
 pub struct App {
+    changes: Vec<Change>,
     rows: Vec<Row>,
-    selected: usize,
+    impact: Vec<ImpactRow>,
+    queue: Vec<Candidate>,
+    view: View,
+    selected: [usize; 3],
     callers: HashMap<String, Vec<Caller>>,
     bodies: HashMap<String, Body>,
+    depth: usize,
 }
 
 impl App {
@@ -66,11 +271,11 @@ impl App {
         bodies: HashMap<String, Body>,
     ) -> Self {
         let mut by_path: BTreeMap<String, Vec<Change>> = BTreeMap::new();
-        for change in changes {
+        for change in &changes {
             by_path
-                .entry(path_of(&change).to_string())
+                .entry(path_of(change).to_string())
                 .or_default()
-                .push(change);
+                .push(change.clone());
         }
 
         let mut rows = Vec::new();
@@ -93,11 +298,55 @@ impl App {
             .unwrap_or(0);
 
         Self {
+            changes,
             rows,
-            selected,
+            impact: Vec::new(),
+            queue: Vec::new(),
+            view: View::Impact,
+            selected: [0, selected, 0],
             callers,
             bodies,
+            depth: 3,
         }
+    }
+
+    /// Adds the call graph, which is what the impact screen is read from.
+    #[must_use]
+    pub fn with_calls(mut self, calls: &[Call]) -> Self {
+        self.impact.clear();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for change in &self.changes {
+            let path = path_of(change).to_string();
+            let symbol = symbol(change).name.clone();
+            if !seen.insert(format!("{path}::{symbol}")) {
+                continue;
+            }
+            self.impact.push(ImpactRow::Changed {
+                path: path.clone(),
+                change: change.clone(),
+            });
+            for reached in reach(calls, &symbol, self.depth) {
+                self.impact.push(ImpactRow::Reached {
+                    path: path.clone(),
+                    change: change.clone(),
+                    reached,
+                });
+            }
+        }
+        self
+    }
+
+    /// Adds the changes waiting to be read.
+    #[must_use]
+    pub fn with_queue(mut self, queue: Vec<Candidate>) -> Self {
+        self.queue = queue;
+        self
+    }
+
+    /// How far the impact walk goes.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.depth
     }
 
     /// The rows, in display order.
@@ -106,31 +355,117 @@ impl App {
         &self.rows
     }
 
-    /// Index of the selected row.
+    /// The impact rows, in display order.
+    #[must_use]
+    pub fn impact(&self) -> &[ImpactRow] {
+        &self.impact
+    }
+
+    /// The changes waiting to be read.
+    #[must_use]
+    pub fn queue(&self) -> &[Candidate] {
+        &self.queue
+    }
+
+    /// The changes, in the order they were given.
+    #[must_use]
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// Which screen is showing.
+    #[must_use]
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// Switches screens.
+    pub fn show(&mut self, view: View) {
+        self.view = view;
+    }
+
+    /// Switches to the next screen.
+    pub fn next_view(&mut self) {
+        self.view = self.view.next();
+    }
+
+    /// Switches to the previous screen.
+    pub fn previous_view(&mut self) {
+        self.view = self.view.previous();
+    }
+
+    /// How many rows the current screen has.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self.view {
+            View::Impact => self.impact.len(),
+            View::Changes => self.rows.len(),
+            View::Queue => self.queue.len(),
+        }
+    }
+
+    /// Whether the current screen is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Index of the selected row, on the current screen.
     #[must_use]
     pub fn selected(&self) -> usize {
-        self.selected
+        self.selected[self.view.index()]
     }
 
     /// Moves the cursor down.
     pub fn next(&mut self) {
-        if self.selected + 1 < self.rows.len() {
-            self.selected += 1;
+        let at = self.view.index();
+        if self.selected[at] + 1 < self.len() {
+            self.selected[at] += 1;
         }
     }
 
     /// Moves the cursor up.
     pub fn previous(&mut self) {
-        self.selected = self.selected.saturating_sub(1);
+        let at = self.view.index();
+        self.selected[at] = self.selected[at].saturating_sub(1);
     }
 
     /// The change under the cursor, with the file it belongs to.
     #[must_use]
     pub fn selected_change(&self) -> Option<(&str, &Change)> {
-        match self.rows.get(self.selected)? {
-            Row::Change { path, change } => Some((path, change)),
-            Row::File { .. } => None,
+        match self.view {
+            View::Changes => match self.rows.get(self.selected())? {
+                Row::Change { path, change } => Some((path, change)),
+                Row::File { .. } => None,
+            },
+            View::Impact => match self.impact.get(self.selected())? {
+                ImpactRow::Changed { path, change } | ImpactRow::Reached { path, change, .. } => {
+                    Some((path, change))
+                }
+            },
+            View::Queue => None,
         }
+    }
+
+    /// The reached symbol under the cursor, when the impact screen has one.
+    #[must_use]
+    pub fn selected_reached(&self) -> Option<&Reached> {
+        match self.view {
+            View::Impact => match self.impact.get(self.selected())? {
+                ImpactRow::Reached { reached, .. } => Some(reached),
+                ImpactRow::Changed { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The candidate under the cursor, when the queue screen has one.
+    #[must_use]
+    pub fn selected_candidate(&self) -> Option<&Candidate> {
+        if self.view != View::Queue {
+            return None;
+        }
+        self.queue.get(self.selected())
     }
 
     /// The bodies of the selected symbol, when they were read.
@@ -145,10 +480,33 @@ impl App {
     pub fn callers_of(&self, symbol: &str) -> &[Caller] {
         self.callers.get(symbol).map_or(&[], Vec::as_slice)
     }
+
+    /// How many files holding tests the changes reach.
+    #[must_use]
+    pub fn tests_reached(&self) -> usize {
+        let mut paths: BTreeSet<&str> = BTreeSet::new();
+        for row in &self.impact {
+            if let ImpactRow::Reached { reached, .. } = row
+                && is_test(&reached.path, &reached.symbol)
+            {
+                paths.insert(&reached.path);
+            }
+        }
+        paths.len()
+    }
+
+    /// How many symbols the changes reach, tests included.
+    #[must_use]
+    pub fn symbols_reached(&self) -> usize {
+        self.impact
+            .iter()
+            .filter(|row| matches!(row, ImpactRow::Reached { .. }))
+            .count()
+    }
 }
 
 /// The symbol a change is about, as it is now.
-fn symbol(change: &Change) -> &etymon_semantic::Symbol {
+pub(crate) fn symbol(change: &Change) -> &etymon_semantic::Symbol {
     match change {
         Change::Moved { symbol, .. }
         | Change::Renamed { symbol, .. }
@@ -160,7 +518,7 @@ fn symbol(change: &Change) -> &etymon_semantic::Symbol {
 }
 
 /// The file a change is filed under: where the symbol is now.
-fn path_of(change: &Change) -> &str {
+pub(crate) fn path_of(change: &Change) -> &str {
     match change {
         Change::Moved { to, .. } | Change::Shifted { to_path: to, .. } => to,
         Change::Renamed { path, .. }

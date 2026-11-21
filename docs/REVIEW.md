@@ -1,11 +1,50 @@
 # Review
 
 ```
-etymon review <old> [new]
+etymon review                 # the queue of branches waiting to be read
+etymon review <old> [new]     # one change, on its impact
+etymon review --once          # one frame, as text
 ```
 
-A change read as code: a list of files, each holding the symbols that changed, and
-a panel that says what happened to the symbol under the cursor and who calls it.
+A change read as code, on three screens. The first one is the question a reviewer
+actually has — what does this break? — so it opens there.
+
+| key | does |
+|---|---|
+| `1` `2` `3`, `Tab`, `Shift-Tab` | impact, changes, queue |
+| `j` `k`, arrows | move |
+| `Enter` | on the queue: open the change under the cursor |
+| `q`, `Esc` | quit |
+
+## Impact
+
+Everything the change reaches through the call graph, nearest first, indented by how
+far away it is. Tests are marked, because they are the files a reviewer wants to know
+about first and the ones a plain diff hides among the rest.
+
+```
+┌ Impact  Changes  Queue ───────────────────┐┌ Detail ─────────────────────────────────────────────┐
+│modified function parse                    ││function parse                                       │
+│  <- render  src/render.rs:4               ││                                                     │
+│    <- test_render  tests/render.rs:4  test││the body changed, the name did not                   │
+│modified function render                   ││                                                     │
+│  <- test_render  tests/render.rs:4  test  ││called by 1                                          │
+│                                           ││  render  src/render.rs:4                            │
+└───────────────────────────────────────────┘└─────────────────────────────────────────────────────┘
+q quit   1/2/3 view   tab next   j/k move   1/5   3 reached, 1 test file(s)
+```
+
+The walk goes three steps and stops: a call graph is not a tree, and the reach of a
+widely used name is the whole program. What it finds is what the extractor could see,
+so a call inside a macro is missing and the screen cannot say so — an empty impact
+means "nothing that this repository's extractor can follow", not "nothing".
+
+A symbol that calls itself is not listed as reached by its own change.
+
+## Changes
+
+The same list `semantic-diff` prints, grouped by file, with the symbol's body under the
+cursor.
 
 ```
 ┌ Changes ──────────────────────────────────┐┌ Detail ─────────────────────────────────────────────┐
@@ -31,7 +70,18 @@ a panel that says what happened to the symbol under the cursor and who calls it.
 q quit   j/k move   2/5
 ```
 
-`j`/`k` or the arrow keys move, `q` or `Esc` quit.
+## Queue
+
+Every branch holding commits `main` does not have, oldest first, with how many. `Enter`
+opens the one under the cursor on its impact, and the queue stays one keypress away.
+
+```
+│feature   1 commit main does not have      │
+```
+
+A branch whose tip is already reachable from `main` is not in the queue: there is
+nothing left to read. Workspaces are not in the queue either — an uncommitted change
+has no revision to compare against, and `etymon status` already answers that.
 
 ## Why the state is a plain struct
 

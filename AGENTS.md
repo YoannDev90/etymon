@@ -40,7 +40,7 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 - `docs/SEMANTIC.md` describes the extract format, the cache and the call graph.
 - `docs/BENCHMARKS.md` holds the measured numbers, with the shape of what was
   measured. Update it when a measurement changes; never quote a number without it.
-- `docs/REVIEW.md` describes the review screen.
+- `docs/REVIEW.md` describes the review screen: impact, changes, queue.
 - `benches/daemon.sh` measures agents committing at once; `docs/BENCHMARKS.md` has
   the numbers.
 
@@ -53,6 +53,12 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 - `unsafe` is denied workspace-wide. The one place it is allowed is spelled out
   with `#[allow(unsafe_code)]` and a comment: the CLI restores the default
   `SIGPIPE` behaviour so that `etymon log | head` stops quietly.
+- The review screen is a function of `App`: `render_once` draws the same code into a
+  `TestBackend`, so a screen is tested as text. The three views keep their own cursor;
+  `reach` walks the call graph three steps and stops.
+- Test files are not part of the symbol index (`module_of` skips `tests/`), but the
+  call graph reads them, with module names `test::<path>` and an import whose first
+  segment is a package name tried as `crate::`. That is how a change reaches its tests.
 - Extraction is per blob and pure; anything that needs another file (an import, a
   module path) happens at query time in the CLI. A per-blob cache must never hold
   an answer that depends on a file it has not read.

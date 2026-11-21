@@ -17,7 +17,7 @@ use etymon_workspace::{Stats, Workspace};
 
 use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
 
-const MAIN: &str = "refs/heads/main";
+pub(crate) const MAIN: &str = "refs/heads/main";
 
 pub fn commit(message: &str, branch: &str) -> Result<()> {
     match Workspace::find(Path::new("."))? {

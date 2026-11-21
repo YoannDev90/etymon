@@ -1028,7 +1028,10 @@ fn review_draws_the_change_grouped_by_symbol() {
     .expect("write");
     assert!(run(root, &["commit", "-m", "two"]).status.success());
 
-    let screen = stdout(&run(root, &["review", "before", "main", "--once"]));
+    let screen = stdout(&run(
+        root,
+        &["review", "before", "main", "--once", "--view", "changes"],
+    ));
     assert!(screen.contains("src/lib.rs"), "{screen}");
     assert!(screen.contains("modified"), "{screen}");
     assert!(screen.contains("function parse"), "{screen}");
@@ -1453,4 +1456,90 @@ fn a_workspace_commit_reads_what_the_daemon_watched() {
         b"fn b() {}\n"
     );
     assert!(!out.join("src/lib.rs").exists(), "a deleted file came back");
+}
+
+#[test]
+fn review_opens_on_what_the_change_reaches() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::create_dir(root.join("tests")).expect("mkdir");
+
+    let before =
+        b"use crate::parse::parse;\n\npub fn render(input: &str) -> usize {\n    parse(input)\n}\n";
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub mod parse;\npub mod render;\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/parse.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    fs::write(root.join("src/render.rs"), before).expect("write");
+    fs::write(
+        root.join("tests/render.rs"),
+        b"use crate::render::render;\n\nfn test_render() {\n    render(\"hi\");\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "before"]).status.success());
+
+    // The signature changes, so every caller has to be read again.
+    fs::write(
+        root.join("src/parse.rs"),
+        b"pub fn parse(input: &str, strict: bool) -> usize {\n    if strict { input.len() } else { 0 }\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/render.rs"),
+        b"use crate::parse::parse;\n\npub fn render(input: &str) -> usize {\n    parse(input, true)\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+
+    let screen = stdout(&run(root, &["review", "before", "main", "--once"]));
+    assert!(screen.contains("Impact"), "{screen}");
+    assert!(screen.contains("modified function parse"), "{screen}");
+    // The caller, one step away, then the test that calls the caller.
+    assert!(screen.contains("<- render"), "{screen}");
+    assert!(screen.contains("test_render"), "{screen}");
+    assert!(screen.contains("test"), "{screen}");
+    assert!(screen.contains("1 test file(s)"), "{screen}");
+}
+
+#[test]
+fn review_opens_the_queue_when_given_no_revision() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    // Nothing is waiting yet, and the queue says so rather than opening empty.
+    let empty = run(root, &["review", "--once", "--view", "queue"]);
+    assert!(!empty.status.success());
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).contains("nothing is waiting to be read"),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+
+    assert!(run(root, &["branch", "feature"]).status.success());
+    fs::write(root.join("b.txt"), b"two\n").expect("write");
+    assert!(
+        run(
+            root,
+            &["commit", "-m", "on the branch", "--branch", "feature"]
+        )
+        .status
+        .success()
+    );
+
+    let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
+    assert!(queue.contains("feature"), "{queue}");
+    assert!(queue.contains("1 commit main does not have"), "{queue}");
+    assert!(queue.contains("enter opens it"), "{queue}");
 }

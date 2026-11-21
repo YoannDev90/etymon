@@ -154,14 +154,16 @@ enum Command {
     },
     /// Review a change by symbol, in a terminal.
     Review {
-        /// Older revision.
-        old: String,
-        /// Newer revision.
-        #[arg(default_value = "main")]
-        new: String,
+        /// Older revision; with none, the queue of branches opens.
+        old: Option<String>,
+        /// Newer revision, `main` when only one is given.
+        new: Option<String>,
         /// Draw one frame and print it, instead of taking over the terminal.
         #[arg(long)]
         once: bool,
+        /// Which screen to open on: impact, changes or queue.
+        #[arg(long, value_parser = ["impact", "changes", "queue"])]
+        view: Option<String>,
     },
     /// List the symbols that call a name.
     Callers {
@@ -246,7 +248,12 @@ fn run() -> Result<()> {
         Command::Conflicts { ours, theirs, base } => {
             semantic::conflicts(&ours, &theirs, base.as_deref())
         }
-        Command::Review { old, new, once } => semantic::review(&old, &new, once),
+        Command::Review {
+            old,
+            new,
+            once,
+            view,
+        } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref()),
         Command::Callers { name, rev } => semantic::callers(&name, &rev),
         Command::Impact { name, rev } => semantic::impact(&name, &rev),
         Command::Daemon { stop } => remote::daemon(stop),

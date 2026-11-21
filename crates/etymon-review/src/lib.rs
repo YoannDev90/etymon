@@ -7,5 +7,7 @@
 pub mod app;
 pub mod ui;
 
-pub use app::{App, Body, Caller, Row, key};
+pub use app::{
+    App, Body, Call, Caller, Candidate, ImpactRow, Outcome, Reached, Row, View, is_test, key, reach,
+};
 pub use ui::{render_once, run, terminal_size};

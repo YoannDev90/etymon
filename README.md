@@ -44,10 +44,8 @@ sharing of derived intelligence.
 
 ## Status
 
-Early. The repository contains a plan and a license; Phase 1 is next.
-
-The scope for now is a command-line tool and a daemon. The review TUI comes
-later.
+Early, and working: object store, atomic log, daemon, workspaces, semantic diff and
+a review screen.
 
 ## License
 
