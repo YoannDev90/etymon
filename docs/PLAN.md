@@ -242,6 +242,11 @@ merge.
 - **No staging area.** The overlay is what will be committed. What Git's index did
   splits three ways: the overlay says what is staged, a per-workspace stat cache
   keeps `status` cheap, and conflicts become objects attached to the change.
+- **Stat cache.** Each workspace keeps a `stats` file next to its overlay: path,
+  blob, mode, size, mtime in seconds and nanoseconds, inode. A scan stats every
+  file and reads only the ones whose numbers moved. The file is a cache, so it is
+  written without fsync, read leniently, and a stamp taken in the same second as
+  the scan is not trusted.
 - **Overlay.** A per-workspace map of changed paths to blobs, with tombstones for
   deletions, held client-side and persisted atomically. It is already the delta
   against the base: the tree is folded from it only at seal time, and conflict

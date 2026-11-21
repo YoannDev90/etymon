@@ -8,12 +8,15 @@
 //! The overlay is client state. It is folded onto the base when a change is
 //! sealed, so the log never carries a partial tree.
 
+mod hex;
 mod marker;
 mod overlay;
+mod stats;
 mod workspace;
 
 pub use marker::Marker;
 pub use overlay::Overlay;
+pub use stats::Stats;
 pub use workspace::{Status, Workspace};
 
 /// Errors from the workspace layer.

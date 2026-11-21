@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use etymon_core::id::Id128;
 use etymon_core::oid::Oid;
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::{flatten, scan_files};
+use etymon_repo::worktree::{Stamp, flatten, scan_files_reusing};
 use etymon_repo::{PathChanges, Repo};
 use etymon_storage::atomic_write;
 
 use crate::Error;
 use crate::marker::Marker;
 use crate::overlay::Overlay;
+use crate::stats::Stats;
 
 /// What a working directory changed since it was last recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,7 +41,9 @@ pub struct Workspace {
     repo: Repo,
     root: PathBuf,
     state: PathBuf,
+    stats: PathBuf,
     overlay: Overlay,
+    stamps: Stats,
 }
 
 impl Workspace {
@@ -53,6 +56,7 @@ impl Workspace {
         fs::create_dir_all(&directory)?;
 
         let state = directory.join("state");
+        let stats = directory.join("stats");
         let overlay = Overlay::new(id, branch, base);
         atomic_write(&state, &overlay.encode()?)?;
 
@@ -66,7 +70,9 @@ impl Workspace {
             repo: repo.clone(),
             root: root.to_path_buf(),
             state,
+            stats,
             overlay,
+            stamps: Stats::default(),
         })
     }
 
@@ -78,16 +84,18 @@ impl Workspace {
                 continue;
             };
             let repo = Repo::open(&marker.repo)?;
-            let state = repo
-                .workspaces_dir()
-                .join(marker.workspace.to_hex())
-                .join("state");
+            let state_dir = repo.workspaces_dir().join(marker.workspace.to_hex());
+            let state = state_dir.join("state");
             let overlay = Overlay::decode(&fs::read(&state)?)?;
+            let stats = state_dir.join("stats");
+            let stamps = Stats::read(&stats);
             return Ok(Some(Self {
                 repo,
                 root: directory.to_path_buf(),
                 state,
+                stats,
                 overlay,
+                stamps,
             }));
         }
         Ok(None)
@@ -125,20 +133,25 @@ impl Workspace {
 
     /// Compares the working directory with the base, without writing anything.
     pub fn status(&self) -> Result<Status, Error> {
-        Ok(self.compute()?.1)
+        Ok(self.compute(now_seconds())?.status)
     }
 
     /// Rescans the working directory and rewrites the overlay.
+    ///
+    /// Only the files whose stamp no longer matches are read: the rest keep the
+    /// blob they had last time.
     pub fn record(&mut self) -> Result<Status, Error> {
-        let (entries, status) = self.compute()?;
-        self.overlay.replace(entries);
+        let scanned = self.compute(now_seconds())?;
+        self.overlay.replace(scanned.entries);
+        self.stamps.replace(scanned.stamps);
         self.persist()?;
-        Ok(status)
+        Ok(scanned.status)
     }
 
-    fn compute(&self) -> Result<(BTreeMap<Vec<u8>, Change>, Status), Error> {
+    fn compute(&self, now: i64) -> Result<Scanned, Error> {
         let store = self.repo.objects();
-        let work = scan_files(&self.root, store)?;
+        let (work, stamps) =
+            scan_files_reusing(&self.root, store, &self.stamps.trusted_before(now))?;
         let base = match self.overlay.base {
             Oid::ZERO => BTreeMap::new(),
             base => flatten(base_tree(&self.repo, base)?, store)?,
@@ -179,7 +192,11 @@ impl Workspace {
             entries.insert(path, Change::Delete);
         }
 
-        Ok((entries, status))
+        Ok(Scanned {
+            entries,
+            status,
+            stamps,
+        })
     }
 
     /// Moves the base forward and drops the recorded changes.
@@ -190,9 +207,25 @@ impl Workspace {
     }
 
     fn persist(&self) -> Result<(), Error> {
+        // The stamps go first: a stale overlay next to fresh stamps is read
+        // correctly, the other way round is not worth thinking about.
+        self.stamps.write(&self.stats)?;
         atomic_write(&self.state, &self.overlay.encode()?)?;
         Ok(())
     }
+}
+
+struct Scanned {
+    entries: BTreeMap<Vec<u8>, Change>,
+    status: Status,
+    stamps: BTreeMap<Vec<u8>, Stamp>,
+}
+
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 fn base_tree(repo: &Repo, commit: Oid) -> Result<Oid, Error> {

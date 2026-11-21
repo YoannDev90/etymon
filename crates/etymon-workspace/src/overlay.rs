@@ -13,6 +13,7 @@ use etymon_core::tree::EntryMode;
 use etymon_repo::tree_builder::{Change, PathChanges};
 
 use crate::Error;
+use crate::hex;
 
 /// Paths a workspace changed relative to its base.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,9 +77,9 @@ impl Overlay {
         for (path, change) in &self.entries {
             let line = match change {
                 Change::Put { oid, mode } => {
-                    format!("put {} {oid} {}\n", mode.as_byte(), hex(path))
+                    format!("put {} {oid} {}\n", mode.as_byte(), hex::encode(path))
                 }
-                Change::Delete => format!("delete {}\n", hex(path)),
+                Change::Delete => format!("delete {}\n", hex::encode(path)),
             };
             out.extend_from_slice(line.as_bytes());
         }
@@ -122,7 +123,7 @@ impl Overlay {
                         .ok_or_else(|| Error::MalformedEntry(text.to_string()))?;
                     let path = parts
                         .next()
-                        .and_then(|raw| unhex(raw).ok())
+                        .and_then(|raw| hex::decode(raw).ok())
                         .ok_or_else(|| Error::MalformedEntry(text.to_string()))?;
                     (
                         path,
@@ -135,7 +136,7 @@ impl Overlay {
                 Some("delete") => {
                     let path = parts
                         .next()
-                        .and_then(|raw| unhex(raw).ok())
+                        .and_then(|raw| hex::decode(raw).ok())
                         .ok_or_else(|| Error::MalformedEntry(text.to_string()))?;
                     (path, Change::Delete)
                 }
@@ -153,36 +154,5 @@ impl Overlay {
             base,
             entries,
         })
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
-        out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
-    }
-    out
-}
-
-fn unhex(text: &str) -> Result<Vec<u8>, Error> {
-    if !text.len().is_multiple_of(2) {
-        return Err(Error::MalformedEntry(text.to_string()));
-    }
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks(2) {
-        let high = digit(chunk[0])?;
-        let low = digit(chunk[1])?;
-        out.push((high << 4) | low);
-    }
-    Ok(out)
-}
-
-fn digit(byte: u8) -> Result<u8, Error> {
-    match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        _ => Err(Error::MalformedEntry(char::from(byte).to_string())),
     }
 }

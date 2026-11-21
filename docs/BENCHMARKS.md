@@ -96,9 +96,9 @@ The file count moves the cost, the agent count mostly does not:
 | 16 | 50 | 330.5 | 46.1 ms |
 | 16 | 200 | 238.1 | 60.2 ms |
 
-So the next optimisation is not in the log: it is `record()`, which walks and hashes
-the whole workspace on every commit. A workspace that knows which files changed
-would cut this directly.
+So the next optimisation was not in the log: it was `record()`, which walked and
+hashed the whole workspace on every commit. That is now a stat cache — see the next
+section.
 
 ## The daemon is not an optimisation
 
@@ -126,6 +126,48 @@ Two fixes came out of the benchmark:
   one that landed after it. It now takes the lock before truncating and leaves the
   file alone when a writer holds it. `etyemond` takes the lock when it opens, so a
   second daemon refuses to start: `another writer holds the log`.
+
+## Hashing only what changed
+
+```sh
+ETY=/tmp/etymon-before AGENTS=1 COMMITS=10 FILES=1000 benches/daemon.sh
+AGENTS=1 COMMITS=10 FILES=1000 benches/daemon.sh
+```
+
+A workspace now keeps a `stats` file: path, blob, mode, size, mtime in seconds and
+nanoseconds, inode. A scan stats every file and reads only those whose numbers
+moved. One agent, so the CPU is not shared and the commit's own cost shows:
+
+| Files | Before p50 | After p50 | Before commits/s | After commits/s |
+|---|---|---|---|---|
+| 200 | 19.5 ms | 17.2 ms | 48.9 | 54.9 |
+| 1000 | 38.0 ms | 28.2 ms | 25.6 | 33.2 |
+| 5000 | 128.4 ms | 67.3 ms | 7.4 | 11.8 |
+
+The gain grows with the file count, which is what a scan share should do: 12% at 200
+files, 48% at 5000. Under contention it survives — 16 agents, 1000 files: 109.6 to
+160.1 commits/s, p50 137 ms to 82 ms.
+
+At 50 files it changes nothing (331 commits/s either way): the commit is process
+spawn, one file read, a tree and a log frame, and 50 small files were never the
+cost.
+
+The first version of this was **slower than no cache** at 50 files, 330 to 291
+commits/s. The cause was the write: `atomic_write` fsyncs the file and its
+directory, and paying two fsyncs to save a 6 KB read is a bad trade. The cache is
+written with a plain `write`, and a torn cache costs a scan.
+
+Two rules keep the cache honest:
+
+- A stamp taken in the same second as the scan is not trusted. Filesystem
+  timestamps are coarser than the clock, so a file rewritten right after a commit
+  can look untouched; it is read again instead.
+- A missing, corrupt or unreadable `stats` file is not an error. It costs a full
+  scan, which is exactly what the cache saves.
+
+The root working directory has no such cache yet: `etymon commit` outside a
+workspace still hashes everything, because there is nowhere per-repository to keep
+the stamps.
 
 ## What is not measured
 

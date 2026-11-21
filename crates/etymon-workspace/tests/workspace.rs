@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, SystemTime};
 
 use etymon_core::commit::Identity;
 use etymon_core::id::Id128;
@@ -9,8 +11,9 @@ use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_core::tree::{EntryMode, Tree, TreeEntry};
 use etymon_repo::tree_builder::Change;
+use etymon_repo::worktree::Stamp;
 use etymon_repo::{Repo, create_commit, materialize};
-use etymon_workspace::{Overlay, Workspace};
+use etymon_workspace::{Overlay, Stats, Workspace};
 
 fn setup() -> (tempfile::TempDir, Repo, Oid) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -165,4 +168,131 @@ fn find_walks_up_from_a_subdirectory() {
     assert_eq!(found.base(), commit);
 
     assert!(Workspace::find(repo.root()).expect("find").is_none());
+}
+
+fn aged(path: &std::path::Path) -> fs::Metadata {
+    // A stamp taken in the same second as the scan is not trusted, so the tests
+    // move the file back in time instead of sleeping.
+    let handle = fs::OpenOptions::new().write(true).open(path).expect("open");
+    handle
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .expect("set mtime");
+    fs::metadata(path).expect("metadata")
+}
+
+fn stats_path(repo: &Repo, work: &std::path::Path) -> std::path::PathBuf {
+    let marker = etymon_workspace::Marker::read(work)
+        .expect("read marker")
+        .expect("a marker");
+    repo.workspaces_dir()
+        .join(marker.workspace.to_hex())
+        .join("stats")
+}
+
+#[test]
+fn stats_round_trip() {
+    let stamp = Stamp {
+        oid: Oid::from_bytes([3; 32]),
+        mode: EntryMode::Executable,
+        size: 12,
+        mtime: 1_700_000_000,
+        mtime_nanos: 123_456_789,
+        inode: 42,
+    };
+    let mut stats = Stats::default();
+    stats.replace(BTreeMap::from([(b"src/lib.rs".to_vec(), stamp)]));
+    let decoded = Stats::decode(&stats.encode().expect("encode")).expect("decode");
+    assert_eq!(decoded, stats);
+}
+
+#[test]
+fn a_stamp_that_matches_is_not_read_again() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+    let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+
+    let metadata = aged(&work.join("a.txt"));
+    workspace.record().expect("record");
+
+    // Claim the file holds something else, with numbers that still match it. If
+    // the file is read, the claim disappears; if the stamp is trusted, it stays.
+    let claimed = Oid::from_bytes([9; 32]);
+    let mut stats = Stats::default();
+    stats.replace(BTreeMap::from([(
+        b"a.txt".to_vec(),
+        Stamp {
+            oid: claimed,
+            mode: EntryMode::File,
+            size: metadata.len(),
+            mtime: metadata.mtime(),
+            mtime_nanos: metadata.mtime_nsec(),
+            inode: metadata.ino(),
+        },
+    )]));
+    fs::write(stats_path(&repo, &work), stats.encode().expect("encode")).expect("write");
+
+    let mut workspace = Workspace::find(&work).expect("find").expect("workspace");
+    workspace.record().expect("record");
+
+    assert!(
+        matches!(
+            workspace.changes().get(b"a.txt".as_slice()),
+            Some(Change::Put { oid, .. }) if *oid == claimed
+        ),
+        "the file was read again: {:?}",
+        workspace.changes()
+    );
+}
+
+#[test]
+fn a_file_modified_after_the_record_is_read_again() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+    let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+
+    aged(&work.join("a.txt"));
+    workspace.record().expect("record");
+
+    // Same size, so only the timestamp can tell the two versions apart.
+    fs::write(work.join("a.txt"), b"two\n").expect("write");
+    let status = workspace.record().expect("record");
+    assert_eq!(status.modified, vec![b"a.txt".to_vec()]);
+
+    let expected = repo
+        .write_object(&Object::Blob(b"two\n".to_vec()))
+        .expect("blob");
+    assert!(matches!(
+        workspace.changes().get(b"a.txt".as_slice()),
+        Some(Change::Put { oid, .. }) if *oid == expected
+    ));
+}
+
+#[test]
+fn a_corrupt_stats_file_costs_a_scan_and_nothing_else() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+    let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+    workspace.record().expect("record");
+
+    fs::write(stats_path(&repo, &work), b"not a stats file").expect("write");
+
+    let mut workspace = Workspace::find(&work).expect("find").expect("workspace");
+    assert!(workspace.status().expect("status").is_empty());
+    let status = workspace.record().expect("record");
+    assert!(status.is_empty());
 }

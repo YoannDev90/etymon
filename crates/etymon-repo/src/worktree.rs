@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use etymon_core::oid::Oid;
@@ -19,6 +19,39 @@ use crate::tree_builder::{Change, PathChanges};
 
 /// Name of the file that marks a directory as a workspace.
 pub const MARKER: &str = ".etymon-workspace";
+
+/// What the filesystem reported when a file was last hashed.
+///
+/// A stamp is a guess, not a fact: it says "this path had this content when the
+/// filesystem showed these numbers". Reusing a blob without reading it is only
+/// correct when every number still matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// Blob the content produced.
+    pub oid: Oid,
+    /// Mode recorded with it.
+    pub mode: EntryMode,
+    /// Size in bytes.
+    pub size: u64,
+    /// Modification time, in seconds.
+    pub mtime: i64,
+    /// Modification time, in nanoseconds.
+    pub mtime_nanos: i64,
+    /// Inode number.
+    pub inode: u64,
+}
+
+impl Stamp {
+    /// Returns true when the file cannot have changed since the stamp was taken.
+    #[must_use]
+    pub fn matches(&self, metadata: &fs::Metadata, mode: EntryMode) -> bool {
+        self.mode == mode
+            && self.size == metadata.len()
+            && self.inode == metadata.ino()
+            && self.mtime == metadata.mtime()
+            && self.mtime_nanos == metadata.mtime_nsec()
+    }
+}
 
 /// Reads trees and writes blobs and trees.
 pub trait ObjectStore {
@@ -101,9 +134,23 @@ pub fn diff(root: &Path, base: Option<Oid>, store: &dyn ObjectStore) -> Result<P
 /// Nested workspaces are skipped: a directory carrying its own marker is another
 /// workspace's business, not a file of this one.
 pub fn scan_files(root: &Path, store: &dyn ObjectStore) -> Result<Files, Error> {
-    let mut files = Files::new();
-    scan(root, root, store, &mut files, true)?;
+    let (files, _) = scan_files_reusing(root, store, &BTreeMap::new())?;
     Ok(files)
+}
+
+/// Scans a working directory, hashing only the files whose stamp no longer matches.
+///
+/// Returns the files and the stamps to use next time. A stamp that matches is
+/// trusted: the blob is reused without reading the file.
+pub fn scan_files_reusing(
+    root: &Path,
+    store: &dyn ObjectStore,
+    known: &BTreeMap<Vec<u8>, Stamp>,
+) -> Result<(Files, BTreeMap<Vec<u8>, Stamp>), Error> {
+    let mut files = Files::new();
+    let mut stamps = BTreeMap::new();
+    scan(root, root, store, known, &mut files, &mut stamps, true)?;
+    Ok((files, stamps))
 }
 
 /// Flattens a tree into path-keyed entries.
@@ -113,11 +160,14 @@ pub fn flatten(tree: Oid, store: &dyn ObjectStore) -> Result<Files, Error> {
     Ok(files)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan(
     dir: &Path,
     root: &Path,
     store: &dyn ObjectStore,
+    known: &BTreeMap<Vec<u8>, Stamp>,
     out: &mut Files,
+    stamps: &mut BTreeMap<Vec<u8>, Stamp>,
     top: bool,
 ) -> Result<(), Error> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -139,7 +189,7 @@ fn scan(
             if full.join(MARKER).is_file() {
                 continue;
             }
-            scan(&full, root, store, out, false)?;
+            scan(&full, root, store, known, out, stamps, false)?;
             continue;
         }
 
@@ -150,24 +200,37 @@ fn scan(
             .as_bytes()
             .to_vec();
 
-        let (content, mode) = if metadata.file_type().is_symlink() {
-            (
-                fs::read_link(&full)?.as_os_str().as_bytes().to_vec(),
-                EntryMode::Symlink,
-            )
+        let mode = if metadata.file_type().is_symlink() {
+            EntryMode::Symlink
+        } else if metadata.permissions().mode() & 0o111 != 0 {
+            EntryMode::Executable
         } else {
-            let executable = metadata.permissions().mode() & 0o111 != 0;
-            (
-                fs::read(&full)?,
-                if executable {
-                    EntryMode::Executable
-                } else {
-                    EntryMode::File
-                },
-            )
+            EntryMode::File
         };
 
-        let oid = store.write_blob(&content)?;
+        let oid = match known.get(&relative) {
+            Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
+            _ => {
+                let content = if metadata.file_type().is_symlink() {
+                    fs::read_link(&full)?.as_os_str().as_bytes().to_vec()
+                } else {
+                    fs::read(&full)?
+                };
+                store.write_blob(&content)?
+            }
+        };
+
+        stamps.insert(
+            relative.clone(),
+            Stamp {
+                oid,
+                mode,
+                size: metadata.len(),
+                mtime: metadata.mtime(),
+                mtime_nanos: metadata.mtime_nsec(),
+                inode: metadata.ino(),
+            },
+        );
         out.insert(relative, (oid, mode));
     }
     Ok(())
