@@ -1,6 +1,6 @@
 //! Reading Rust, and following what moved.
 
-use etymon_semantic::{Change, Extract, Kind, Rust, SemanticExtractor, Symbol, compare};
+use etymon_semantic::{Change, Extract, Kind, Link, Rust, SemanticExtractor, Symbol, compare};
 
 const SOURCE: &str = "\
 struct Parser {
@@ -255,4 +255,68 @@ fn unrelated_symbols_are_not_paired() {
             .any(|change| matches!(change, Change::Shifted { .. })),
         "{changes:?}"
     );
+}
+
+fn links(source: &str) -> Vec<Link> {
+    Rust.extract(source.as_bytes()).expect("extract").links
+}
+
+#[test]
+fn a_call_to_a_symbol_of_the_same_file_is_linked() {
+    let found =
+        links("fn helper() -> usize {\n    1\n}\n\nfn main() {\n    let _ = helper();\n}\n");
+
+    assert_eq!(
+        found,
+        vec![Link {
+            from: "main".to_string(),
+            to: "helper".to_string(),
+            line: 6,
+        }]
+    );
+}
+
+#[test]
+fn a_call_through_self_resolves_to_the_enclosing_impl() {
+    let found = links(
+        "struct Parser;\n\nimpl Parser {\n    fn a(&self) {\n        self.b();\n    }\n\n    fn b(&self) {}\n}\n",
+    );
+
+    assert_eq!(
+        found,
+        vec![Link {
+            from: "Parser::a".to_string(),
+            to: "Parser::b".to_string(),
+            line: 5,
+        }]
+    );
+}
+
+#[test]
+fn a_qualified_call_resolves_when_the_target_is_in_the_file() {
+    let found = links(
+        "struct Parser;\n\nimpl Parser {\n    fn new() -> Self {\n        Self\n    }\n}\n\nfn main() {\n    let _ = Parser::new();\n}\n",
+    );
+
+    assert_eq!(
+        found,
+        vec![Link {
+            from: "main".to_string(),
+            to: "Parser::new".to_string(),
+            line: 10,
+        }]
+    );
+}
+
+#[test]
+fn a_call_through_a_variable_is_dropped() {
+    let found = links("fn helper() {}\n\nfn main(parser: Parser) {\n    parser.helper();\n}\n");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_call_to_something_defined_elsewhere_is_dropped() {
+    let found =
+        links("fn main() {\n    println!(\"hi\");\n    std::mem::swap(&mut 1, &mut 2);\n}\n");
+    assert!(found.is_empty(), "{found:?}");
 }

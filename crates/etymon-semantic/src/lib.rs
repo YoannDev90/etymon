@@ -19,7 +19,7 @@ pub use cache::Cache;
 pub use compare::{Change, Symbols, compare};
 pub use extractor::SemanticExtractor;
 pub use rust::Rust;
-pub use symbol::{Extract, Kind, Symbol};
+pub use symbol::{Extract, Kind, Link, Symbol};
 
 /// Errors from extraction and its cache.
 #[derive(Debug, thiserror::Error)]

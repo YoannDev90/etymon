@@ -104,6 +104,20 @@ impl Symbol {
     }
 }
 
+/// A call from one symbol to another.
+///
+/// Only calls that can be resolved inside their own file are kept. A name that
+/// might come from anywhere is not a link, it is a guess.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// Qualified name of the caller.
+    pub from: String,
+    /// Qualified name of the callee.
+    pub to: String,
+    /// Line of the call.
+    pub line: usize,
+}
+
 /// Everything one extractor found in one blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Extract {
@@ -111,21 +125,24 @@ pub struct Extract {
     pub language: String,
     /// Symbols, ordered by line.
     pub symbols: Vec<Symbol>,
+    /// Calls between those symbols.
+    pub links: Vec<Link>,
 }
 
 impl Extract {
     /// Encodes the extract.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut block = HeaderBlock::new();
-        block.push("symbols", "1")?;
+        block.push("symbols", "2")?;
         block.push("language", self.language.clone())?;
         block.push("count", self.symbols.len().to_string())?;
+        block.push("links", self.links.len().to_string())?;
 
         let mut body = Vec::new();
         for symbol in &self.symbols {
             body.extend_from_slice(
                 format!(
-                    "{} {} {} {} {} {}\n",
+                    "symbol\t{}\t{}\t{}\t{}\t{}\t{}\n",
                     symbol.kind.as_str(),
                     symbol.name,
                     symbol.start_line,
@@ -134,6 +151,11 @@ impl Extract {
                     sketch_hex(&symbol.sketch)
                 )
                 .as_bytes(),
+            );
+        }
+        for link in &self.links {
+            body.extend_from_slice(
+                format!("link\t{}\t{}\t{}\n", link.from, link.to, link.line).as_bytes(),
             );
         }
 
@@ -146,7 +168,7 @@ impl Extract {
     /// Decodes an extract written by [`Extract::encode`].
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let (block, body) = HeaderBlock::parse(bytes)?;
-        if block.get("symbols") != Some("1") {
+        if block.get("symbols") != Some("2") {
             return Err(Error::Malformed("unknown extract version".to_string()));
         }
 
@@ -158,16 +180,44 @@ impl Extract {
         let text = std::str::from_utf8(body)
             .map_err(|_| Error::Malformed("body is not text".to_string()))?;
         let mut symbols = Vec::new();
+        let mut links = Vec::new();
         for line in text.lines().filter(|line| !line.is_empty()) {
-            symbols.push(parse_symbol(line)?);
+            if let Some(rest) = line.strip_prefix("symbol\t") {
+                symbols.push(parse_symbol(rest)?);
+            } else if let Some(rest) = line.strip_prefix("link\t") {
+                links.push(parse_link(rest)?);
+            } else {
+                return Err(Error::Malformed(format!("unknown line {line:?}")));
+            }
         }
 
-        Ok(Self { language, symbols })
+        Ok(Self {
+            language,
+            symbols,
+            links,
+        })
     }
 }
 
+fn parse_link(line: &str) -> Result<Link, Error> {
+    let mut parts = line.split('\t');
+    let from = parts
+        .next()
+        .ok_or_else(|| Error::Malformed(format!("link has no caller in {line:?}")))?;
+    let to = parts
+        .next()
+        .ok_or_else(|| Error::Malformed(format!("link has no callee in {line:?}")))?;
+    let line_number = number(parts.next())?;
+
+    Ok(Link {
+        from: from.to_string(),
+        to: to.to_string(),
+        line: line_number,
+    })
+}
+
 fn parse_symbol(line: &str) -> Result<Symbol, Error> {
-    let mut parts = line.split(' ');
+    let mut parts = line.split('\t');
     let kind = parts
         .next()
         .and_then(Kind::parse)

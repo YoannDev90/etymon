@@ -81,3 +81,33 @@ never decides the answer.
 
 Kind is part of the second key on purpose: `pub mod walk;` and `fn walk` share a
 name, and pairing them would report a declaration as a modification of a function.
+
+## Links
+
+A call is recorded when the callee resolves to a symbol declared in the same file:
+`self.method()` to the enclosing impl, `Type::method` verbatim, and a bare `name`
+to the enclosing impl first, then to the top level.
+
+A call reached through a variable is dropped. This file cannot tell what type the
+variable holds, and a wrong edge is worse than no edge.
+
+Two limits follow, and both matter:
+
+- **Calls written inside a macro are invisible.** `format!`, `println!` and `vec!`
+  take a token tree, not expressions, so `println!("{}", parse(x))` produces no
+  link. This is the largest hole, and it covers a lot of everyday Rust.
+- **Nothing crosses a file boundary.** `etymon impact` answers "who is affected in
+  this file", not "who is affected in this repository".
+
+```
+$ etymon callers tokenize
+parse                        src/lib.rs:6
+
+$ etymon impact tokenize
+parse                        src/lib.rs:6
+render                       src/lib.rs:10
+main                         src/lib.rs:14
+```
+
+`callers` lists direct callers. `impact` walks the reverse graph breadth first, so
+the output is ordered by distance: what breaks first, then what breaks next.

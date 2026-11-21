@@ -139,6 +139,22 @@ enum Command {
         /// Newer revision.
         new: String,
     },
+    /// List the symbols that call a name.
+    Callers {
+        /// Name to look for, bare or qualified.
+        name: String,
+        /// Revision to read.
+        #[arg(default_value = "main")]
+        rev: String,
+    },
+    /// List every symbol a change to a name could reach, nearest first.
+    Impact {
+        /// Name to look for, bare or qualified.
+        name: String,
+        /// Revision to read.
+        #[arg(default_value = "main")]
+        rev: String,
+    },
     /// Serve this repository so other agents can write to it.
     Daemon,
     /// Take, list or give back a lease.
@@ -199,6 +215,8 @@ fn run() -> Result<()> {
         Command::Status => workspace::status(),
         Command::Symbols { path } => semantic::symbols(&path),
         Command::SemanticDiff { old, new } => semantic::diff(&old, &new),
+        Command::Callers { name, rev } => semantic::callers(&name, &rev),
+        Command::Impact { name, rev } => semantic::impact(&name, &rev),
         Command::Daemon => remote::daemon(),
         Command::Lease { action } => remote::lease(action),
         Command::Checkout {

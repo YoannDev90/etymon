@@ -1,5 +1,6 @@
 //! Rust, read with tree-sitter.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use tree_sitter::{Node, Parser};
@@ -7,7 +8,7 @@ use tree_sitter::{Node, Parser};
 use crate::Error;
 use crate::extractor::SemanticExtractor;
 use crate::similarity;
-use crate::symbol::{Extract, Kind, Symbol};
+use crate::symbol::{Extract, Kind, Link, Symbol};
 
 /// The Rust extractor.
 #[derive(Clone, Copy, Debug, Default)]
@@ -33,27 +34,38 @@ impl SemanticExtractor for Rust {
             .ok_or_else(|| Error::Parse("no tree".to_string()))?;
 
         let mut symbols = Vec::new();
+        let mut functions = Vec::new();
         walk(
             tree.root_node(),
             source,
             &mut Vec::new(),
             &mut symbols,
+            &mut functions,
             false,
         );
         symbols.sort_by(|a, b| (a.start_line, &a.name).cmp(&(b.start_line, &b.name)));
 
+        let table: HashSet<&str> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
+        let mut links = Vec::new();
+        for (node, name) in &functions {
+            let scope = name.rsplit_once("::").map_or("", |(parent, _)| parent);
+            collect_calls(*node, source, name, scope, &table, &mut links);
+        }
+
         Ok(Extract {
             language: self.language().to_string(),
             symbols,
+            links,
         })
     }
 }
 
-fn walk(
-    node: Node<'_>,
+fn walk<'tree>(
+    node: Node<'tree>,
     source: &[u8],
     scope: &mut Vec<String>,
     out: &mut Vec<Symbol>,
+    functions: &mut Vec<(Node<'tree>, String)>,
     in_impl: bool,
 ) {
     let mut cursor = node.walk();
@@ -65,28 +77,43 @@ fn walk(
                 } else {
                     Kind::Function
                 };
-                push(out, kind, scope, &child, source);
+                let name = push(out, kind, scope, &child, source);
+                functions.push((child, name));
             }
-            "struct_item" => push(out, Kind::Struct, scope, &child, source),
-            "enum_item" => push(out, Kind::Enum, scope, &child, source),
-            "union_item" => push(out, Kind::Union, scope, &child, source),
+            "struct_item" => {
+                push(out, Kind::Struct, scope, &child, source);
+            }
+            "enum_item" => {
+                push(out, Kind::Enum, scope, &child, source);
+            }
+            "union_item" => {
+                push(out, Kind::Union, scope, &child, source);
+            }
             "trait_item" => {
                 push(out, Kind::Trait, scope, &child, source);
                 let name = name_of(&child, source);
                 scope.push(name);
-                walk(child, source, scope, out, false);
+                walk(child, source, scope, out, functions, false);
                 scope.pop();
             }
-            "type_item" => push(out, Kind::Type, scope, &child, source),
-            "const_item" => push(out, Kind::Constant, scope, &child, source),
-            "static_item" => push(out, Kind::Static, scope, &child, source),
-            "macro_definition" => push(out, Kind::Macro, scope, &child, source),
+            "type_item" => {
+                push(out, Kind::Type, scope, &child, source);
+            }
+            "const_item" => {
+                push(out, Kind::Constant, scope, &child, source);
+            }
+            "static_item" => {
+                push(out, Kind::Static, scope, &child, source);
+            }
+            "macro_definition" => {
+                push(out, Kind::Macro, scope, &child, source);
+            }
             "mod_item" => {
                 push(out, Kind::Module, scope, &child, source);
                 if child.child_by_field_name("body").is_some() {
                     let name = name_of(&child, source);
                     scope.push(name);
-                    walk(child, source, scope, out, false);
+                    walk(child, source, scope, out, functions, false);
                     scope.pop();
                 }
             }
@@ -94,15 +121,21 @@ fn walk(
                 let name = impl_name(&child, source);
                 push_named(out, Kind::Impl, scope, &name, &child, source, None);
                 scope.push(name);
-                walk(child, source, scope, out, true);
+                walk(child, source, scope, out, functions, true);
                 scope.pop();
             }
-            _ => walk(child, source, scope, out, in_impl),
+            _ => walk(child, source, scope, out, functions, in_impl),
         }
     }
 }
 
-fn push(out: &mut Vec<Symbol>, kind: Kind, scope: &[String], node: &Node<'_>, source: &[u8]) {
+fn push(
+    out: &mut Vec<Symbol>,
+    kind: Kind,
+    scope: &[String],
+    node: &Node<'_>,
+    source: &[u8],
+) -> String {
     let name = name_of(node, source);
     push_named(
         out,
@@ -112,7 +145,7 @@ fn push(out: &mut Vec<Symbol>, kind: Kind, scope: &[String], node: &Node<'_>, so
         node,
         source,
         node.child_by_field_name("name"),
-    );
+    )
 }
 
 fn push_named(
@@ -123,20 +156,23 @@ fn push_named(
     node: &Node<'_>,
     source: &[u8],
     skip: Option<Node<'_>>,
-) {
+) -> String {
     let mut qualified = scope.to_vec();
     qualified.push(name.to_string());
+    let qualified = qualified.join("::");
 
     let (fingerprint, sketch) = fingerprint(*node, source, skip);
 
     out.push(Symbol {
         kind,
-        name: qualified.join("::"),
+        name: qualified.clone(),
         start_line: node.start_position().row + 1,
         end_line: node.end_position().row + 1,
         fingerprint,
         sketch,
     });
+
+    qualified
 }
 
 fn name_of(node: &Node<'_>, source: &[u8]) -> String {
@@ -212,4 +248,71 @@ fn collect(
     for child in node.children(&mut cursor) {
         collect(child, source, skip, out, hashes);
     }
+}
+
+/// Collects the calls inside one function, keeping only those that resolve to a
+/// symbol declared in the same file.
+fn collect_calls(
+    node: Node<'_>,
+    source: &[u8],
+    caller: &str,
+    scope: &str,
+    table: &HashSet<&str>,
+    out: &mut Vec<Link>,
+) {
+    if node.kind() == "call_expression" {
+        if let Some(function) = node.child_by_field_name("function") {
+            if let Some(callee) = callee_name(function, source) {
+                if let Some(to) = resolve(&callee, scope, table) {
+                    out.push(Link {
+                        from: caller.to_string(),
+                        to,
+                        line: node.start_position().row + 1,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_calls(child, source, caller, scope, table, out);
+    }
+}
+
+fn callee_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" | "scoped_identifier" | "field_expression" => {
+            node.utf8_text(source).ok().map(ToString::to_string)
+        }
+        "generic_function" => node
+            .child_by_field_name("function")
+            .and_then(|function| callee_name(function, source)),
+        _ => None,
+    }
+}
+
+/// Resolves a callee written in the source against the symbols of this file.
+///
+/// `self.method()` is a method of the enclosing impl; `Type::method` must exist
+/// verbatim; a bare `name` is looked for in the enclosing impl first, then at the
+/// top level. Anything reached through a variable is dropped: this file cannot
+/// tell what type it holds, and a wrong edge is worse than no edge.
+fn resolve(callee: &str, scope: &str, table: &HashSet<&str>) -> Option<String> {
+    let callee = callee.strip_prefix("self.").unwrap_or(callee);
+
+    if callee.contains('.') {
+        return None;
+    }
+    if callee.contains("::") {
+        return table.contains(callee).then(|| callee.to_string());
+    }
+    if !scope.is_empty() {
+        let qualified = format!("{scope}::{callee}");
+        if table.contains(qualified.as_str()) {
+            return Some(qualified);
+        }
+    }
+
+    table.contains(callee).then(|| callee.to_string())
 }

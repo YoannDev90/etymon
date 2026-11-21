@@ -782,3 +782,46 @@ fn a_function_that_moved_and_changed_is_still_reported_as_moved() {
     assert!(report.contains("src/lib.rs → src/walk.rs"), "{report}");
     assert!(report.contains("similar"), "{report}");
 }
+
+#[test]
+fn callers_and_impact_walk_the_call_graph() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input) * 2\n}\n\npub fn render(input: &str) -> usize {\n    parse(input) + 1\n}\n\nfn main() {\n    let _ = render(\"hello\");\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let callers = stdout(&run(root, &["callers", "tokenize"]));
+    assert!(callers.contains("parse"), "{callers}");
+    assert!(callers.contains("src/lib.rs:6"), "{callers}");
+    assert!(!callers.contains("render"), "{callers}");
+
+    let impact = stdout(&run(root, &["impact", "tokenize"]));
+    assert!(impact.contains("parse"), "{impact}");
+    assert!(impact.contains("render"), "{impact}");
+    assert!(impact.contains("main"), "{impact}");
+}
+
+#[test]
+fn a_call_inside_a_macro_is_not_seen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\nfn main() {\n    println!(\"{}\", tokenize(\"hello\"));\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let callers = stdout(&run(root, &["callers", "tokenize"]));
+    assert!(callers.is_empty(), "{callers}");
+}

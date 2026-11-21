@@ -1,5 +1,6 @@
 //! Symbols, for looking at code rather than at lines.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -8,7 +9,7 @@ use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{ObjectStore, Repo};
-use etymon_semantic::{Cache, Change, Rust, SemanticExtractor, Symbols};
+use etymon_semantic::{Cache, Change, Link, Rust, SemanticExtractor, Symbols};
 
 use crate::{discover, parse_oid};
 
@@ -37,10 +38,10 @@ pub fn symbols(path: &Path) -> Result<()> {
 /// Reports what changed between two revisions, in symbols.
 pub fn diff(old: &str, new: &str) -> Result<()> {
     let repo = discover()?;
-    let cache = Cache::open(Repo::metadata_dir(repo.root()).join("semantic"))?;
+    let cache = cache(&repo)?;
 
-    let before = symbols_of(&repo, &cache, resolve(&repo, old)?)?;
-    let after = symbols_of(&repo, &cache, resolve(&repo, new)?)?;
+    let (before, _) = extract_all(&repo, &cache, resolve(&repo, old)?)?;
+    let (after, _) = extract_all(&repo, &cache, resolve(&repo, new)?)?;
 
     for change in etymon_semantic::compare(&before, &after) {
         match change {
@@ -86,19 +87,77 @@ pub fn diff(old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
+/// Lists the symbols that call a name.
+pub fn callers(name: &str, rev: &str) -> Result<()> {
+    let repo = discover()?;
+    let (_, links) = extract_all(&repo, &cache(&repo)?, resolve(&repo, rev)?)?;
+
+    let mut seen = BTreeSet::new();
+    for (path, link) in &links {
+        if is_named(&link.to, name) && seen.insert((link.from.clone(), path.clone())) {
+            println!("{:<28} {path}:{}", link.from, link.line);
+        }
+    }
+    Ok(())
+}
+
+/// Lists every symbol a change to a name could reach, nearest first.
+pub fn impact(name: &str, rev: &str) -> Result<()> {
+    let repo = discover()?;
+    let (symbols, links) = extract_all(&repo, &cache(&repo)?, resolve(&repo, rev)?)?;
+
+    let mut frontier: BTreeSet<String> = symbols
+        .values()
+        .flatten()
+        .map(|symbol| symbol.name.clone())
+        .filter(|qualified| is_named(qualified, name))
+        .collect();
+
+    let mut reached: BTreeSet<String> = BTreeSet::new();
+    let mut reported = BTreeSet::new();
+
+    while !frontier.is_empty() {
+        let mut next = BTreeSet::new();
+        for (path, link) in &links {
+            if !frontier.contains(&link.to) || reached.contains(&link.from) {
+                continue;
+            }
+            reached.insert(link.from.clone());
+            next.insert(link.from.clone());
+            if reported.insert((link.from.clone(), path.clone())) {
+                println!("{:<28} {path}:{}", link.from, link.line);
+            }
+        }
+        frontier = next;
+    }
+    Ok(())
+}
+
+/// Whether a qualified name answers to a name typed by hand.
+fn is_named(qualified: &str, name: &str) -> bool {
+    qualified == name || qualified.ends_with(&format!("::{name}"))
+}
+
 fn label(symbol: &etymon_semantic::Symbol) -> String {
     format!("{} {}", symbol.kind.as_str(), symbol.name)
 }
 
+fn cache(repo: &Repo) -> Result<Cache> {
+    Ok(Cache::open(
+        Repo::metadata_dir(repo.root()).join("semantic"),
+    )?)
+}
+
 /// Extracts every supported file of a commit, through the cache.
-fn symbols_of(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Symbols> {
+fn extract_all(repo: &Repo, cache: &Cache, commit: Oid) -> Result<(Symbols, Vec<(String, Link)>)> {
     let tree = match repo.read_object(commit)? {
         Object::Commit(commit) => commit.tree,
         _ => bail!("{commit} is not a commit"),
     };
 
     let extractor = Rust;
-    let mut out = Symbols::new();
+    let mut symbols = Symbols::new();
+    let mut links = Vec::new();
 
     for (path, (blob, _)) in flatten(tree, repo.objects())? {
         let path = String::from_utf8_lossy(&path).into_owned();
@@ -119,10 +178,13 @@ fn symbols_of(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Symbols> {
             }
         };
 
-        out.insert(path, extract.symbols);
+        for link in extract.links {
+            links.push((path.clone(), link));
+        }
+        symbols.insert(path, extract.symbols);
     }
 
-    Ok(out)
+    Ok((symbols, links))
 }
 
 /// Resolves a branch, a tag or an object identifier.
