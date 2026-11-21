@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 etymon-core = { path = "../etymon-core", version = "0.0.0" }
 etymon-repo = { path = "../etymon-repo", version = "0.0.0" }
+similar = { version = "2", default-features = false }
 
 [lints]
 workspace = true

@@ -6,9 +6,13 @@
 //! available before a diff algorithm exists: a conflict here is a real
 //! disagreement about one path, never a textual artefact.
 
+pub mod text;
+
 use std::collections::BTreeSet;
 
 use etymon_repo::worktree::Files;
+
+pub use text::{LineChange, TextMerge, merge_text, split_lines};
 
 /// The result of a three-way merge.
 #[derive(Clone, Debug, PartialEq, Eq)]

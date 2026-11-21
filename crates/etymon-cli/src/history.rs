@@ -6,7 +6,8 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail};
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
-use etymon_diff::merge;
+use etymon_core::tree::EntryMode;
+use etymon_diff::{TextMerge, merge, merge_text};
 use etymon_log::{ChangeId, Entry, EntryId, Log, Operation};
 use etymon_repo::tree_builder::{Change, fold};
 use etymon_repo::worktree::diff;
@@ -312,18 +313,39 @@ pub fn integrate(reference: &str) -> Result<()> {
     }
 
     let store = repo.objects();
-    let merged = merge(
-        &flatten(tree_of(&repo, base)?, store)?,
-        &flatten(tree_of(&repo, ours)?, store)?,
-        &flatten(tree_of(&repo, theirs)?, store)?,
-    );
-    if !merged.is_clean() {
-        for path in &merged.conflicts {
-            println!("conflict {}", String::from_utf8_lossy(path));
+    let base_files = flatten(tree_of(&repo, base)?, store)?;
+    let ours_files = flatten(tree_of(&repo, ours)?, store)?;
+    let theirs_files = flatten(tree_of(&repo, theirs)?, store)?;
+    let mut merged = merge(&base_files, &ours_files, &theirs_files);
+
+    let mut unresolved = Vec::new();
+    for path in std::mem::take(&mut merged.conflicts) {
+        match refine(store, &base_files, &ours_files, &theirs_files, &path)? {
+            Refined::Merged(oid, mode) => {
+                merged.files.insert(path, (oid, mode));
+            }
+            Refined::Lines(ranges) => {
+                let lines: Vec<String> = ranges
+                    .iter()
+                    .map(|range| format!("{}-{}", range.start + 1, range.end))
+                    .collect();
+                println!(
+                    "conflict {} (lines {})",
+                    String::from_utf8_lossy(&path),
+                    lines.join(", ")
+                );
+                unresolved.push(path);
+            }
+            Refined::Binary => {
+                println!("conflict {} (binary)", String::from_utf8_lossy(&path));
+                unresolved.push(path);
+            }
         }
+    }
+    if !unresolved.is_empty() {
         bail!(
             "{} conflicting path(s); nothing was written",
-            merged.conflicts.len()
+            unresolved.len()
         );
     }
 
@@ -387,4 +409,34 @@ fn tree_of(repo: &Repo, commit: Oid) -> Result<Oid> {
         Object::Commit(commit) => Ok(commit.tree),
         _ => bail!("{commit} is not a commit"),
     }
+}
+
+enum Refined {
+    Merged(Oid, EntryMode),
+    Lines(Vec<std::ops::Range<usize>>),
+    Binary,
+}
+
+fn refine(
+    store: &dyn etymon_repo::ObjectStore,
+    base: &etymon_repo::worktree::Files,
+    ours: &etymon_repo::worktree::Files,
+    theirs: &etymon_repo::worktree::Files,
+    path: &[u8],
+) -> Result<Refined> {
+    let (Some((base_oid, _)), Some((ours_oid, mode)), Some((theirs_oid, _))) =
+        (base.get(path), ours.get(path), theirs.get(path))
+    else {
+        return Ok(Refined::Binary);
+    };
+
+    let base_bytes = store.read_blob(*base_oid)?;
+    let ours_bytes = store.read_blob(*ours_oid)?;
+    let theirs_bytes = store.read_blob(*theirs_oid)?;
+
+    Ok(match merge_text(&base_bytes, &ours_bytes, &theirs_bytes) {
+        TextMerge::Merged(content) => Refined::Merged(store.write_blob(&content)?, *mode),
+        TextMerge::Conflicted(ranges) => Refined::Lines(ranges),
+        TextMerge::Binary => Refined::Binary,
+    })
 }

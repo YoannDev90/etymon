@@ -503,3 +503,67 @@ fn integrate_fast_forwards_when_possible() {
         main.split_whitespace().nth(1)
     );
 }
+
+#[test]
+fn integrate_merges_different_regions_of_one_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("lib.rs"), b"fn a() {}\nfn b() {}\nfn c() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+    assert!(
+        run(root, &["checkout", "alice", "agent-alice"])
+            .status
+            .success()
+    );
+
+    let work = root.join("agent-alice");
+    fs::write(work.join("lib.rs"), b"fn a() { 1 }\nfn b() {}\nfn c() {}\n").expect("write");
+    assert!(run(&work, &["commit", "-m", "alice"]).status.success());
+
+    fs::write(root.join("lib.rs"), b"fn a() {}\nfn b() {}\nfn c() { 3 }\n").expect("write");
+    assert!(run(root, &["commit", "-m", "main"]).status.success());
+
+    let merged = run(&work, &["integrate", "main"]);
+    assert!(
+        merged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+
+    let content = fs::read_to_string(work.join("lib.rs")).expect("read");
+    assert_eq!(content, "fn a() { 1 }\nfn b() {}\nfn c() { 3 }\n");
+    assert!(stdout(&run(&work, &["status"])).contains("clean"));
+}
+
+#[test]
+fn integrate_names_the_conflicting_lines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("lib.rs"), b"fn a() {}\nfn b() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+    assert!(
+        run(root, &["checkout", "alice", "agent-alice"])
+            .status
+            .success()
+    );
+
+    let work = root.join("agent-alice");
+    fs::write(work.join("lib.rs"), b"fn a() { 1 }\nfn b() {}\n").expect("write");
+    assert!(run(&work, &["commit", "-m", "alice"]).status.success());
+
+    fs::write(root.join("lib.rs"), b"fn a() { 2 }\nfn b() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "main"]).status.success());
+
+    let merged = run(&work, &["integrate", "main"]);
+    assert!(!merged.status.success());
+    let text = stdout(&merged);
+    assert!(text.contains("conflict lib.rs (lines 1-1)"), "{text}");
+    assert_eq!(
+        fs::read_to_string(work.join("lib.rs")).expect("read"),
+        "fn a() { 1 }\nfn b() {}\n"
+    );
+}
