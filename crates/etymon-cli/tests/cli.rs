@@ -923,3 +923,104 @@ fn review_draws_the_change_grouped_by_symbol() {
         "{screen}"
     );
 }
+
+#[test]
+fn a_rename_on_one_branch_and_an_edit_on_the_other_is_reported() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    input.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 3\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    let elsewhere = dir.path().join("feature-workspace");
+    let checkout = run(
+        root,
+        &["checkout", "feature", elsewhere.to_str().expect("utf8")],
+    );
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    fs::write(
+        elsewhere.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 3\n}\n",
+    )
+    .expect("write");
+    let feature_commit = run(&elsewhere, &["commit", "-m", "rename parse"]);
+    assert!(
+        feature_commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&feature_commit.stderr)
+    );
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    let trimmed = input.trim();\n    trimmed.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 3\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "edit parse"]).status.success());
+
+    let report = stdout(&run(root, &["conflicts", "main", "feature"]));
+    assert!(report.contains("conflict"), "{report}");
+    assert!(report.contains("function parse"), "{report}");
+    assert!(report.contains("renamed parse → tokenize"), "{report}");
+    assert!(report.contains("modified in src/lib.rs"), "{report}");
+    assert!(report.contains("1 conflict, 0 agreed"), "{report}");
+}
+
+#[test]
+fn two_branches_that_touched_different_symbols_have_no_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    input.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 3\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    let elsewhere = dir.path().join("feature-workspace");
+    let checkout = run(
+        root,
+        &["checkout", "feature", elsewhere.to_str().expect("utf8")],
+    );
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    fs::write(
+        elsewhere.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    input.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 7\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(&elsewhere, &["commit", "-m", "edit walk"])
+            .status
+            .success()
+    );
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    let trimmed = input.trim();\n    trimmed.len()\n}\n\npub fn walk(input: &str) -> usize {\n    input.len() * 3\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "edit parse"]).status.success());
+
+    let report = stdout(&run(root, &["conflicts", "main", "feature"]));
+    assert!(report.contains("0 conflicts, 0 agreed"), "{report}");
+}

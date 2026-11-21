@@ -9,7 +9,7 @@ use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_repo::worktree::flatten;
-use etymon_repo::{ObjectStore, Repo};
+use etymon_repo::{ObjectStore, Repo, merge_base};
 use etymon_review::{App, Body, Caller, key, render_once, run, terminal_size};
 use etymon_semantic::{Cache, Change, Extract, Rust, SemanticExtractor, Symbol, Symbols, body_of};
 
@@ -493,4 +493,49 @@ fn body_of_end(
     let symbol = index.get(&(path.to_string(), name.to_string()))?;
     let source = sources.get(path)?;
     Some(body_of(source, symbol))
+}
+
+/// Reports what two branches did to the same symbols.
+pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
+    let repo = discover()?;
+    let cache = cache(&repo)?;
+
+    let ours_oid = resolve(&repo, ours)?;
+    let theirs_oid = resolve(&repo, theirs)?;
+    let base_oid = match base {
+        Some(raw) => resolve(&repo, raw)?,
+        None => merge_base(&repo, ours_oid, theirs_oid)?
+            .ok_or_else(|| anyhow::anyhow!("{ours} and {theirs} share no history; pass --base"))?,
+    };
+
+    let base_symbols = symbols_of(&collect(&repo, &cache, base_oid)?);
+    let ours_symbols = symbols_of(&collect(&repo, &cache, ours_oid)?);
+    let theirs_symbols = symbols_of(&collect(&repo, &cache, theirs_oid)?);
+
+    let found = etymon_semantic::conflicts(&base_symbols, &ours_symbols, &theirs_symbols);
+    let (agreed, real): (Vec<_>, Vec<_>) = found.iter().partition(|found| found.same);
+
+    println!("base {base_oid}");
+    println!();
+
+    for found in &real {
+        println!("conflict  {}", found.symbol);
+        println!("          ours    {}", found.ours);
+        println!("          theirs  {}", found.theirs);
+        println!();
+    }
+
+    for found in &agreed {
+        println!("same      {}", found.symbol);
+        println!("          both    {}", found.ours);
+        println!();
+    }
+
+    println!(
+        "{} conflict{}, {} agreed",
+        real.len(),
+        if real.len() == 1 { "" } else { "s" },
+        agreed.len()
+    );
+    Ok(())
 }

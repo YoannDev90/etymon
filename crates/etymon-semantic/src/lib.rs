@@ -10,6 +10,7 @@
 
 pub mod cache;
 pub mod compare;
+pub mod conflicts;
 pub mod diff;
 pub mod extractor;
 pub mod rust;
@@ -18,6 +19,7 @@ pub mod symbol;
 
 pub use cache::Cache;
 pub use compare::{Change, Symbols, compare};
+pub use conflicts::{Conflict, conflicts};
 pub use diff::{DiffLine, body_diff, body_of};
 pub use extractor::SemanticExtractor;
 pub use rust::Rust;

@@ -139,6 +139,16 @@ enum Command {
         /// Newer revision.
         new: String,
     },
+    /// Report what two branches did to the same symbols.
+    Conflicts {
+        /// Branch, tag or revision to compare.
+        ours: String,
+        /// The other one.
+        theirs: String,
+        /// Common ancestor, when the two branches share none.
+        #[arg(long)]
+        base: Option<String>,
+    },
     /// Review a change by symbol, in a terminal.
     Review {
         /// Older revision.
@@ -226,6 +236,9 @@ fn run() -> Result<()> {
         Command::Status => workspace::status(),
         Command::Symbols { path } => semantic::symbols(&path),
         Command::SemanticDiff { old, new } => semantic::diff(&old, &new),
+        Command::Conflicts { ours, theirs, base } => {
+            semantic::conflicts(&ours, &theirs, base.as_deref())
+        }
         Command::Review { old, new, once } => semantic::review(&old, &new, once),
         Command::Callers { name, rev } => semantic::callers(&name, &rev),
         Command::Impact { name, rev } => semantic::impact(&name, &rev),

@@ -122,3 +122,50 @@ main                         src/lib.rs:14
 
 `callers` lists direct callers. `impact` walks the reverse graph breadth first, so
 the output is ordered by distance: what breaks first, then what breaks next.
+
+## Conflicts
+
+```
+etymon conflicts <ours> <theirs> [--base <rev>]
+```
+
+A line-based merge compares two hunks of text. It cannot see that one branch renamed
+a function while the other edited its body, because after the rename there is
+nothing left to line up: Git merges both, silently, and the result does not compile.
+
+Comparing against the common ancestor symbol by symbol does see it.
+
+```
+base 76de0164b8a837691b5bc3e788aac6c5b021dea51a9c3085922e738815203183
+
+conflict  function parse
+          ours    modified in src/lib.rs
+          theirs  renamed parse → tokenize in src/lib.rs
+
+1 conflict, 0 agreed
+```
+
+Every change each branch made is turned into a touch: where the symbol was in the
+ancestor, where it is now, what happened, and the fingerprint of the result. Two
+touches are the same change when the verb, the new identity and the fingerprint all
+match, which is what makes a change both branches made identically "agreed" rather
+than a conflict.
+
+What is reported:
+
+| ours | theirs | verdict |
+|---|---|---|
+| modified | modified, other body | conflict |
+| renamed | modified | conflict |
+| moved | modified | conflict |
+| removed | modified | conflict |
+| added | added, other body | conflict |
+| removed | removed | agreed |
+| modified | modified, same body | agreed |
+| anything | nothing | not reported |
+
+The ancestor is found with `merge_base`; `--base` overrides it when the branches
+share no history.
+
+This reports; it does not merge. A merge that respects these verdicts is the next
+step, and the analysis is what it would be built on.
