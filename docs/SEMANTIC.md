@@ -91,13 +91,24 @@ to the enclosing impl first, then to the top level.
 A call reached through a variable is dropped. This file cannot tell what type the
 variable holds, and a wrong edge is worse than no edge.
 
-Two limits follow, and both matter:
+A bare name that the file cannot resolve is not dropped: it is kept as a candidate,
+and a repository pass tries again through the file's `use` declarations. That is
+the only reason the extract stays per-blob: one blob cannot see another, and
+guessing an edge from one file alone would be inventing one.
+
+Each file is given the module it stands for (`src/lib.rs` is `crate`,
+`src/parse.rs` is `crate::parse`), and every symbol of the repository is indexed
+under `module::name`. A candidate `tokenize` in a file that says
+`use crate::tokenize;` becomes an edge to the `tokenize` of the crate root.
+`self::`, `super::` and aliases are followed; a glob is not.
+
+Two limits remain, and both matter:
 
 - **Calls written inside a macro are invisible.** `format!`, `println!` and `vec!`
   take a token tree, not expressions, so `println!("{}", parse(x))` produces no
   link. This is the largest hole, and it covers a lot of everyday Rust.
-- **Nothing crosses a file boundary.** `etymon impact` answers "who is affected in
-  this file", not "who is affected in this repository".
+- **Methods reached through a value are invisible.** `parser.parse()` needs to know
+  the type of `parser`, which is a type-checking problem and not a parsing one.
 
 ```
 $ etymon callers tokenize

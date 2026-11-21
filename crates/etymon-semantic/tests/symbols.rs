@@ -320,3 +320,58 @@ fn a_call_to_something_defined_elsewhere_is_dropped() {
         links("fn main() {\n    println!(\"hi\");\n    std::mem::swap(&mut 1, &mut 2);\n}\n");
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn imports_are_recorded_with_the_name_they_introduce() {
+    let extract = Rust
+        .extract(
+            b"use crate::parse::tokenize;\nuse crate::render::{render, paint};\nuse crate::parse as p;\n",
+        )
+        .expect("extract");
+
+    let pairs: Vec<(&str, &str)> = extract
+        .imports
+        .iter()
+        .map(|import| (import.local.as_str(), import.path.as_str()))
+        .collect();
+
+    assert!(
+        pairs.contains(&("tokenize", "crate::parse::tokenize")),
+        "{pairs:?}"
+    );
+    assert!(
+        pairs.contains(&("render", "crate::render::render")),
+        "{pairs:?}"
+    );
+    assert!(
+        pairs.contains(&("paint", "crate::render::paint")),
+        "{pairs:?}"
+    );
+    assert!(pairs.contains(&("p", "crate::parse")), "{pairs:?}");
+}
+
+#[test]
+fn a_bare_call_that_the_file_cannot_resolve_is_kept_as_a_candidate() {
+    let extract = Rust
+        .extract(b"use crate::tokenize;\n\nfn main() {\n    tokenize(\"hello\");\n}\n")
+        .expect("extract");
+
+    assert!(extract.links.is_empty(), "{:?}", extract.links);
+    assert_eq!(
+        extract.calls,
+        vec![etymon_semantic::Call {
+            from: "main".to_string(),
+            name: "tokenize".to_string(),
+            line: 4,
+        }]
+    );
+}
+
+#[test]
+fn a_qualified_call_that_the_file_cannot_resolve_is_not_a_candidate() {
+    let extract = Rust
+        .extract(b"fn main() {\n    std::mem::swap(&mut 1, &mut 2);\n}\n")
+        .expect("extract");
+
+    assert!(extract.calls.is_empty(), "{:?}", extract.calls);
+}

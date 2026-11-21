@@ -825,3 +825,62 @@ fn a_call_inside_a_macro_is_not_seen() {
     let callers = stdout(&run(root, &["callers", "tokenize"]));
     assert!(callers.is_empty(), "{callers}");
 }
+
+#[test]
+fn a_call_across_files_is_followed_through_its_import() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub mod parse;\npub mod render;\n\npub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/parse.rs"),
+        b"use crate::tokenize;\n\npub fn parse(input: &str) -> usize {\n    tokenize(input) * 2\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/render.rs"),
+        b"use crate::parse::parse;\n\npub fn render(input: &str) -> usize {\n    parse(input) + 1\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/main.rs"),
+        b"use crate::render::render;\n\nfn main() {\n    let _ = render(\"hello\");\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let callers = stdout(&run(root, &["callers", "tokenize"]));
+    assert!(callers.contains("parse"), "{callers}");
+    assert!(callers.contains("src/parse.rs:4"), "{callers}");
+
+    let impact = stdout(&run(root, &["impact", "tokenize"]));
+    assert!(impact.contains("parse"), "{impact}");
+    assert!(impact.contains("render"), "{impact}");
+    assert!(impact.contains("main"), "{impact}");
+}
+
+#[test]
+fn a_self_import_resolves_inside_its_own_module() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/lib.rs"), b"pub mod a;\n").expect("write");
+    fs::write(
+        root.join("src/a.rs"),
+        b"use self::inner::helper;\n\npub mod inner {\n    pub fn helper() -> usize {\n        1\n    }\n}\n\npub fn entry() -> usize {\n    helper()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let callers = stdout(&run(root, &["callers", "helper"]));
+    assert!(callers.contains("entry"), "{callers}");
+    assert!(callers.contains("src/a.rs:10"), "{callers}");
+}

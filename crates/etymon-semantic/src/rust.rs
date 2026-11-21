@@ -8,7 +8,7 @@ use tree_sitter::{Node, Parser};
 use crate::Error;
 use crate::extractor::SemanticExtractor;
 use crate::similarity;
-use crate::symbol::{Extract, Kind, Link, Symbol};
+use crate::symbol::{Call, Extract, Import, Kind, Link, Symbol};
 
 /// The Rust extractor.
 #[derive(Clone, Copy, Debug, Default)]
@@ -47,15 +47,21 @@ impl SemanticExtractor for Rust {
 
         let table: HashSet<&str> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
         let mut links = Vec::new();
+        let mut calls = Vec::new();
         for (node, name) in &functions {
             let scope = name.rsplit_once("::").map_or("", |(parent, _)| parent);
-            collect_calls(*node, source, name, scope, &table, &mut links);
+            collect_calls(*node, source, name, scope, &table, &mut links, &mut calls);
         }
+
+        let mut imports = Vec::new();
+        collect_imports(tree.root_node(), source, &mut imports);
 
         Ok(Extract {
             language: self.language().to_string(),
             symbols,
             links,
+            imports,
+            calls,
         })
     }
 }
@@ -258,17 +264,30 @@ fn collect_calls(
     caller: &str,
     scope: &str,
     table: &HashSet<&str>,
-    out: &mut Vec<Link>,
+    links: &mut Vec<Link>,
+    calls: &mut Vec<Call>,
 ) {
     if node.kind() == "call_expression" {
         if let Some(function) = node.child_by_field_name("function") {
             if let Some(callee) = callee_name(function, source) {
-                if let Some(to) = resolve(&callee, scope, table) {
-                    out.push(Link {
+                let line = node.start_position().row + 1;
+                match resolve(&callee, scope, table) {
+                    Some(to) => links.push(Link {
                         from: caller.to_string(),
                         to,
-                        line: node.start_position().row + 1,
-                    });
+                        line,
+                    }),
+                    None => {
+                        // A bare name may come from an import: leave it for the
+                        // repository pass, which knows the other files.
+                        if !callee.contains("::") && !callee.contains('.') {
+                            calls.push(Call {
+                                from: caller.to_string(),
+                                name: callee,
+                                line,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -276,8 +295,74 @@ fn collect_calls(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_calls(child, source, caller, scope, table, out);
+        collect_calls(child, source, caller, scope, table, links, calls);
     }
+}
+
+/// Collects every `use` declaration of a file.
+fn collect_imports(node: Node<'_>, source: &[u8], out: &mut Vec<Import>) {
+    if node.kind() == "use_declaration" {
+        if let Some(argument) = node.child_by_field_name("argument") {
+            collect_use_tree(argument, source, "", out);
+        }
+        return;
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_imports(child, source, out);
+    }
+}
+
+fn collect_use_tree(node: Node<'_>, source: &[u8], prefix: &str, out: &mut Vec<Import>) {
+    let text = |node: Node<'_>| node.utf8_text(source).unwrap_or("").to_string();
+
+    match node.kind() {
+        "identifier" | "scoped_identifier" => {
+            let name = text(node);
+            out.push(Import {
+                local: last_segment(&name).to_string(),
+                path: join(prefix, &name),
+            });
+        }
+        "scoped_use_list" => {
+            let base = node
+                .child_by_field_name("path")
+                .map_or_else(|| prefix.to_string(), |path| join(prefix, &text(path)));
+            if let Some(list) = node.child_by_field_name("list") {
+                collect_use_tree(list, source, &base, out);
+            }
+        }
+        "use_list" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect_use_tree(child, source, prefix, out);
+            }
+        }
+        "use_as_clause" => {
+            let path = node.child_by_field_name("path").map_or_else(String::new, text);
+            let local = node
+                .child_by_field_name("alias")
+                .map_or_else(|| last_segment(&path).to_string(), text);
+            out.push(Import {
+                local,
+                path: join(prefix, &path),
+            });
+        }
+        _ => {}
+    }
+}
+
+fn join(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}::{name}")
+    }
+}
+
+fn last_segment(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
 }
 
 fn callee_name(node: Node<'_>, source: &[u8]) -> Option<String> {

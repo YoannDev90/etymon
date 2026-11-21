@@ -1,6 +1,6 @@
 //! Symbols, for looking at code rather than at lines.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -9,9 +9,18 @@ use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{ObjectStore, Repo};
-use etymon_semantic::{Cache, Change, Link, Rust, SemanticExtractor, Symbols};
+use etymon_semantic::{Cache, Change, Extract, Rust, SemanticExtractor, Symbols};
 
 use crate::{discover, parse_oid};
+
+/// A call, with both ends placed in the repository.
+struct Edge {
+    from_path: String,
+    from: String,
+    to_path: String,
+    to: String,
+    line: usize,
+}
 
 /// Lists the symbols a source file declares.
 pub fn symbols(path: &Path) -> Result<()> {
@@ -40,8 +49,8 @@ pub fn diff(old: &str, new: &str) -> Result<()> {
     let repo = discover()?;
     let cache = cache(&repo)?;
 
-    let (before, _) = extract_all(&repo, &cache, resolve(&repo, old)?)?;
-    let (after, _) = extract_all(&repo, &cache, resolve(&repo, new)?)?;
+    let before = symbols_of(&collect(&repo, &cache, resolve(&repo, old)?)?);
+    let after = symbols_of(&collect(&repo, &cache, resolve(&repo, new)?)?);
 
     for change in etymon_semantic::compare(&before, &after) {
         match change {
@@ -90,12 +99,12 @@ pub fn diff(old: &str, new: &str) -> Result<()> {
 /// Lists the symbols that call a name.
 pub fn callers(name: &str, rev: &str) -> Result<()> {
     let repo = discover()?;
-    let (_, links) = extract_all(&repo, &cache(&repo)?, resolve(&repo, rev)?)?;
+    let edges = graph(&collect(&repo, &cache(&repo)?, resolve(&repo, rev)?)?);
 
     let mut seen = BTreeSet::new();
-    for (path, link) in &links {
-        if is_named(&link.to, name) && seen.insert((link.from.clone(), path.clone())) {
-            println!("{:<28} {path}:{}", link.from, link.line);
+    for edge in &edges {
+        if is_named(&edge.to, name) && seen.insert((edge.from.clone(), edge.from_path.clone())) {
+            println!("{:<28} {}:{}", edge.from, edge.from_path, edge.line);
         }
     }
     Ok(())
@@ -104,28 +113,32 @@ pub fn callers(name: &str, rev: &str) -> Result<()> {
 /// Lists every symbol a change to a name could reach, nearest first.
 pub fn impact(name: &str, rev: &str) -> Result<()> {
     let repo = discover()?;
-    let (symbols, links) = extract_all(&repo, &cache(&repo)?, resolve(&repo, rev)?)?;
+    let files = collect(&repo, &cache(&repo)?, resolve(&repo, rev)?)?;
+    let edges = graph(&files);
 
-    let mut frontier: BTreeSet<String> = symbols
-        .values()
-        .flatten()
-        .map(|symbol| symbol.name.clone())
-        .filter(|qualified| is_named(qualified, name))
+    let mut frontier: BTreeSet<(String, String)> = files
+        .iter()
+        .flat_map(|(path, _, extract)| {
+            extract
+                .symbols
+                .iter()
+                .map(|symbol| (path.clone(), symbol.name.clone()))
+        })
+        .filter(|(_, symbol)| is_named(symbol, name))
         .collect();
 
-    let mut reached: BTreeSet<String> = BTreeSet::new();
-    let mut reported = BTreeSet::new();
-
+    let mut reached = BTreeSet::new();
     while !frontier.is_empty() {
         let mut next = BTreeSet::new();
-        for (path, link) in &links {
-            if !frontier.contains(&link.to) || reached.contains(&link.from) {
+        for edge in &edges {
+            let target = (edge.to_path.clone(), edge.to.clone());
+            if !frontier.contains(&target) {
                 continue;
             }
-            reached.insert(link.from.clone());
-            next.insert(link.from.clone());
-            if reported.insert((link.from.clone(), path.clone())) {
-                println!("{:<28} {path}:{}", link.from, link.line);
+            let caller = (edge.from_path.clone(), edge.from.clone());
+            if reached.insert(caller.clone()) {
+                println!("{:<28} {}:{}", caller.1, caller.0, edge.line);
+                next.insert(caller);
             }
         }
         frontier = next;
@@ -149,18 +162,20 @@ fn cache(repo: &Repo) -> Result<Cache> {
 }
 
 /// Extracts every supported file of a commit, through the cache.
-fn extract_all(repo: &Repo, cache: &Cache, commit: Oid) -> Result<(Symbols, Vec<(String, Link)>)> {
+fn collect(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Vec<(String, String, Extract)>> {
     let tree = match repo.read_object(commit)? {
         Object::Commit(commit) => commit.tree,
         _ => bail!("{commit} is not a commit"),
     };
 
     let extractor = Rust;
-    let mut symbols = Symbols::new();
-    let mut links = Vec::new();
+    let mut files = Vec::new();
 
     for (path, (blob, _)) in flatten(tree, repo.objects())? {
         let path = String::from_utf8_lossy(&path).into_owned();
+        let Some(module) = module_of(&path) else {
+            continue;
+        };
         if !extractor.supports(Path::new(&path)) {
             continue;
         }
@@ -178,13 +193,143 @@ fn extract_all(repo: &Repo, cache: &Cache, commit: Oid) -> Result<(Symbols, Vec<
             }
         };
 
-        for link in extract.links {
-            links.push((path.clone(), link));
-        }
-        symbols.insert(path, extract.symbols);
+        files.push((path, module, extract));
     }
 
-    Ok((symbols, links))
+    Ok(files)
+}
+
+fn symbols_of(files: &[(String, String, Extract)]) -> Symbols {
+    let mut symbols = Symbols::new();
+    for (path, _, extract) in files {
+        symbols.insert(path.clone(), extract.symbols.clone());
+    }
+    symbols
+}
+
+/// Joins the per-file extracts into one graph.
+///
+/// Each file is extracted alone, so an import can only be followed here, once
+/// every module of the repository is known.
+fn graph(files: &[(String, String, Extract)]) -> Vec<Edge> {
+    let mut table: HashMap<String, (String, String)> = HashMap::new();
+    for (path, module, extract) in files {
+        table.insert(module.clone(), (path.clone(), String::new()));
+        for symbol in &extract.symbols {
+            table.insert(
+                format!("{module}::{}", symbol.name),
+                (path.clone(), symbol.name.clone()),
+            );
+        }
+    }
+
+    let mut edges = Vec::new();
+    for (path, module, extract) in files {
+        for link in &extract.links {
+            edges.push(Edge {
+                from_path: path.clone(),
+                from: link.from.clone(),
+                to_path: path.clone(),
+                to: link.to.clone(),
+                line: link.line,
+            });
+        }
+
+        for call in &extract.calls {
+            let Some((to_path, to)) = follow_import(extract, &call.name, module, &table) else {
+                continue;
+            };
+            edges.push(Edge {
+                from_path: path.clone(),
+                from: call.from.clone(),
+                to_path,
+                to,
+                line: call.line,
+            });
+        }
+    }
+
+    edges
+}
+
+/// Follows a bare call name through the imports of its file.
+fn follow_import(
+    extract: &Extract,
+    name: &str,
+    module: &str,
+    table: &HashMap<String, (String, String)>,
+) -> Option<(String, String)> {
+    for import in &extract.imports {
+        if import.local != name {
+            continue;
+        }
+        let canonical = canonicalize(&import.path, module);
+        if let Some((path, symbol)) = table.get(&canonical) {
+            if !symbol.is_empty() {
+                return Some((path.clone(), symbol.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// Turns a path written in a `use` into a path from the crate root.
+fn canonicalize(path: &str, module: &str) -> String {
+    let mut segments: Vec<&str> = path.split("::").collect();
+    let mut base: Vec<String> = Vec::new();
+
+    match segments.first().copied() {
+        Some("crate") => {
+            segments.remove(0);
+            base.push("crate".to_string());
+        }
+        Some("self") => {
+            segments.remove(0);
+            base = module.split("::").map(str::to_string).collect();
+        }
+        Some("super") => {
+            base = module.split("::").map(str::to_string).collect();
+            while segments.first() == Some(&"super") {
+                segments.remove(0);
+                if base.len() > 1 {
+                    base.pop();
+                }
+            }
+        }
+        _ => base.push("crate".to_string()),
+    }
+
+    base.extend(segments.into_iter().map(str::to_string));
+    base.join("::")
+}
+
+/// The module a file stands for, or nothing when it is not part of the crate.
+fn module_of(path: &str) -> Option<String> {
+    let path = path.strip_prefix("./").unwrap_or(path);
+    for excluded in ["tests/", "examples/", "benches/", "src/bin/"] {
+        if path.starts_with(excluded) {
+            return None;
+        }
+    }
+
+    let mut segments: Vec<&str> = path.split('/').collect();
+    let stem = segments.pop()?.strip_suffix(".rs")?;
+
+    let mut parts: Vec<String> = segments
+        .into_iter()
+        .filter(|part| !part.is_empty() && *part != "src")
+        .map(str::to_string)
+        .collect();
+
+    if !matches!(stem, "lib" | "main" | "mod") {
+        parts.push(stem.to_string());
+    }
+
+    Some(if parts.is_empty() {
+        "crate".to_string()
+    } else {
+        format!("crate::{}", parts.join("::"))
+    })
 }
 
 /// Resolves a branch, a tag or an object identifier.

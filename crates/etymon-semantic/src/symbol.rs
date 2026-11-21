@@ -118,6 +118,29 @@ pub struct Link {
     pub line: usize,
 }
 
+/// A name brought into scope by a `use` declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    /// Name it is visible under.
+    pub local: String,
+    /// Path as written, such as `crate::parse::tokenize`.
+    pub path: String,
+}
+
+/// A call that this file cannot resolve on its own.
+///
+/// Kept so that a repository-wide pass can try: a name imported from another
+/// module is not resolvable from one blob, and guessing is worse than waiting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// Qualified name of the caller.
+    pub from: String,
+    /// Name as written at the call site.
+    pub name: String,
+    /// Line of the call.
+    pub line: usize,
+}
+
 /// Everything one extractor found in one blob.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Extract {
@@ -127,16 +150,22 @@ pub struct Extract {
     pub symbols: Vec<Symbol>,
     /// Calls between those symbols.
     pub links: Vec<Link>,
+    /// Names the file brings into scope.
+    pub imports: Vec<Import>,
+    /// Calls this file cannot resolve alone.
+    pub calls: Vec<Call>,
 }
 
 impl Extract {
     /// Encodes the extract.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut block = HeaderBlock::new();
-        block.push("symbols", "2")?;
+        block.push("symbols", "3")?;
         block.push("language", self.language.clone())?;
         block.push("count", self.symbols.len().to_string())?;
         block.push("links", self.links.len().to_string())?;
+        block.push("imports", self.imports.len().to_string())?;
+        block.push("calls", self.calls.len().to_string())?;
 
         let mut body = Vec::new();
         for symbol in &self.symbols {
@@ -158,6 +187,16 @@ impl Extract {
                 format!("link\t{}\t{}\t{}\n", link.from, link.to, link.line).as_bytes(),
             );
         }
+        for import in &self.imports {
+            body.extend_from_slice(
+                format!("import\t{}\t{}\n", import.local, import.path).as_bytes(),
+            );
+        }
+        for call in &self.calls {
+            body.extend_from_slice(
+                format!("call\t{}\t{}\t{}\n", call.from, call.name, call.line).as_bytes(),
+            );
+        }
 
         let mut out = block.encode();
         out.push(b'\n');
@@ -168,7 +207,7 @@ impl Extract {
     /// Decodes an extract written by [`Extract::encode`].
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let (block, body) = HeaderBlock::parse(bytes)?;
-        if block.get("symbols") != Some("2") {
+        if block.get("symbols") != Some("3") {
             return Err(Error::Malformed("unknown extract version".to_string()));
         }
 
@@ -181,11 +220,17 @@ impl Extract {
             .map_err(|_| Error::Malformed("body is not text".to_string()))?;
         let mut symbols = Vec::new();
         let mut links = Vec::new();
+        let mut imports = Vec::new();
+        let mut calls = Vec::new();
         for line in text.lines().filter(|line| !line.is_empty()) {
             if let Some(rest) = line.strip_prefix("symbol\t") {
                 symbols.push(parse_symbol(rest)?);
             } else if let Some(rest) = line.strip_prefix("link\t") {
                 links.push(parse_link(rest)?);
+            } else if let Some(rest) = line.strip_prefix("import\t") {
+                imports.push(parse_import(rest)?);
+            } else if let Some(rest) = line.strip_prefix("call\t") {
+                calls.push(parse_call(rest)?);
             } else {
                 return Err(Error::Malformed(format!("unknown line {line:?}")));
             }
@@ -195,6 +240,8 @@ impl Extract {
             language,
             symbols,
             links,
+            imports,
+            calls,
         })
     }
 }
@@ -212,6 +259,34 @@ fn parse_link(line: &str) -> Result<Link, Error> {
     Ok(Link {
         from: from.to_string(),
         to: to.to_string(),
+        line: line_number,
+    })
+}
+
+fn parse_import(line: &str) -> Result<Import, Error> {
+    let (local, path) = line
+        .split_once('\t')
+        .ok_or_else(|| Error::Malformed(format!("import has no path in {line:?}")))?;
+
+    Ok(Import {
+        local: local.to_string(),
+        path: path.to_string(),
+    })
+}
+
+fn parse_call(line: &str) -> Result<Call, Error> {
+    let mut parts = line.split('\t');
+    let from = parts
+        .next()
+        .ok_or_else(|| Error::Malformed(format!("call has no caller in {line:?}")))?;
+    let name = parts
+        .next()
+        .ok_or_else(|| Error::Malformed(format!("call has no name in {line:?}")))?;
+    let line_number = number(parts.next())?;
+
+    Ok(Call {
+        from: from.to_string(),
+        name: name.to_string(),
         line: line_number,
     })
 }
