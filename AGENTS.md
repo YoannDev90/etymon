@@ -66,4 +66,6 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 - A workspace keeps a `stats` cache next to its overlay, and the repository keeps
   `.etymon/index` for its own working directory; a stamp is trusted only if the
   filesystem numbers still match and the file is older than the scan. These are
-  caches: written without fsync, read leniently, never an error to lose them.
+  caches: written without fsync, read leniently, never an error to lose them. The
+  format is binary (prefix-shared paths, raw identifiers, varints) and versioned; an
+  unknown version is a cache miss, not an error.

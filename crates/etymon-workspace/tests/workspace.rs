@@ -201,7 +201,7 @@ fn stats_round_trip() {
     };
     let mut stats = Stats::default();
     stats.replace(BTreeMap::from([(b"src/lib.rs".to_vec(), stamp)]));
-    let decoded = Stats::decode(&stats.encode().expect("encode")).expect("decode");
+    let decoded = Stats::decode(&stats.encode()).expect("decode");
     assert_eq!(decoded, stats);
 }
 
@@ -234,7 +234,7 @@ fn a_stamp_that_matches_is_not_read_again() {
             inode: metadata.ino(),
         },
     )]));
-    fs::write(stats_path(&repo, &work), stats.encode().expect("encode")).expect("write");
+    fs::write(stats_path(&repo, &work), stats.encode()).expect("write");
 
     let mut workspace = Workspace::find(&work).expect("find").expect("workspace");
     workspace.record().expect("record");

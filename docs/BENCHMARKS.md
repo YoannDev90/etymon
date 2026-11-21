@@ -179,26 +179,53 @@ should not be read:
 
 | Files | Before | After |
 |---|---|---|
-| 200 | 16.6 ms | 16.6 ms |
-| 1000 | 36.9 ms | 19.6 ms |
-| 5000 | 127.3 ms | 53.7 ms |
+| 200 | 16.6 ms | 14.6 ms |
+| 1000 | 36.9 ms | 18.6 ms |
+| 5000 | 127.3 ms | 52.9 ms |
 
 Same shape as the workspace: nothing at 200 files, half the commit at 1000, 58% off
 at 5000. The two paths share `scan_files_reusing` and the `Stats` codec, so there is
 one place where a stamp is trusted and one place where it is written.
 
-Where the rest of the 54 ms goes at 5000 files, timed from the outside:
+### What the index format is worth
 
-| Command | Time | What it contains |
-|---|---|---|
-| `commit` with nothing changed, index intact | 37.3 ms | stat every file, read a 637 KB index, flatten the base tree, rewrite the index |
-| `commit` with nothing changed, index deleted | 114.1 ms | the same, plus reading and hashing 5000 files |
-| `commit` with one file changed | 54.7 ms | the first, plus folding the tree and appending the log |
+The first version wrote one text line per path, with the identifier in hex. At 5000
+files that was 637 KB, half of it the hex of 32-byte hashes. The format is now a
+banner, a version, an entry count, then per path: the prefix it shares with the path
+before it, the suffix, the mode, the raw identifier, and varints for size, mtime,
+mtime in nanoseconds and inode. 270 KB for the same tree, 58% smaller, and about
+5 ms off a commit at 5000 files.
 
-So 77 ms of reading went away, and what is left is a scan that costs 37 ms without
-touching a single file. Flattening the base tree and rewriting a 637 KB index on
-every commit is the next thing to attack, and both want the same answer: a path
-index that the tree operations read instead of rebuilding.
+Reading and writing it is no longer the cost. Instrumented once, at 5000 files:
+
+| Phase | Time |
+|---|---|
+| read the index | 1.6 ms |
+| filter to the trusted stamps | 0.8 ms |
+| scan the working tree | 26.5 ms |
+| diff against the base tree | 0.9 ms |
+| fold the tree, write the commit | 9.1 ms |
+| append to the log | 1.2 ms |
+| write the index | 0.6 ms |
+
+And inside the 26.5 ms scan: 4.2 ms listing and sorting directories, **17.7 ms of
+`lstat`**, 4.6 ms building the maps. The commit is now syscall-bound. On this
+machine an `lstat` costs about 3.5 µs, which is the floor any scan that stats every
+file will hit, and no index format changes it.
+
+### A shortcut that did not pay
+
+The obvious next idea was to record the base tree in the index and, when the tip
+still matches it, treat the stamps themselves as the delta: no tree to flatten, no
+`lstat` comparison against the base. It was built, measured and dropped. Flattening
+the base tree costs 0.9 ms at 5000 files, so the shortcut bought nothing, and it
+made the index load-bearing for correctness instead of a cache. The measurement is
+the only reason to know that; the guess was wrong.
+
+What the numbers do point at is not stat-ing 5000 files at all: a directory mtime
+check that skips untouched directories, or a filesystem notification stream
+(`fanotify`) feeding the index. Both are larger changes than the ones above, and
+both would show up in this same table.
 
 ## What is not measured
 

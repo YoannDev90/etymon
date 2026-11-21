@@ -247,7 +247,8 @@ merge.
   size, mtime in seconds and nanoseconds, inode. A scan stats every file and reads
   only the ones whose numbers moved. Both files are caches, so they are written
   without fsync, read leniently, and a stamp taken in the same second as the scan is
-  not trusted.
+  not trusted. The format is binary: paths share a prefix with their predecessor,
+  identifiers are raw, and numbers are varints.
 - **Overlay.** A per-workspace map of changed paths to blobs, with tombstones for
   deletions, held client-side and persisted atomically. It is already the delta
   against the base: the tree is folded from it only at seal time, and conflict

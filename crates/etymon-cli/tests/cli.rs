@@ -1174,3 +1174,32 @@ fn the_root_commit_keeps_a_stat_index() {
         String::from_utf8_lossy(&third.stdout)
     );
 }
+
+#[test]
+fn a_second_root_commit_records_what_changed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("keep.txt"), b"keep\n").expect("write");
+    fs::write(root.join("gone.txt"), b"gone\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+
+    // Written in the same second as the commit before, so the stamps are too fresh
+    // to trust and the files are read again. The index is still the delta.
+    fs::write(root.join("keep.txt"), b"changed\n").expect("write");
+    fs::remove_file(root.join("gone.txt")).expect("remove");
+    fs::write(root.join("new.txt"), b"new\n").expect("write");
+    assert!(run(root, &["commit", "-m", "second"]).status.success());
+
+    let out = root.join("out");
+    let checkout = run(root, &["checkout", "main", "out"]);
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    assert_eq!(fs::read(out.join("keep.txt")).expect("read"), b"changed\n");
+    assert_eq!(fs::read(out.join("new.txt")).expect("read"), b"new\n");
+    assert!(!out.join("gone.txt").exists(), "a deleted file came back");
+}
