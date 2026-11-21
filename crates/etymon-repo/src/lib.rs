@@ -172,6 +172,16 @@ impl Default for RepoHeader {
     }
 }
 
+/// A change a reviewer marked ready to integrate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ready {
+    /// The commit that was approved, which is what makes the mark go stale when the
+    /// branch moves.
+    pub commit: Oid,
+    /// The branch it was on.
+    pub branch: String,
+}
+
 /// An open repository.
 #[derive(Clone, Debug)]
 pub struct Repo {
@@ -270,6 +280,55 @@ impl Repo {
     /// Returns the stat cache for the repository's own working directory.
     pub fn index_path(&self) -> PathBuf {
         Self::metadata_dir(&self.root).join("index")
+    }
+
+    /// Returns the list of changes a reviewer marked ready.
+    pub fn ready_path(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("ready")
+    }
+
+    /// The changes marked ready, in the order they were approved.
+    ///
+    /// A missing file is an empty list. A line that does not parse is skipped: the
+    /// file is a note a reviewer left for themselves, and losing the whole list over
+    /// one bad line would be worse than losing the line.
+    pub fn read_ready(&self) -> Result<Vec<Ready>, Error> {
+        let bytes = match fs::read(self.ready_path()) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(Error::Io(error)),
+        };
+
+        let mut out = Vec::new();
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let Some((oid, branch)) = line.split_once(' ') else {
+                continue;
+            };
+            let Ok(commit) = Oid::from_hex(oid) else {
+                continue;
+            };
+            if branch.is_empty() {
+                continue;
+            }
+            out.push(Ready {
+                commit,
+                branch: branch.to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Replaces the list of changes marked ready.
+    pub fn write_ready(&self, ready: &[Ready]) -> Result<(), Error> {
+        let mut bytes = Vec::new();
+        for entry in ready {
+            bytes.extend_from_slice(entry.commit.to_hex().as_bytes());
+            bytes.push(b' ');
+            bytes.extend_from_slice(entry.branch.as_bytes());
+            bytes.push(b'\n');
+        }
+        atomic_write(&self.ready_path(), &bytes)?;
+        Ok(())
     }
 
     /// Returns the object database.

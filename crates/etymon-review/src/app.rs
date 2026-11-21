@@ -109,6 +109,8 @@ pub struct Candidate {
     pub to: String,
     /// How many commits the older revision does not have.
     pub commits: usize,
+    /// Whether a reviewer marked this exact change ready to integrate.
+    pub approved: bool,
     /// The other changes that touch the same symbols.
     pub overlaps: Vec<Overlap>,
 }
@@ -154,6 +156,13 @@ pub enum Outcome {
         from: String,
         /// Newer revision.
         to: String,
+    },
+    /// Mark a waiting change ready to integrate, or take the mark back.
+    Ready {
+        /// The branch to mark.
+        branch: String,
+        /// Whether it becomes ready or stops being ready.
+        ready: bool,
     },
 }
 
@@ -381,11 +390,24 @@ impl App {
         self
     }
 
-    /// Adds the changes waiting to be read.
+    /// Adds the changes waiting to be read, the ready ones first.
+    ///
+    /// The order within each group is the one given, which is oldest first: what a
+    /// reviewer approved goes to the top because that is what happens next.
     #[must_use]
     pub fn with_queue(mut self, queue: Vec<Candidate>) -> Self {
         self.queue = queue;
+        self.queue.sort_by_key(|candidate| !candidate.approved);
         self
+    }
+
+    /// How many waiting changes are ready.
+    #[must_use]
+    pub fn ready(&self) -> usize {
+        self.queue
+            .iter()
+            .filter(|candidate| candidate.approved)
+            .count()
     }
 
     /// How far the impact walk goes.

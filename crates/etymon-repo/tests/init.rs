@@ -66,3 +66,32 @@ fn objects_round_trip_through_the_repo() {
     let oid = repo.write_object(&blob).expect("write");
     assert_eq!(repo.read_object(oid).expect("read"), blob);
 }
+
+#[test]
+fn a_ready_list_survives_a_round_trip_and_ignores_junk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = etymon_repo::Repo::init(dir.path()).expect("init");
+
+    assert!(repo.read_ready().expect("read").is_empty());
+
+    let one = etymon_core::oid::Oid::from_bytes([1; 32]);
+    let two = etymon_core::oid::Oid::from_bytes([2; 32]);
+    let ready = vec![
+        etymon_repo::Ready {
+            commit: one,
+            branch: "feature-a".to_string(),
+        },
+        etymon_repo::Ready {
+            commit: two,
+            branch: "feature-b".to_string(),
+        },
+    ];
+    repo.write_ready(&ready).expect("write");
+    assert_eq!(repo.read_ready().expect("read"), ready);
+
+    // A line nobody can parse costs that line, not the list.
+    let mut bytes = std::fs::read(repo.ready_path()).expect("read file");
+    bytes.extend_from_slice(b"not an entry\nshort\n");
+    std::fs::write(repo.ready_path(), bytes).expect("write file");
+    assert_eq!(repo.read_ready().expect("read"), ready);
+}

@@ -29,26 +29,40 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => return Ok(Outcome::Quit),
-            KeyCode::Down | KeyCode::Char('j') => app.next(),
-            KeyCode::Up | KeyCode::Char('k') => app.previous(),
-            KeyCode::Tab => app.next_view(),
-            KeyCode::BackTab => app.previous_view(),
-            KeyCode::Char('1') => app.show(View::Impact),
-            KeyCode::Char('2') => app.show(View::Changes),
-            KeyCode::Char('3') => app.show(View::Queue),
-            KeyCode::Enter => {
-                if let Some(candidate) = app.selected_candidate() {
-                    return Ok(Outcome::Open {
-                        from: candidate.from.clone(),
-                        to: candidate.to.clone(),
-                    });
-                }
-            }
-            _ => {}
+        if let Some(outcome) = press(app, key.code) {
+            return Ok(outcome);
         }
     }
+}
+
+/// What one keypress does, so that the keys are testable without a terminal.
+pub fn press(app: &mut App, code: KeyCode) -> Option<Outcome> {
+    match code {
+        KeyCode::Char('q') | KeyCode::Esc => return Some(Outcome::Quit),
+        KeyCode::Down | KeyCode::Char('j') => app.next(),
+        KeyCode::Up | KeyCode::Char('k') => app.previous(),
+        KeyCode::Tab => app.next_view(),
+        KeyCode::BackTab => app.previous_view(),
+        KeyCode::Char('1') => app.show(View::Impact),
+        KeyCode::Char('2') => app.show(View::Changes),
+        KeyCode::Char('3') => app.show(View::Queue),
+        KeyCode::Char('a') => {
+            let candidate = app.selected_candidate()?;
+            return Some(Outcome::Ready {
+                branch: candidate.label.clone(),
+                ready: !candidate.approved,
+            });
+        }
+        KeyCode::Enter => {
+            let candidate = app.selected_candidate()?;
+            return Some(Outcome::Open {
+                from: candidate.from.clone(),
+                to: candidate.to.clone(),
+            });
+        }
+        _ => {}
+    }
+    None
 }
 
 /// The size of the terminal, or a sensible default when there is none.
@@ -214,6 +228,11 @@ fn queue_items(app: &App) -> Vec<ListItem<'static>> {
         .iter()
         .map(|candidate| {
             let mut spans = vec![
+                if candidate.approved {
+                    Span::styled("\u{2713} ", Style::new().fg(Color::Green))
+                } else {
+                    Span::raw("  ")
+                },
                 Span::styled(
                     format!("{:<20}", candidate.label),
                     Style::new().add_modifier(Modifier::BOLD),
@@ -251,6 +270,12 @@ fn render_detail(frame: &mut Frame, app: &App, area: Rect) {
                 )));
                 lines.push(Line::from(candidate.note()));
                 lines.push(Line::from(""));
+                if candidate.approved {
+                    lines.push(Line::from(Span::styled(
+                        "ready: integrate --all will take it",
+                        Style::new().fg(Color::Green),
+                    )));
+                }
 
                 if candidate.overlaps.is_empty() {
                     lines.push(Line::from(Span::styled(
@@ -290,7 +315,11 @@ fn render_detail(frame: &mut Frame, app: &App, area: Rect) {
 
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
-                    "enter opens it",
+                    if candidate.approved {
+                        "enter opens it   a takes the mark back"
+                    } else {
+                        "enter opens it   a marks it ready"
+                    },
                     Style::new().add_modifier(Modifier::DIM),
                 )));
             }
@@ -369,8 +398,13 @@ fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     let total = app.len();
     let position = if total == 0 { 0 } else { app.selected() + 1 };
 
+    let keys = if app.view() == View::Queue {
+        "q quit  1/2/3 view  tab  j/k move  a ready  enter open"
+    } else {
+        "q quit   1/2/3 view   tab next   j/k move"
+    };
     let mut spans = vec![
-        Span::raw("q quit   1/2/3 view   tab next   j/k move"),
+        Span::raw(keys),
         Span::styled(
             format!("   {position}/{total}"),
             Style::new().add_modifier(Modifier::DIM),
@@ -389,7 +423,9 @@ fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     if app.view() == View::Queue && !app.is_empty() {
         let conflicting = app.overlapping();
         let agreeing = app.agreeing();
-        let mut said = format!("   {total} waiting, {conflicting} conflicting");
+        let ready = app.ready();
+        let waiting = total - ready;
+        let mut said = format!("   {waiting} waiting, {ready} ready, {conflicting} conflicting");
         if agreeing > 0 {
             said.push_str(&format!(", {agreeing} agreeing"));
         }

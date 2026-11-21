@@ -12,7 +12,7 @@ use etymon_log::{ChangeId, Entry, EntryId, Log, Operation};
 use etymon_repo::tree_builder::{Change, fold};
 use etymon_repo::worktree::flatten;
 use etymon_repo::worktree::{diff_reusing, diff_watching};
-use etymon_repo::{PathChanges, Repo, create_commit, merge_base, sync_tree};
+use etymon_repo::{PathChanges, Ready, Repo, create_commit, merge_base, sync_tree};
 use etymon_workspace::{Stats, Workspace};
 
 use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
@@ -346,28 +346,167 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
         }
     };
 
-    let (theirs, _) = crate::workspace::resolve(&repo, reference)?;
-    let base = merge_base(&repo, ours, theirs)?
+    let tip = merge_into(&repo, &mut log, &ref_name, ours, reference, force)?;
+    if let Some(workspace) = workspace
+        && tip != ours
+    {
+        catch_up(&repo, workspace, ours, tip)?;
+    }
+    Ok(())
+}
+
+/// Marks a branch ready to integrate, or takes the mark back.
+///
+/// The commit is recorded, not just the name: an approval is about a change, so a
+/// branch that moves afterwards is no longer approved.
+pub fn approve(reference: &str, drop: bool) -> Result<()> {
+    let repo = discover()?;
+    let (tip, name) = crate::workspace::resolve(&repo, reference)?;
+    let branch = name
+        .strip_prefix("refs/heads/")
+        .unwrap_or(reference)
+        .to_string();
+
+    let mut ready = repo.read_ready()?;
+    let marked = ready.iter().any(|entry| entry.branch == branch);
+
+    if drop {
+        if !marked {
+            println!("{branch} was not marked ready");
+            return Ok(());
+        }
+        ready.retain(|entry| entry.branch != branch);
+        repo.write_ready(&ready)?;
+        println!("no longer ready: {branch}");
+        return Ok(());
+    }
+
+    match repo.read_object(tip)? {
+        Object::Commit(_) => {}
+        _ => bail!("{reference} is not a commit"),
+    }
+    if !marked {
+        ready.push(Ready {
+            commit: tip,
+            branch: branch.clone(),
+        });
+        repo.write_ready(&ready)?;
+        println!("ready: {branch} at {}", &tip.to_hex()[..16]);
+    } else {
+        println!("{branch} was already marked ready");
+    }
+    Ok(())
+}
+
+/// Integrates every branch marked ready, in the order they were approved.
+///
+/// Stops at the first one that cannot be merged and leaves it, and everything after
+/// it, ready: a failed merge is a question for a person, not something to skip past.
+pub fn integrate_all(force: bool) -> Result<()> {
+    let repo = discover()?;
+    let mut log = Log::open(repo.log_dir())?;
+    let workspace = Workspace::find(Path::new("."))?;
+    if let Some(workspace) = &workspace
+        && !workspace.status()?.is_empty()
+    {
+        bail!("commit your changes first: this workspace is not clean");
+    }
+
+    let mut ready = repo.read_ready()?;
+    if ready.is_empty() {
+        println!("nothing is marked ready");
+        return Ok(());
+    }
+
+    let before = log
+        .state()
+        .refs
+        .get(MAIN)
+        .copied()
+        .ok_or_else(|| anyhow!("{MAIN} does not exist"))?;
+    let mut ours = before;
+    let mut done = 0;
+
+    while let Some(entry) = ready.first().cloned() {
+        let tip = log
+            .state()
+            .refs
+            .get(&format!("refs/heads/{}", entry.branch))
+            .copied();
+
+        let Some(tip) = tip else {
+            println!("{} is gone; dropping it from the list", entry.branch);
+            ready.remove(0);
+            repo.write_ready(&ready)?;
+            continue;
+        };
+        if tip != entry.commit {
+            println!(
+                "{} moved since it was approved; approve it again",
+                entry.branch
+            );
+            ready.remove(0);
+            repo.write_ready(&ready)?;
+            continue;
+        }
+
+        match merge_into(&repo, &mut log, MAIN, ours, &entry.branch, force) {
+            Ok(merged) => {
+                ours = merged;
+                done += 1;
+                ready.remove(0);
+                repo.write_ready(&ready)?;
+            }
+            Err(error) => {
+                return Err(error.context(format!(
+                    "stopped at {} after {done} integrated; it and {} more stay ready",
+                    entry.branch,
+                    ready.len()
+                )));
+            }
+        }
+    }
+
+    if let Some(workspace) = workspace
+        && done > 0
+    {
+        catch_up(&repo, workspace, before, ours)?;
+    }
+    println!("{done} integrated");
+    Ok(())
+}
+
+/// Merges `reference` into `ours`, moving `ref_name`, and returns the new tip.
+///
+/// The workspace, if there is one, is left to the caller: a run that integrates
+/// several branches wants to write the files once, at the end.
+fn merge_into(
+    repo: &Repo,
+    log: &mut Log,
+    ref_name: &str,
+    ours: Oid,
+    reference: &str,
+    force: bool,
+) -> Result<Oid> {
+    let (theirs, _) = crate::workspace::resolve(repo, reference)?;
+    let base = merge_base(repo, ours, theirs)?
         .ok_or_else(|| anyhow!("{ours} and {theirs} share no history"))?;
 
     if base == ours {
-        append_ref(&mut log, ref_name.clone(), ours, theirs)?;
-        if let Some(workspace) = workspace {
-            catch_up(&repo, workspace, ours, theirs)?;
-        }
+        append_ref(log, ref_name.to_string(), ours, theirs)?;
         println!("fast-forwarded {ref_name} to {theirs}");
-        return Ok(());
+        return Ok(theirs);
     }
     if base == theirs {
         println!("{ref_name} already contains {reference}");
-        return Ok(());
+        return Ok(ours);
     }
 
-    let semantic = crate::semantic::cache_for(&repo)?;
+    let semantic = crate::semantic::cache_for(repo)?;
     let found = etymon_semantic::conflicts(
-        &crate::semantic::symbols_at(&repo, &semantic, base)?,
-        &crate::semantic::symbols_at(&repo, &semantic, ours)?,
-        &crate::semantic::symbols_at(&repo, &semantic, theirs)?,
+        &crate::semantic::symbols_at(repo, &semantic, base)?,
+        &crate::semantic::symbols_at(repo, &semantic, ours)?,
+        &crate::semantic::symbols_at(repo, &semantic, theirs)?,
     );
     let structural: Vec<_> = found
         .iter()
@@ -389,9 +528,9 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
     }
 
     let store = repo.objects();
-    let base_files = flatten(tree_of(&repo, base)?, store)?;
-    let ours_files = flatten(tree_of(&repo, ours)?, store)?;
-    let theirs_files = flatten(tree_of(&repo, theirs)?, store)?;
+    let base_files = flatten(tree_of(repo, base)?, store)?;
+    let ours_files = flatten(tree_of(repo, ours)?, store)?;
+    let theirs_files = flatten(tree_of(repo, theirs)?, store)?;
     let mut merged = merge(&base_files, &ours_files, &theirs_files);
 
     let mut unresolved = Vec::new();
@@ -441,7 +580,7 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
     let tree = fold(None, &changes, store)?;
     let identity = identity_from_env()?;
     let commit_oid = create_commit(
-        &repo,
+        repo,
         tree,
         &[ours, theirs],
         &identity,
@@ -450,12 +589,9 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
         Vec::new(),
     )?;
 
-    append_ref(&mut log, ref_name.clone(), ours, commit_oid)?;
-    if let Some(workspace) = workspace {
-        catch_up(&repo, workspace, ours, commit_oid)?;
-    }
+    append_ref(log, ref_name.to_string(), ours, commit_oid)?;
     println!("{commit_oid}");
-    Ok(())
+    Ok(commit_oid)
 }
 
 fn append_ref(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {

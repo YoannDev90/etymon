@@ -446,7 +446,7 @@ fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
 pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&str>) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
-    let queue = waiting(&repo, &cache)?;
+    let mut queue = waiting(&repo, &cache)?;
 
     let (mut from, mut to) = match (old, new) {
         (Some(old), Some(new)) => (old.to_string(), new.to_string()),
@@ -475,6 +475,10 @@ pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&st
             } => {
                 from = next;
                 to = previous;
+            }
+            Outcome::Ready { branch, ready } => {
+                crate::history::approve(&branch, !ready)?;
+                queue = waiting(&repo, &cache)?;
             }
         }
     }
@@ -562,6 +566,7 @@ fn waiting(repo: &Repo, cache: &Cache) -> Result<Vec<Candidate>> {
         return Ok(Vec::new());
     };
 
+    let ready = repo.read_ready()?;
     let mut pending: Vec<Pending> = Vec::new();
     for (name, tip) in &state.refs {
         let Some(branch) = name.strip_prefix("refs/heads/") else {
@@ -584,6 +589,9 @@ fn waiting(repo: &Repo, cache: &Cache) -> Result<Vec<Candidate>> {
                 from: main.to_hex(),
                 to: tip.to_hex(),
                 commits: count_between(repo, base, *tip)?,
+                approved: ready
+                    .iter()
+                    .any(|entry| entry.branch == *branch && entry.commit == *tip),
                 overlaps: Vec::new(),
             },
             base,

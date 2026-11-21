@@ -244,6 +244,7 @@ fn the_queue_says_what_is_waiting() {
             from: "aaaa".to_string(),
             to: "bbbb".to_string(),
             commits: 2,
+            approved: false,
             overlaps: Vec::new(),
         },
     ]);
@@ -300,6 +301,7 @@ fn the_queue_says_which_branches_touch_the_same_symbols() {
             from: "aaaa".to_string(),
             to: "bbbb".to_string(),
             commits: 3,
+            approved: false,
             overlaps: vec![etymon_review::Overlap {
                 with: "feature-b".to_string(),
                 symbols: 2,
@@ -312,6 +314,7 @@ fn the_queue_says_which_branches_touch_the_same_symbols() {
             from: "aaaa".to_string(),
             to: "cccc".to_string(),
             commits: 1,
+            approved: false,
             overlaps: vec![etymon_review::Overlap {
                 with: "feature-a".to_string(),
                 symbols: 2,
@@ -328,7 +331,10 @@ fn the_queue_says_which_branches_touch_the_same_symbols() {
         screen.contains("2 symbols also touched by feature-b, 1 structural"),
         "{screen}"
     );
-    assert!(screen.contains("2 waiting, 2 conflicting"), "{screen}");
+    assert!(
+        screen.contains("2 waiting, 0 ready, 2 conflicting"),
+        "{screen}"
+    );
     assert_eq!(app.overlapping(), 2);
 }
 
@@ -340,6 +346,7 @@ fn the_queue_says_when_two_branches_made_the_same_change() {
             from: "aaaa".to_string(),
             to: "bbbb".to_string(),
             commits: 1,
+            approved: false,
             overlaps: vec![etymon_review::Overlap {
                 with: "fix-b".to_string(),
                 symbols: 0,
@@ -359,4 +366,64 @@ fn the_queue_says_when_two_branches_made_the_same_change() {
     assert!(!screen.contains("!2"), "{screen}");
     assert_eq!(app.agreeing(), 1);
     assert_eq!(app.overlapping(), 0);
+}
+
+fn waiting(label: &str, approved: bool) -> etymon_review::Candidate {
+    etymon_review::Candidate {
+        label: label.to_string(),
+        from: "aaaa".to_string(),
+        to: "bbbb".to_string(),
+        commits: 1,
+        approved,
+        overlaps: Vec::new(),
+    }
+}
+
+#[test]
+fn a_ready_change_sits_above_the_waiting_ones() {
+    let mut app = App::new(Vec::new(), HashMap::new(), HashMap::new())
+        .with_queue(vec![waiting("first", false), waiting("second", true)]);
+
+    assert_eq!(app.queue()[0].label, "second");
+    assert_eq!(app.ready(), 1);
+
+    app.show(View::Queue);
+    let screen = render(&app);
+    assert!(screen.contains("1 waiting, 1 ready"), "{screen}");
+    assert!(
+        screen.contains("ready: integrate --all will take it"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn pressing_a_marks_the_change_under_the_cursor_ready() {
+    let mut app = App::new(Vec::new(), HashMap::new(), HashMap::new())
+        .with_queue(vec![waiting("feature", false)]);
+    app.show(View::Queue);
+
+    let outcome = etymon_review::press(&mut app, crossterm::event::KeyCode::Char('a'));
+    assert_eq!(
+        outcome,
+        Some(etymon_review::Outcome::Ready {
+            branch: "feature".to_string(),
+            ready: true,
+        })
+    );
+}
+
+#[test]
+fn pressing_a_on_a_ready_change_takes_the_mark_back() {
+    let mut app = App::new(Vec::new(), HashMap::new(), HashMap::new())
+        .with_queue(vec![waiting("feature", true)]);
+    app.show(View::Queue);
+
+    let outcome = etymon_review::press(&mut app, crossterm::event::KeyCode::Char('a'));
+    assert_eq!(
+        outcome,
+        Some(etymon_review::Outcome::Ready {
+            branch: "feature".to_string(),
+            ready: false,
+        })
+    );
 }

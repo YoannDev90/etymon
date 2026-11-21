@@ -123,10 +123,21 @@ enum Command {
     /// Merge another branch into the current one.
     Integrate {
         /// Branch, tag or commit to merge in.
-        reference: String,
+        reference: Option<String>,
+        /// Merge every branch marked ready, in the order it was approved.
+        #[arg(long)]
+        all: bool,
         /// Merge even when the branches disagree about a symbol.
         #[arg(long)]
         force: bool,
+    },
+    /// Mark a branch ready to integrate, or take the mark back.
+    Approve {
+        /// Branch, tag or commit to mark.
+        reference: String,
+        /// Take the mark back.
+        #[arg(long)]
+        drop: bool,
     },
     /// Show what changed in this workspace.
     Status,
@@ -241,7 +252,16 @@ fn run() -> Result<()> {
         Command::Commit { message, branch } => history::commit(&message, &branch),
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
         Command::Log { oid } => history::log(oid.as_deref()),
-        Command::Integrate { reference, force } => history::integrate(&reference, force),
+        Command::Integrate {
+            reference,
+            all,
+            force,
+        } => match (all, reference) {
+            (true, _) => history::integrate_all(force),
+            (false, Some(reference)) => history::integrate(&reference, force),
+            (false, None) => Err(anyhow::anyhow!("name a branch, or pass --all")),
+        },
+        Command::Approve { reference, drop } => history::approve(&reference, drop),
         Command::Status => workspace::status(),
         Command::Symbols { path } => semantic::symbols(&path),
         Command::SemanticDiff { old, new } => semantic::diff(&old, &new),

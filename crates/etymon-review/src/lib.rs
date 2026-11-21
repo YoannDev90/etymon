@@ -11,4 +11,4 @@ pub use app::{
     App, Body, Call, Caller, Candidate, ImpactRow, Outcome, Overlap, Reached, Row, View, is_test,
     key, reach,
 };
-pub use ui::{render_once, run, terminal_size};
+pub use ui::{press, render_once, run, terminal_size};

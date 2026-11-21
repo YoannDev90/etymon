@@ -1624,3 +1624,105 @@ fn the_queue_calls_a_rename_and_an_edit_structural() {
     assert!(queue.contains("1 symbol also touched by"), "{queue}");
     assert!(queue.contains(", 1 structural"), "{queue}");
 }
+
+#[test]
+fn a_branch_marked_ready_is_integrated_by_all() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn one() -> usize {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn one() -> usize {\n    1\n}\n\npub fn two() -> usize {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "two", "--branch", "feature"])
+            .status
+            .success()
+    );
+
+    assert!(run(root, &["approve", "feature"]).status.success());
+    let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
+    assert!(queue.contains("\u{2713} feature"), "{queue}");
+    assert!(queue.contains("1 ready"), "{queue}");
+
+    let all = stdout(&run(root, &["integrate", "--all"]));
+    assert!(all.contains("1 integrated"), "{all}");
+    assert!(run(root, &["integrate", "--all"]).status.success());
+
+    let log = stdout(&run(root, &["log"]));
+    assert!(log.contains("two"), "{log}");
+
+    // Nothing is left to review, and the queue says so instead of drawing an empty one.
+    let queue = run(root, &["review", "--once", "--view", "queue"]);
+    assert!(!queue.status.success());
+    assert!(
+        String::from_utf8_lossy(&queue.stderr).contains("nothing is waiting to be read"),
+        "{}",
+        String::from_utf8_lossy(&queue.stderr)
+    );
+}
+
+#[test]
+fn a_branch_that_moved_after_being_approved_is_not_integrated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn one() -> usize {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn one() -> usize {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "two", "--branch", "feature"])
+            .status
+            .success()
+    );
+    assert!(run(root, &["approve", "feature"]).status.success());
+
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn one() -> usize {\n    3\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "three", "--branch", "feature"])
+            .status
+            .success()
+    );
+
+    let all = stdout(&run(root, &["integrate", "--all"]));
+    assert!(all.contains("moved since it was approved"), "{all}");
+    let log = stdout(&run(root, &["log"]));
+    assert!(!log.contains("three"), "{log}");
+}
+
+#[test]
+fn nothing_ready_integrates_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), "a\n").expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let all = stdout(&run(root, &["integrate", "--all"]));
+    assert!(all.contains("nothing is marked ready"), "{all}");
+}

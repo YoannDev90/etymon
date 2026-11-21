@@ -70,6 +70,46 @@ cursor.
 q quit   j/k move   2/5
 ```
 
+## Ready
+
+`a` on a waiting branch marks it ready, and the queue says so with a green tick. The
+branch moves to the top of the queue: what happens next goes first. `a` again takes the
+mark back.
+
+```
+│✓ feature            1 ahead             ││feature                                              │
+│  other              2 ahead  !1         ││1 commit the older revision does not have            │
+│                                           ││ready: integrate --all will take it                  │
+```
+
+Marking and integrating are separate because they are different decisions. Marking says
+"this change is right"; integrating moves files into a workspace and can fail on a
+merge. A reviewer who is reading a dozen agent branches wants to say the first thing
+quickly and let the second happen once.
+
+```
+etymon approve feature        # mark, the same as pressing a
+etymon approve --drop feature # take the mark back
+etymon integrate --all        # merge every ready branch into main, in order
+```
+
+`integrate --all` merges into `main` in the order the branches were marked, prints one
+line per merge, and rewrites the list after each one, so a run that is interrupted does
+not redo what it finished. It stops at the first branch that cannot be merged and leaves
+it, and everything after it, ready: a failed merge is a question for a person.
+
+The list lives in `.etymon/ready`, one line per entry:
+
+```
+<commit hex> <branch>
+```
+
+The commit is recorded, not only the name, because an approval is about a change. A
+branch that moves after it was marked is not approved any more: `integrate --all` says
+so, drops the entry, and waits for the change to be read again. A line that does not
+parse is skipped — the file is a note a reviewer left for themselves, and one bad line
+should not cost the list.
+
 ## Queue
 
 Every branch holding commits `main` does not have, oldest first, with how many, and

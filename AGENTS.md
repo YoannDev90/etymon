@@ -56,6 +56,9 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 - The review screen is a function of `App`: `render_once` draws the same code into a
   `TestBackend`, so a screen is tested as text. The three views keep their own cursor;
   `reach` walks the call graph three steps and stops.
+- `.etymon/ready` holds the branches a reviewer marked ready, as `<commit hex> <branch>`
+  per line: the commit is recorded so a branch that moves afterwards stops being
+  approved. `integrate --all` consumes it in order and rewrites it after each merge.
 - The queue compares branches pairwise with `etymon_semantic::conflicts`, but only
   pairs whose changed files intersect: `changed_paths` walks two trees once per commit
   (memoised by tree oid), and the symbol maps are read through the union of all changed
