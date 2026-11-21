@@ -10,8 +10,8 @@ use etymon_core::tree::EntryMode;
 use etymon_diff::{TextMerge, merge, merge_text};
 use etymon_log::{ChangeId, Entry, EntryId, Log, Operation};
 use etymon_repo::tree_builder::{Change, fold};
-use etymon_repo::worktree::diff_reusing;
 use etymon_repo::worktree::flatten;
+use etymon_repo::worktree::{diff_reusing, diff_watching};
 use etymon_repo::{PathChanges, Repo, create_commit, merge_base, sync_tree};
 use etymon_workspace::{Stats, Workspace};
 
@@ -41,9 +41,42 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
     };
 
     let index = repo.index_path();
-    let known = Stats::read(&index).trusted_before(now_seconds());
-    let (changes, scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
-    let stats = scan.index;
+    let now = now_seconds();
+    let all = Stats::read(&index);
+    let known = all.trusted_before(now);
+
+    // The watcher is asked before the scan, so that anything moving during the
+    // scan is reported next time rather than assumed to be in these stamps.
+    let watching = remote::watching();
+    let dirty = match (watching, all.watcher()) {
+        (Some((started, _)), Some((known, version))) if started == known => {
+            remote::dirty(version).filter(|(at, _, _)| *at == started)
+        }
+        _ => None,
+    };
+
+    let (changes, stats) = match dirty {
+        Some((started, version, mut paths)) => {
+            // A stamp taken in this same second is not trustworthy either way.
+            paths.extend(
+                all.files()
+                    .iter()
+                    .filter(|(_, stamp)| stamp.mtime >= now)
+                    .map(|(path, _)| path.clone()),
+            );
+            let (changes, scan) =
+                diff_watching(repo.root(), base_tree, repo.objects(), &known, &paths)?;
+            let mut stats = scan.index;
+            stats.set_watcher(Some((started, version)));
+            (changes, stats)
+        }
+        None => {
+            let (changes, scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
+            let mut stats = scan.index;
+            stats.set_watcher(watching);
+            (changes, stats)
+        }
+    };
 
     if changes.is_empty() {
         stats.write(&index)?;

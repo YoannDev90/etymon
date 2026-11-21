@@ -639,6 +639,109 @@ fn commits_go_through_a_running_daemon() {
 }
 
 #[test]
+fn a_second_daemon_leaves_the_first_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+
+    let first = start_daemon(root);
+
+    // It cannot have the log, so it must not have the socket either: a client that
+    // finds no listener but a held lock would wait forever.
+    let second = run(root, &["daemon"]);
+    assert!(!second.status.success());
+
+    let holders = run(root, &["lease", "list"]);
+    assert!(
+        holders.status.success(),
+        "{}",
+        String::from_utf8_lossy(&holders.stderr)
+    );
+
+    drop(first);
+}
+
+#[test]
+fn the_daemon_watcher_feeds_the_next_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    let daemon = start_daemon(root);
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/a.rs"), b"fn a() {}\n").expect("write");
+    fs::write(root.join("src/gone.rs"), b"fn gone() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+
+    // The index now names the watcher, so this commit reads only what moved: one
+    // file written, one removed, one added.
+    fs::write(root.join("src/a.rs"), b"fn a() { 1 }\n").expect("write");
+    fs::remove_file(root.join("src/gone.rs")).expect("remove");
+    fs::write(root.join("src/new.rs"), b"fn new() {}\n").expect("write");
+    let moved = run(root, &["commit", "-m", "moved"]);
+    assert!(
+        moved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+
+    // Nothing moved: the watcher says so, and no entry is written.
+    let quiet = run(root, &["commit", "-m", "quiet"]);
+    assert!(quiet.status.success());
+    assert!(
+        stdout(&quiet).contains("nothing to commit"),
+        "{}",
+        stdout(&quiet)
+    );
+
+    // The tree the watcher built is the tree the files make.
+    assert!(run(root, &["checkout", "main", "copy"]).status.success());
+    let copy = root.join("copy");
+    assert_eq!(
+        fs::read_to_string(copy.join("src/a.rs")).expect("read"),
+        "fn a() { 1 }\n"
+    );
+    assert_eq!(
+        fs::read_to_string(copy.join("src/new.rs")).expect("read"),
+        "fn new() {}\n"
+    );
+    assert!(!copy.join("src/gone.rs").exists(), "the removal was lost");
+
+    drop(daemon);
+}
+
+#[test]
+fn a_restarted_daemon_makes_the_index_scan_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    let daemon = start_daemon(root);
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    drop(daemon);
+
+    // A change made while nothing was watching cannot be reported by the next
+    // watcher, whose stamps predate it.
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    let daemon = start_daemon(root);
+    let second = run(root, &["commit", "-m", "second"]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert!(run(root, &["checkout", "main", "copy"]).status.success());
+    assert_eq!(
+        fs::read_to_string(root.join("copy/a.txt")).expect("read"),
+        "two\n"
+    );
+
+    drop(daemon);
+}
+
+#[test]
 fn a_lease_keeps_another_writer_out() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

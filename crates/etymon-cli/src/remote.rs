@@ -4,6 +4,7 @@
 //! is what one agent needs; with it, the log has a single writer and leases are
 //! enforced.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
@@ -17,6 +18,37 @@ pub fn socket() -> Option<PathBuf> {
     let repo = discover().ok()?;
     let socket = repo.socket_path();
     socket.exists().then_some(socket)
+}
+
+/// Returns the watcher's identity and current version, if there is one.
+///
+/// Taken before a scan: the version returned here is the one an index may record,
+/// because anything that moves after it will be reported next time.
+pub fn watching() -> Option<(i64, u64)> {
+    let socket = socket()?;
+    match etymon_daemon::call(&socket, &Request::Watching) {
+        Ok(Response::Watching { started, version }) => Some((started, version)),
+        _ => None,
+    }
+}
+
+/// Returns the paths that moved after `since`, if the watcher can say.
+///
+/// `None` means "scan the tree": no daemon, a daemon that started after the stamps
+/// were written, a watcher that lost events, or a protocol the client does not
+/// understand. Every one of those is a reason to be slower, none a reason to be
+/// wrong.
+pub fn dirty(since: u64) -> Option<(i64, u64, BTreeSet<Vec<u8>>)> {
+    let socket = socket()?;
+    match etymon_daemon::call(&socket, &Request::Dirty { since }) {
+        Ok(Response::Dirty {
+            started,
+            version,
+            overflow,
+            paths,
+        }) if !overflow => Some((started, version, paths.into_iter().collect())),
+        _ => None,
+    }
 }
 
 /// Appends an entry, through the daemon when one is running.

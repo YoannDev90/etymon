@@ -17,7 +17,7 @@ use crate::Error;
 use crate::worktree::Stamp;
 
 const MAGIC: &[u8] = b"etymon index\n";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /// What the filesystem said about a directory when it was last listed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ impl DirStamp {
 pub struct Index {
     dirs: BTreeMap<Vec<u8>, DirStamp>,
     files: BTreeMap<Vec<u8>, Stamp>,
+    watcher: Option<(i64, u64)>,
 }
 
 impl Index {
@@ -64,6 +65,21 @@ impl Index {
     pub fn replace(&mut self, dirs: BTreeMap<Vec<u8>, DirStamp>, files: BTreeMap<Vec<u8>, Stamp>) {
         self.dirs = dirs;
         self.files = files;
+        self.watcher = None;
+    }
+
+    /// Returns the watcher instance and version these stamps were taken under.
+    ///
+    /// The daemon's watcher reports paths by version, so a set of stamps is only
+    /// cheaper than a scan while the watcher that produced it is still running.
+    #[must_use]
+    pub fn watcher(&self) -> Option<(i64, u64)> {
+        self.watcher
+    }
+
+    /// Records the watcher instance and version to ask next time.
+    pub fn set_watcher(&mut self, watcher: Option<(i64, u64)>) {
+        self.watcher = watcher;
     }
 
     pub(crate) fn insert_dir(&mut self, path: Vec<u8>, stamp: DirStamp) {
@@ -72,6 +88,10 @@ impl Index {
 
     pub(crate) fn insert_file(&mut self, path: Vec<u8>, stamp: Stamp) {
         self.files.insert(path, stamp);
+    }
+
+    pub(crate) fn remove_file(&mut self, path: &[u8]) {
+        self.files.remove(path);
     }
 
     /// Returns the stamps taken before `now`, in seconds.
@@ -94,6 +114,7 @@ impl Index {
                 .filter(|(_, stamp)| stamp.mtime < now)
                 .map(|(path, stamp)| (path.clone(), *stamp))
                 .collect(),
+            watcher: self.watcher,
         }
     }
 
@@ -107,6 +128,14 @@ impl Index {
         let mut out = Vec::with_capacity(MAGIC.len() + 8 + self.files.len() * 64);
         out.extend_from_slice(MAGIC);
         out.push(VERSION);
+        match self.watcher {
+            Some((started, version)) => {
+                out.push(1);
+                varint(&mut out, zigzag(started));
+                varint(&mut out, version);
+            }
+            None => out.push(0),
+        }
 
         varint(&mut out, self.dirs.len() as u64);
         let mut previous: &[u8] = b"";
@@ -171,6 +200,12 @@ impl Index {
 
         let mut reader = Reader { bytes: body };
 
+        let watcher = match reader.byte()? {
+            0 => None,
+            1 => Some((unzigzag(reader.varint()?), reader.varint()?)),
+            _ => return Err(malformed("watcher flag")),
+        };
+
         let count = reader.length("directory count")?;
         let mut dirs = BTreeMap::new();
         let mut previous: Vec<u8> = Vec::new();
@@ -209,7 +244,11 @@ impl Index {
         if !reader.is_empty() {
             return Err(malformed("trailing bytes"));
         }
-        Ok(Self { dirs, files })
+        Ok(Self {
+            dirs,
+            files,
+            watcher,
+        })
     }
 }
 
@@ -347,6 +386,7 @@ mod tests {
                 ),
             ]),
         );
+        index.set_watcher(Some((1_700_000_000, 12)));
         index
     }
 
@@ -360,7 +400,7 @@ mod tests {
     fn an_empty_cache_is_a_banner_and_a_version() {
         let index = Index::default();
         let bytes = index.encode();
-        assert_eq!(bytes.len(), MAGIC.len() + 3);
+        assert_eq!(bytes.len(), MAGIC.len() + 4);
         assert_eq!(Index::decode(&bytes).expect("decode"), index);
     }
 
@@ -402,6 +442,16 @@ mod tests {
     #[test]
     fn garbage_is_rejected() {
         assert!(Index::decode(b"not a stats file").is_err());
+    }
+
+    #[test]
+    fn the_watcher_survives_a_round_trip_and_a_filter() {
+        let index = sample();
+        assert_eq!(index.watcher(), Some((1_700_000_000, 12)));
+        assert_eq!(index.trusted_before(0).watcher(), Some((1_700_000_000, 12)));
+        let mut replaced = index.clone();
+        replaced.replace(BTreeMap::new(), BTreeMap::new());
+        assert_eq!(replaced.watcher(), None, "a fresh scan owes no watcher");
     }
 
     #[test]

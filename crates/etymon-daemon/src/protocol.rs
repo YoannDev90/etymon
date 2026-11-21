@@ -45,6 +45,13 @@ pub enum Request {
     },
     /// List live leases.
     Holders,
+    /// Ask which paths moved after a version.
+    Dirty {
+        /// Version the client's index was written at.
+        since: u64,
+    },
+    /// Ask whether the tree is being watched, and from which version.
+    Watching,
     /// Stop the daemon.
     Shutdown,
 }
@@ -85,6 +92,24 @@ pub enum Response {
     Holders(Vec<Holder>),
     /// The daemon is stopping.
     Bye,
+    /// The watcher's identity and version, and no paths.
+    Watching {
+        /// When the watch started, in seconds since the epoch.
+        started: i64,
+        /// The version at the moment of the answer.
+        version: u64,
+    },
+    /// What the watcher has seen.
+    Dirty {
+        /// When the watch started, in seconds since the epoch.
+        started: i64,
+        /// Version to record alongside the paths.
+        version: u64,
+        /// Whether events were lost, in which case the paths mean nothing.
+        overflow: bool,
+        /// Paths touched after the requested version.
+        paths: Vec<Vec<u8>>,
+    },
     /// The request was refused.
     Error(String),
 }
@@ -129,6 +154,15 @@ impl Request {
                 block.push("request", "holders")?;
                 Vec::new()
             }
+            Self::Dirty { since } => {
+                block.push("request", "dirty")?;
+                block.push("since", since.to_string())?;
+                Vec::new()
+            }
+            Self::Watching => {
+                block.push("request", "watching")?;
+                Vec::new()
+            }
             Self::Shutdown => {
                 block.push("request", "shutdown")?;
                 Vec::new()
@@ -169,6 +203,10 @@ impl Request {
                 token: required(&block, "token")?,
             },
             "holders" => Self::Holders,
+            "dirty" => Self::Dirty {
+                since: number(&block, "since")?,
+            },
+            "watching" => Self::Watching,
             "shutdown" => Self::Shutdown,
             other => return Err(Error::Malformed(format!("unknown request {other:?}"))),
         })
@@ -202,6 +240,27 @@ impl Response {
                         format!("{}\t{}\t{}\n", holder.name, holder.holder, holder.remaining)
                             .as_bytes(),
                     );
+                }
+            }
+            Self::Watching { started, version } => {
+                block.push("response", "watching")?;
+                block.push("started", started.to_string())?;
+                block.push("version", version.to_string())?;
+            }
+            Self::Dirty {
+                started,
+                version,
+                overflow,
+                paths,
+            } => {
+                block.push("response", "dirty")?;
+                block.push("started", started.to_string())?;
+                block.push("version", version.to_string())?;
+                block.push("overflow", overflow.to_string())?;
+                varint(&mut body, paths.len() as u64);
+                for path in paths {
+                    varint(&mut body, path.len() as u64);
+                    body.extend_from_slice(path);
                 }
             }
             Self::Bye => block.push("response", "bye")?,
@@ -251,6 +310,32 @@ impl Response {
                 }
                 Self::Holders(holders)
             }
+            "watching" => Self::Watching {
+                started: block
+                    .get("started")
+                    .and_then(|raw| raw.parse().ok())
+                    .ok_or_else(|| Error::Malformed("started".to_string()))?,
+                version: number(&block, "version")?,
+            },
+            "dirty" => {
+                let mut reader = Reader { bytes: body };
+                let count = reader.varint()?;
+                let mut paths = Vec::new();
+                for _ in 0..count {
+                    let length = usize::try_from(reader.varint()?)
+                        .map_err(|_| Error::Malformed("path too long".to_string()))?;
+                    paths.push(reader.take(length)?.to_vec());
+                }
+                Self::Dirty {
+                    started: block
+                        .get("started")
+                        .and_then(|raw| raw.parse().ok())
+                        .ok_or_else(|| Error::Malformed("started".to_string()))?,
+                    version: number(&block, "version")?,
+                    overflow: block.get("overflow") == Some("true"),
+                    paths,
+                }
+            }
             "bye" => Self::Bye,
             "error" => Self::Error(String::from_utf8_lossy(body).into_owned()),
             other => {
@@ -280,4 +365,47 @@ fn number(block: &HeaderBlock, key: &'static str) -> Result<u64, Error> {
         .get(key)
         .and_then(|raw| raw.parse().ok())
         .ok_or_else(|| Error::Malformed(key.to_string()))
+}
+
+fn varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], Error> {
+        if len > self.bytes.len() {
+            return Err(Error::Malformed("truncated paths".to_string()));
+        }
+        let (taken, rest) = self.bytes.split_at(len);
+        self.bytes = rest;
+        Ok(taken)
+    }
+
+    fn varint(&mut self) -> Result<u64, Error> {
+        let mut value = 0u64;
+        let mut shift = 0;
+        loop {
+            let (&byte, rest) = self
+                .bytes
+                .split_first()
+                .ok_or_else(|| Error::Malformed("truncated paths".to_string()))?;
+            self.bytes = rest;
+            if shift > 63 {
+                return Err(Error::Malformed("varint too long".to_string()));
+            }
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+            shift += 7;
+        }
+    }
 }

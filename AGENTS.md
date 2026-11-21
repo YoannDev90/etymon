@@ -68,4 +68,10 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   filesystem numbers still match and the file is older than the scan. These are
   caches: written without fsync, read leniently, never an error to lose them. The
   format is binary (prefix-shared paths, raw identifiers, varints) and versioned; an
-  unknown version is a cache miss, not an error.
+  unknown version is a cache miss, not an error. It holds a stamp per directory as
+  well as per file, so a directory that has not moved is not listed again.
+- `etyemond` watches the working tree with inotify and answers `Watching` (its start
+  time and version) and `Dirty` (paths touched after a version). The index records
+  the pair it was built under; when the pair no longer matches — restarted daemon,
+  overflowed watcher, no daemon — the commit scans instead. Both paths must produce
+  the same tree, which is what the tests compare.

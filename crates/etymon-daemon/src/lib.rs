@@ -15,11 +15,13 @@ mod frame;
 mod lease;
 mod protocol;
 mod server;
+mod watch;
 
 pub use client::call;
 pub use lease::Leases;
 pub use protocol::{Holder, Request, Response, VERSION};
 pub use server::{Daemon, serve};
+pub use watch::{Snapshot, Watcher};
 
 /// Errors from the daemon and its protocol.
 #[derive(Debug, thiserror::Error)]

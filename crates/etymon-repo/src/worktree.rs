@@ -4,7 +4,7 @@
 //! only the paths whose content or mode differs from the base tree. Deletions are
 //! derived from the base tree, not from the working directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -260,6 +260,105 @@ fn walk(
         scan.files.insert(child, (oid, mode));
     }
     Ok(())
+}
+
+/// Like [`diff_reusing`], with the paths that moved supplied by a watcher.
+pub fn diff_watching(
+    root: &Path,
+    base: Option<Oid>,
+    store: &dyn ObjectStore,
+    known: &Index,
+    dirty: &BTreeSet<Vec<u8>>,
+) -> Result<(PathChanges, Scan), Error> {
+    let scan = scan_files_watching(root, store, known, dirty)?;
+    Ok((diff_files(&scan.files, base, store)?, scan))
+}
+
+/// Scans a working directory knowing which paths moved.
+///
+/// The watcher's list is the whole point: a path it did not report still holds
+/// what the index says it holds, so it is neither listed nor read. Anything under
+/// a path that moved is looked at too, since a removed directory takes its
+/// children with it without naming them.
+pub fn scan_files_watching(
+    root: &Path,
+    store: &dyn ObjectStore,
+    known: &Index,
+    dirty: &BTreeSet<Vec<u8>>,
+) -> Result<Scan, Error> {
+    let mut scan = Scan {
+        files: known
+            .files()
+            .iter()
+            .map(|(path, stamp)| (path.clone(), (stamp.oid, stamp.mode)))
+            .collect(),
+        index: known.clone(),
+        listed: 0,
+        read: 0,
+    };
+
+    let mut candidates: BTreeSet<Vec<u8>> = BTreeSet::new();
+    for path in dirty {
+        candidates.insert(path.clone());
+        let prefix = entry_path(path, b"");
+        let under = known
+            .files()
+            .range(prefix.clone()..)
+            .map(|(known_path, _)| known_path)
+            .take_while(|known_path| known_path.starts_with(&prefix));
+        candidates.extend(under.cloned());
+    }
+
+    for path in candidates {
+        let full = root.join(OsStr::from_bytes(&path));
+        let metadata = match fs::symlink_metadata(&full) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                scan.files.remove(&path);
+                scan.index.remove_file(&path);
+                continue;
+            }
+            Err(error) => return Err(Error::Io(error)),
+        };
+        if metadata.is_dir() {
+            continue;
+        }
+
+        let mode = if metadata.file_type().is_symlink() {
+            EntryMode::Symlink
+        } else if metadata.permissions().mode() & 0o111 != 0 {
+            EntryMode::Executable
+        } else {
+            EntryMode::File
+        };
+
+        let oid = match known.files().get(&path) {
+            Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
+            _ => {
+                let content = if metadata.file_type().is_symlink() {
+                    fs::read_link(&full)?.as_os_str().as_bytes().to_vec()
+                } else {
+                    fs::read(&full)?
+                };
+                scan.read += 1;
+                store.write_blob(&content)?
+            }
+        };
+
+        scan.index.insert_file(
+            path.clone(),
+            Stamp {
+                oid,
+                mode,
+                size: metadata.len(),
+                mtime: metadata.mtime(),
+                mtime_nanos: metadata.mtime_nsec(),
+                inode: metadata.ino(),
+            },
+        );
+        scan.files.insert(path, (oid, mode));
+    }
+    Ok(scan)
 }
 
 fn entry_path(dir: &[u8], name: &[u8]) -> Vec<u8> {

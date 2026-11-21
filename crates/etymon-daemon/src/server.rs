@@ -16,21 +16,32 @@ use crate::Error;
 use crate::frame;
 use crate::lease::Leases;
 use crate::protocol::{Request, Response};
+use crate::watch::Watcher;
 
 /// A repository held by one writer.
 #[derive(Debug)]
 pub struct Daemon {
     log: Log,
     leases: Leases,
+    watcher: Option<Watcher>,
     stopping: bool,
 }
 
 impl Daemon {
     /// Opens the repository's log.
     pub fn open(repo: &Repo) -> Result<Self, Error> {
+        // A watcher that cannot start costs a scan per commit, nothing more.
+        let watcher = match Watcher::start(repo.root()) {
+            Ok(watcher) => Some(watcher),
+            Err(error) => {
+                eprintln!("etymon: not watching the working tree: {error}");
+                None
+            }
+        };
         Ok(Self {
             log: Log::open_writer(repo.log_dir())?,
             leases: Leases::default(),
+            watcher,
             stopping: false,
         })
     }
@@ -58,6 +69,28 @@ impl Daemon {
                 }
             }
             Request::Holders => Response::Holders(self.leases.holders()),
+            Request::Watching => match &self.watcher {
+                Some(watcher) => {
+                    let snapshot = watcher.snapshot(u64::MAX);
+                    Response::Watching {
+                        started: snapshot.started,
+                        version: snapshot.version,
+                    }
+                }
+                None => Response::Error("this daemon is not watching the tree".to_string()),
+            },
+            Request::Dirty { since } => match &self.watcher {
+                Some(watcher) => {
+                    let snapshot = watcher.snapshot(since);
+                    Response::Dirty {
+                        started: snapshot.started,
+                        version: snapshot.version,
+                        overflow: snapshot.overflow,
+                        paths: snapshot.paths,
+                    }
+                }
+                None => Response::Error("this daemon is not watching the tree".to_string()),
+            },
             Request::Shutdown => {
                 self.stopping = true;
                 Response::Bye
@@ -114,18 +147,24 @@ pub fn serve(repo: &Repo, socket: &Path) -> Result<(), Error> {
     if let Some(parent) = socket.parent() {
         fs::create_dir_all(parent)?;
     }
+
+    // The log comes first: a daemon that cannot write must not take the socket
+    // away from the one that can.
+    let mut daemon = Daemon::open(repo)?;
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket)?;
 
-    let mut daemon = Daemon::open(repo)?;
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
-        daemon.connection(stream)?;
-        if daemon.stopping {
-            break;
+    let served = (|| {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            daemon.connection(stream)?;
+            if daemon.stopping {
+                break;
+            }
         }
-    }
+        Ok(())
+    })();
 
     let _ = fs::remove_file(socket);
-    Ok(())
+    served
 }

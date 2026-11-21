@@ -250,6 +250,38 @@ FILES=20000 DIRS=2000 COMMITS=6 benches/root.sh
 Five to eleven percent, which is what removing 4.2 ms of listing from a 26.5 ms scan
 buys. The scan is still 5000 `lstat` calls in a trench coat.
 
+### The daemon watches the tree instead
+
+`etyemond` puts an inotify watch on every directory it can reach and keeps the paths
+the kernel reports, each stamped with a version. A commit asks two questions: "what
+is your version now", before it reads anything, and "what moved since my version",
+using the version it wrote last time. The paths that come back are read; everything
+else keeps the blob the index already names, without a `stat`.
+
+```sh
+DAEMON=1 FILES=5000 COMMITS=10 benches/root.sh
+DAEMON=0 FILES=5000 COMMITS=10 benches/root.sh
+DAEMON=1 FILES=20000 DIRS=2000 COMMITS=6 benches/root.sh
+```
+
+| Shape | Scanning | Watched |
+|---|---|---|
+| 1000 files, 1 directory | 20.2 ms | 16.1 ms |
+| 5000 files, 1 directory | 47.8 ms | 23.8 ms |
+| 5000 files, 500 directories | 58.6 ms | 31.2 ms |
+| 20000 files, 2000 directories | 204.8 ms | 75.6 ms |
+
+The watcher is worth a factor of two at 5000 files and closer to three at 20000, and
+it is the only change so far that makes the cost stop growing with the size of the
+tree. What is left is the commit itself: folding the entries into trees, writing the
+objects, appending the entry. None of that depends on which files changed.
+
+The saving only holds while the watch has been continuous. The index records the
+watcher's start time and version; a commit that finds a different start time — a
+restarted daemon — or an overflowed watcher, scans the tree as it always did. So does
+a commit with no daemon at all, which is the default: the watcher is what a machine
+running dozens of agents gets, not what one `etymon commit` needs.
+
 ## What is not measured
 
 - **Memory.** `hyperfine` reports wall time. Peak resident size needs a different
