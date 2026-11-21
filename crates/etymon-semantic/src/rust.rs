@@ -340,7 +340,9 @@ fn collect_use_tree(node: Node<'_>, source: &[u8], prefix: &str, out: &mut Vec<I
             }
         }
         "use_as_clause" => {
-            let path = node.child_by_field_name("path").map_or_else(String::new, text);
+            let path = node
+                .child_by_field_name("path")
+                .map_or_else(String::new, text);
             let local = node
                 .child_by_field_name("alias")
                 .map_or_else(|| last_segment(&path).to_string(), text);

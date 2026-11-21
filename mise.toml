@@ -58,6 +58,10 @@ run = [
   "cargo deny check",
 ]
 
+[tasks.bench]
+description = "Measure the commands on a synthetic repository"
+run = "cargo build --release -p etymon-cli && benches/generate.sh /tmp/etymon-bench 200 20 && benches/run.sh /tmp/etymon-bench"
+
 [tasks.daemon]
 description = "Run the daemon"
 run = "cargo run -p etymon-daemon --bin etyemond"
