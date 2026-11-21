@@ -1,90 +1,51 @@
 # etymon
 
-**Version control built for agents working on very large repositories.**
+**Version control that understands your code — for humans and agents alike.**
 
-Etymon is an alternative to Git for one specific, growing workload: AI agents
-reading, navigating and reasoning about codebases that are too large to hold in
-context. It keeps the parts of Git's model that are good — a content-addressed
-object store and a commit DAG — and adds the layer Git never had: fast, shared,
-semantic indexes that an agent can query in milliseconds.
+Etymon is a version control system built on a simple idea: a diff should tell you
+what changed in your code, not which lines moved. It stores objects by content
+hash, walks history through a compact commit DAG, and — unlike line-based tools —
+tracks symbols and structure, so a function that moved to another file or was
+renamed is still recognized as the same function.
 
 The name comes from philology: an *etymon* is the ancestral form of a word, the
-root that later forms descend from. Etymon keeps track of where code came from.
+root that later forms descend from. That is what Etymon tries to preserve for your
+codebase — lineage, not just snapshots.
 
-## The problem
+## Why
 
-An agent working on a large repository asks questions Git answers badly:
+Line-based version control answers the wrong question. It tells you that 40 lines
+were deleted in one file and 40 added in another; it does not tell you that a
+function was moved. It reports a rename as a delete plus an add and guesses
+afterwards. It treats a reordered pair of independent blocks as a total rewrite.
+It has no notion of a symbol, a call site, or an import, so it cannot answer
+"what breaks if I change this signature?".
 
-| Question | Git today |
-| --- | --- |
-| Where is this function defined? | `grep`, then disambiguate by hand |
-| Who calls it? | `grep`, with false positives |
-| What breaks if I change this signature? | nothing answers this |
-| What changed semantically on this branch? | a line diff, thousands of lines long |
-| Where did this function move to? | `git log --follow`, reconstructed after the fact |
+Etymon keeps the parts of Git's model that are genuinely good — a content-addressed
+object store and a directed acyclic graph of commits — and rebuilds the layers
+above them around structure rather than lines.
 
-Worse, every answer starts from cold. The expensive derived data Git does have —
-the commit graph, the changed-path Bloom filters — is rebuilt per clone, never
-shared, and locked while it is written. Ten agents on the same monorepo each pay
-for it again.
+## Objective
 
-## The idea: shared sidecar indexes
+Etymon is meant to be used by humans and by AI agents as first-class users, and
+everything is optimized for that: heavy workflows, gigantic codebases, and the
+sharing of derived intelligence.
 
-Etymon never writes to your repository. It reads it, and publishes its derived
-data — commit graph, symbol graph, chunk manifests, path filters — into a
-**content-addressed sidecar store**, keyed by commit object ID.
-
-Because an index for commit `X` is a pure function of `X`:
-
-- **Nothing to coordinate.** Immutable artifacts, no locks, no staleness races,
-  no "index is locked by another process".
-- **Shared by construction.** Two clones, ten agents, CI and a laptop all resolve
-  the same commit to the same index. The store is global and keyed only by commit
-  OID, so forks share it too.
-- **Invisible to Git.** No new files in `.git`, no rewritten refs, no format
-  migration. Your repository stays a normal repository; delete the sidecar and
-  nothing breaks.
-
-Cold start becomes a lookup instead of a full history walk. That is the whole
-trick: an agent should never pay twice for an index that already exists.
-
-## What an agent gets
-
-*Illustrative — this interface is a target, not an implementation.*
-
-```console
-$ etymon index --fetch              # reuse a published index, build only what is missing
-$ etymon where parse_config --json  # definition sites, resolved
-$ etymon calls Config::load --json  # call sites, with a certainty level
-$ etymon impact --symbol Config::load --json
-$ etymon changed --since origin/main --semantic
-```
-
-Machine-readable by default, stable schema, bounded output. Built to be called in
-a loop by a model, not read by a human.
-
-## Design principles
-
-- **Read Git, do not replace it (yet).** Etymon indexes existing repositories
-  without converting them. A standalone object store is a later phase, not a
-  prerequisite for being useful.
-- **Derived data is a pure function of content.** Same commit, same index,
-  everywhere.
-- **Semantic analysis is optional.** If a parser fails, queries fall back to
-  syntax and text. Never a hard dependency.
-- **Every cache is versioned.** A parser upgrade must not silently reuse stale
-  results.
-- **Measure on real repositories.** Linux, Chromium, rust-lang/rust — or it does
-  not count.
-
-## Status
-
-Early. This repository contains a plan and a license. The read-only Git reader
-and the sidecar store come first.
+- **Scale.** Every operation stays usable on repositories with millions of
+  objects, with no full-history scan on the hot path.
+- **Concurrency.** Many readers, no lock contention, no duplicated work.
+- **Sharing.** Derived indexes are content-addressed and portable, so work done
+  once is reused instead of rebuilt — without adding anything to a classic
+  repository.
 
 ## Documentation
 
-- [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
+The design, the crate layout, the phases and the benchmarks live in
+[docs/PLAN.md](docs/PLAN.md).
+
+## Status
+
+Early. The repository contains a plan and a license; Phase 1 is next.
 
 ## License
 
