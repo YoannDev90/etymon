@@ -1143,3 +1143,34 @@ fn a_second_daemon_refuses_to_start() {
         String::from_utf8_lossy(&second.stderr)
     );
 }
+
+#[test]
+fn the_root_commit_keeps_a_stat_index() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    assert!(
+        root.join(".etymon/index").is_file(),
+        "a commit from the root should leave a stat index"
+    );
+
+    let second = run(root, &["commit", "-m", "second"]);
+    assert!(second.status.success());
+    assert!(
+        String::from_utf8_lossy(&second.stdout).contains("nothing to commit"),
+        "{}",
+        String::from_utf8_lossy(&second.stdout)
+    );
+
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    let third = run(root, &["commit", "-m", "third"]);
+    assert!(third.status.success());
+    assert!(
+        !String::from_utf8_lossy(&third.stdout).contains("nothing to commit"),
+        "{}",
+        String::from_utf8_lossy(&third.stdout)
+    );
+}

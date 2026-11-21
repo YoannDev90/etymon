@@ -10,10 +10,10 @@ use etymon_core::tree::EntryMode;
 use etymon_diff::{TextMerge, merge, merge_text};
 use etymon_log::{ChangeId, Entry, EntryId, Log, Operation};
 use etymon_repo::tree_builder::{Change, fold};
-use etymon_repo::worktree::diff;
+use etymon_repo::worktree::diff_reusing;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{PathChanges, Repo, create_commit, merge_base, sync_tree};
-use etymon_workspace::Workspace;
+use etymon_workspace::{Stats, Workspace};
 
 use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
 
@@ -40,7 +40,13 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
         None => None,
     };
 
-    let changes = diff(repo.root(), base_tree, repo.objects())?;
+    let index = repo.index_path();
+    let known = Stats::read(&index).trusted_before(now_seconds());
+    let (changes, stamps) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
+    let mut stats = Stats::default();
+    stats.replace(stamps);
+    stats.write(&index)?;
+
     if changes.is_empty() {
         println!("nothing to commit");
         return Ok(());

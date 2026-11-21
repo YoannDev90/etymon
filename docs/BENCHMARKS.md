@@ -165,9 +165,27 @@ Two rules keep the cache honest:
 - A missing, corrupt or unreadable `stats` file is not an error. It costs a full
   scan, which is exactly what the cache saves.
 
-The root working directory has no such cache yet: `etymon commit` outside a
-workspace still hashes everything, because there is nowhere per-repository to keep
-the stamps.
+### The repository's own working directory
+
+```sh
+benches/root.sh
+FILES=5000 COMMITS=10 benches/root.sh
+ETY=/tmp/etymon-before benches/root.sh
+```
+
+`etymon commit` from the repository root has no workspace, so the stamps live in
+`.etymon/index`, one file per repository. One file changes per commit, the rest
+should not be read:
+
+| Files | Before | After |
+|---|---|---|
+| 200 | 16.6 ms | 16.6 ms |
+| 1000 | 36.9 ms | 19.6 ms |
+| 5000 | 127.3 ms | 53.7 ms |
+
+Same shape as the workspace: nothing at 200 files, half the commit at 1000, 58% off
+at 5000. The two paths share `scan_files_reusing` and the `Stats` codec, so there is
+one place where a stamp is trusted and one place where it is written.
 
 ## What is not measured
 

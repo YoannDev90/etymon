@@ -100,7 +100,25 @@ pub type Files = BTreeMap<Vec<u8>, (Oid, EntryMode)>;
 
 /// Returns the changes that turn `base` into what `root` contains.
 pub fn diff(root: &Path, base: Option<Oid>, store: &dyn ObjectStore) -> Result<PathChanges, Error> {
-    let work = scan_files(root, store)?;
+    diff_files(scan_files(root, store)?, base, store)
+}
+
+/// Like [`diff`], reading only the files whose stamp no longer matches.
+pub fn diff_reusing(
+    root: &Path,
+    base: Option<Oid>,
+    store: &dyn ObjectStore,
+    known: &BTreeMap<Vec<u8>, Stamp>,
+) -> Result<(PathChanges, BTreeMap<Vec<u8>, Stamp>), Error> {
+    let (work, stamps) = scan_files_reusing(root, store, known)?;
+    Ok((diff_files(work, base, store)?, stamps))
+}
+
+fn diff_files(
+    work: Files,
+    base: Option<Oid>,
+    store: &dyn ObjectStore,
+) -> Result<PathChanges, Error> {
     let base_files = match base {
         Some(tree) => flatten(tree, store)?,
         None => Files::new(),

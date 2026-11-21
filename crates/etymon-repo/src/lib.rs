@@ -259,6 +259,11 @@ impl Repo {
         Self::metadata_dir(&self.root).join("log")
     }
 
+    /// Returns the stat cache for the repository's own working directory.
+    pub fn index_path(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("index")
+    }
+
     /// Returns the object database.
     #[must_use]
     pub fn objects(&self) -> &ObjectDb {

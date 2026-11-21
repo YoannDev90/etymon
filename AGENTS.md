@@ -63,6 +63,7 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   reader only truncates a torn tail when it can take the lock itself.
 - The MSRV is 1.89: `File::lock` and let-chains are used in the log and the
   extractor.
-- A workspace keeps a `stats` cache next to its overlay; a stamp is trusted only if
-  the filesystem numbers still match and the file is older than the scan. It is a
-  cache: written without fsync, read leniently, never an error to lose it.
+- A workspace keeps a `stats` cache next to its overlay, and the repository keeps
+  `.etymon/index` for its own working directory; a stamp is trusted only if the
+  filesystem numbers still match and the file is older than the scan. These are
+  caches: written without fsync, read leniently, never an error to lose them.
