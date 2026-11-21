@@ -1,0 +1,67 @@
+# Development environment and tasks for etymon.
+# Run `mise install` once, then `mise tasks` to list what is available.
+
+[tools]
+rust = "stable"
+"cargo:cargo-nextest" = "latest"
+"cargo:cargo-deny" = "latest"
+"cargo:cargo-audit" = "latest"
+"cargo:cargo-machete" = "latest"
+hyperfine = "latest"
+
+[env]
+RUST_BACKTRACE = "1"
+RUST_LOG = "info"
+
+[tasks.fmt]
+description = "Format the workspace"
+run = "cargo fmt --all"
+
+[tasks.check]
+description = "Type-check every crate and target"
+run = "cargo check --workspace --all-targets"
+
+[tasks.lint]
+description = "Clippy with warnings denied"
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks.build]
+description = "Build the workspace"
+run = "cargo build --workspace"
+
+[tasks.test]
+description = "Run the test suite"
+run = "cargo nextest run --workspace"
+
+[tasks.doc]
+description = "Build the documentation"
+run = "cargo doc --workspace --no-deps"
+
+[tasks.deny]
+description = "Check licenses, advisories, bans and sources"
+run = "cargo deny check"
+
+[tasks.audit]
+description = "Check dependencies for known vulnerabilities"
+run = "cargo audit"
+
+[tasks.unused]
+description = "Find unused dependencies"
+run = "cargo machete"
+
+[tasks.ci]
+description = "Everything CI must run, in order"
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo nextest run --workspace",
+  "cargo deny check",
+]
+
+[tasks.daemon]
+description = "Run the daemon"
+run = "cargo run -p etymon-control --bin etymond"
+
+[tasks.cli]
+description = "Run the CLI"
+run = "cargo run -p etymon-cli --bin etymon --"

@@ -1,0 +1,12 @@
+[package]
+name = "etymon-refs"
+description = "Reference views and reflog over the operation log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

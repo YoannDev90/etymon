@@ -337,6 +337,9 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
   artifact is verified against the object ID it declares. Whether artifacts are
   signed is still open.
 
+The full backlog of undecided questions, including the ones blocking the first
+commit, lives in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
+
 ## Non-goals (for now)
 
 - Git compatibility of any kind, including the wire protocol and import/export.

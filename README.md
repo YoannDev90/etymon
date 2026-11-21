@@ -39,8 +39,8 @@ sharing of derived intelligence.
 
 ## Documentation
 
-The design, the crate layout, the phases and the benchmarks live in
-[docs/PLAN.md](docs/PLAN.md).
+- [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
+- [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.
 
 ## Status
 

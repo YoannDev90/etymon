@@ -1,0 +1,16 @@
+[package]
+name = "etymon-control"
+description = "Daemon state machine and the `etymond` binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "etymond"
+path = "src/main.rs"

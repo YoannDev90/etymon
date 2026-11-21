@@ -1,0 +1,12 @@
+[package]
+name = "etymon-semantic-api"
+description = "Traits that keep diff and semantic analysis decoupled"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

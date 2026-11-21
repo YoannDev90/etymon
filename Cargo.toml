@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Unlicense"
+repository = "https://github.com/YoannDev90/etymon"
+authors = ["YoannDev90"]
+description = "Version control that understands your code, for humans and agents alike."
+
+[workspace.dependencies]
+etymon-cas = { path = "crates/etymon-cas" }
+etymon-cli = { path = "crates/etymon-cli" }
+etymon-client = { path = "crates/etymon-client" }
+etymon-control = { path = "crates/etymon-control" }
+etymon-core = { path = "crates/etymon-core" }
+etymon-diff = { path = "crates/etymon-diff" }
+etymon-gc = { path = "crates/etymon-gc" }
+etymon-graph = { path = "crates/etymon-graph" }
+etymon-index = { path = "crates/etymon-index" }
+etymon-lease = { path = "crates/etymon-lease" }
+etymon-log = { path = "crates/etymon-log" }
+etymon-odb = { path = "crates/etymon-odb" }
+etymon-refs = { path = "crates/etymon-refs" }
+etymon-repo = { path = "crates/etymon-repo" }
+etymon-semantic = { path = "crates/etymon-semantic" }
+etymon-semantic-api = { path = "crates/etymon-semantic-api" }
+etymon-storage = { path = "crates/etymon-storage" }
+etymon-transport = { path = "crates/etymon-transport" }
+etymon-workspace = { path = "crates/etymon-workspace" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
