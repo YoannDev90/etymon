@@ -242,7 +242,10 @@ merge.
 - **No staging area.** The overlay is what will be committed. What Git's index did
   splits three ways: the overlay says what is staged, a per-workspace stat cache
   keeps `status` cheap, and conflicts become objects attached to the change.
-- **Overlay.** A content-addressed delta plus a write-through cache for hot files.
+- **Overlay.** A per-workspace map of changed paths to blobs, with tombstones for
+  deletions, held client-side and persisted atomically. It is already the delta
+  against the base: the tree is folded from it only at seal time, and conflict
+  markers are rendered at materialisation, never stored.
 - **Materialization.** `btrfs` subvolume, `overlayfs` or `reflink`, with a plain
   copy fallback, benchmarked per filesystem.
 - **Lazy fetch.** The base tree is fetched on demand and in batches.
@@ -393,6 +396,7 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
   that a change is a migration rather than a rewrite.
 - **Object encoding.** Trees are binary; commits, tags and changes are header
   blocks with unknown fields preserved. Derived artifacts may use `rkyv`.
+- **Overlay.** A client-side map of changed paths; the tree is folded at seal time.
 - **Authentication.** Unix peer credentials locally, short-lived bearer tokens over
   TLS remotely; authorization by scope, at append and on `PUT`.
 - **Conflicts.** Recorded on changes with base and sides; commits are always clean.

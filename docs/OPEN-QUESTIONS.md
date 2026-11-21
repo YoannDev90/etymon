@@ -1,8 +1,8 @@
 # Open questions
 
 Questions that still need an answer, grouped by area. Each one is phrased as a
-decision, with the trade-off that makes it a decision. Items marked **[blocking]**
-must be settled before the corresponding code is written.
+decision, with the trade-off that makes it a decision. The blocking questions
+are all closed; what remains is design detail to settle as the code lands.
 
 ## Decisions taken
 
@@ -19,6 +19,10 @@ must be settled before the corresponding code is written.
       `change.sealed`) rather
       than inside the commit bytes. Commits stay pure functions of their content,
       so importing the same repository twice deduplicates.
+- [x] **Overlay.** A per-workspace map of changed paths to blobs, with explicit
+      tombstones for deletions, held client-side and persisted atomically. It is
+      already the delta against the base; the tree is folded from it only at seal
+      time, and conflict markers are rendered at materialisation, never stored.
 - [x] **Authentication and authorization.** Local agents are identified by Unix
       socket peer credentials, so no secret is needed. Remote agents use a
       short-lived bearer token over TLS. Identity is a chain: human, agent
@@ -51,16 +55,8 @@ must be settled before the corresponding code is written.
 - [x] Embedded replicated log (`openraft`), single-node cluster first.
 - [x] Scope is the CLI and the daemon; the review TUI comes later.
 
-## Blocking the first commit
-
-- [ ] **[blocking] Overlay representation.** A tree delta, a path map, or per-file
-      records? How are deletes and renames represented?
-
 ## 1. Identity and format
 
-- [ ] Is a "change" the same object as a "commit", or do we adopt the `jj` split
-      (a change is a logical unit with a stable ID, a commit is an immutable
-      snapshot of it)?
 - [ ] Tree ordering: plain byte order, or Git's rule where tree names sort as if
       they end with `/`? We are not Git-compatible, so the only requirement is to
       pick one, document it, and test it.
@@ -96,9 +92,6 @@ must be settled before the corresponding code is written.
       operation schemas are the obvious answer, but what is the migration story?
 - [ ] Compaction: snapshot format, when to compact, how a new node bootstraps from
       a snapshot plus a log tail.
-- [ ] Concurrent ref updates: last-writer-wins, conflict object, or reject? Which
-      rule is deterministic and replicated?
-- [ ] Fencing: is the fence checked in the log, in the CAS, or both?
 - [ ] Lease TTL, renewal, backoff, and behaviour under partition.
 - [ ] Session model: persistent connection? What detects a dead agent, and how
       fast?
@@ -129,13 +122,10 @@ must be settled before the corresponding code is written.
 
 ## 5. Conflicts and concurrency semantics
 
-- [ ] What exactly happens when two agents edit the same symbol concurrently?
-- [ ] How is a conflict surfaced and resolved — by the agent or by a human?
 - [ ] Can an agent commit offline, and what does "synchronise later" mean
       precisely?
 - [ ] What is the read consistency model? A snapshot at a log position?
 - [ ] Is there a global "current tip", or only per-branch tips?
-- [ ] How are lost updates prevented without blocking?
 
 ## 6. Semantic layer
 
