@@ -1,12 +1,16 @@
 [package]
 name = "etymon-diff"
-description = "Text diff, rename and permutation detection, three-way merge"
+description = "Three-way merge at path granularity"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+
+[dependencies]
+etymon-core = { path = "../etymon-core", version = "0.0.0" }
+etymon-repo = { path = "../etymon-repo", version = "0.0.0" }
 
 [lints]
 workspace = true

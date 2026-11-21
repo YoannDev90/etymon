@@ -187,6 +187,7 @@ dependencies = [
  "anyhow",
  "clap",
  "etymon-core",
+ "etymon-diff",
  "etymon-log",
  "etymon-repo",
  "etymon-workspace",
@@ -213,6 +214,10 @@ dependencies = [
 [[package]]
 name = "etymon-diff"
 version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "etymon-repo",
+]
 
 [[package]]
 name = "etymon-gc"

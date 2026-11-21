@@ -95,6 +95,11 @@ enum Command {
         /// Commit to start from.
         oid: Option<String>,
     },
+    /// Merge another branch into the current one.
+    Integrate {
+        /// Branch, tag or commit to merge in.
+        reference: String,
+    },
     /// Show what changed in this workspace.
     Status,
     /// Write a commit into a directory.
@@ -138,6 +143,7 @@ fn run() -> Result<()> {
         Command::Commit { message, branch } => history::commit(&message, &branch),
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
         Command::Log { oid } => history::log(oid.as_deref()),
+        Command::Integrate { reference } => history::integrate(&reference),
         Command::Status => workspace::status(),
         Command::Checkout {
             reference,

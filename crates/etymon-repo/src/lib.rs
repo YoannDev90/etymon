@@ -16,12 +16,14 @@ use etymon_odb::{Error as OdbError, ObjectDb};
 use etymon_storage::atomic_write;
 
 pub mod commit_builder;
+pub mod dag;
 mod materialize;
 pub mod tree_builder;
 pub mod worktree;
 
 pub use commit_builder::create_commit;
-pub use materialize::{Stats, materialize};
+pub use dag::merge_base;
+pub use materialize::{Stats, materialize, sync_tree};
 pub use tree_builder::{Change, PathChanges, TreeStore, fold};
 pub use worktree::{ObjectStore, diff};
 

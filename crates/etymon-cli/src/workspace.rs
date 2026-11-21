@@ -57,7 +57,7 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
-fn resolve(repo: &etymon_repo::Repo, reference: &str) -> Result<(Oid, String)> {
+pub fn resolve(repo: &etymon_repo::Repo, reference: &str) -> Result<(Oid, String)> {
     if let Ok(oid) = Oid::from_hex(reference) {
         return Ok((oid, String::new()));
     }

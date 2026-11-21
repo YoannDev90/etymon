@@ -386,3 +386,120 @@ fn a_workspace_refuses_to_commit_when_its_branch_moved() {
         "{stderr}"
     );
 }
+
+#[test]
+fn integrate_merges_disjoint_changes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"base\n").expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+    assert!(
+        run(root, &["checkout", "alice", "agent-alice"])
+            .status
+            .success()
+    );
+
+    let work = root.join("agent-alice");
+    fs::write(work.join("alice.txt"), b"alice\n").expect("write");
+    assert!(run(&work, &["commit", "-m", "alice"]).status.success());
+
+    fs::write(root.join("main.txt"), b"main\n").expect("write");
+    assert!(run(root, &["commit", "-m", "main"]).status.success());
+
+    let merged = run(&work, &["integrate", "main"]);
+    assert!(
+        merged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+
+    // Both sides survive, in the tree and on disk.
+    assert_eq!(fs::read(work.join("alice.txt")).expect("read"), b"alice\n");
+    assert_eq!(fs::read(work.join("main.txt")).expect("read"), b"main\n");
+    assert!(stdout(&run(&work, &["status"])).contains("clean"));
+
+    let log = stdout(&run(&work, &["log"]));
+    assert!(log.contains("merge main"));
+}
+
+#[test]
+fn integrate_reports_conflicts_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"base\n").expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+    assert!(
+        run(root, &["checkout", "alice", "agent-alice"])
+            .status
+            .success()
+    );
+
+    let work = root.join("agent-alice");
+    fs::write(work.join("a.txt"), b"alice\n").expect("write");
+    assert!(run(&work, &["commit", "-m", "alice"]).status.success());
+    let alice_tip = stdout(&run(&work, &["log"]))
+        .lines()
+        .next()
+        .expect("tip")
+        .to_string();
+
+    fs::write(root.join("a.txt"), b"main\n").expect("write");
+    assert!(run(root, &["commit", "-m", "main"]).status.success());
+
+    let merged = run(&work, &["integrate", "main"]);
+    assert!(!merged.status.success());
+    let text = stdout(&merged);
+    assert!(text.contains("conflict a.txt"), "{text}");
+
+    // The branch did not move and the file still holds our version.
+    let after = stdout(&run(&work, &["log"]))
+        .lines()
+        .next()
+        .expect("tip")
+        .to_string();
+    assert_eq!(after, alice_tip);
+    assert_eq!(fs::read(work.join("a.txt")).expect("read"), b"alice\n");
+}
+
+#[test]
+fn integrate_fast_forwards_when_possible() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"base\n").expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+    assert!(
+        run(root, &["checkout", "alice", "agent-alice"])
+            .status
+            .success()
+    );
+
+    fs::write(root.join("new.txt"), b"new\n").expect("write");
+    assert!(run(root, &["commit", "-m", "main"]).status.success());
+
+    let work = root.join("agent-alice");
+    let merged = run(&work, &["integrate", "main"]);
+    assert!(merged.status.success());
+    assert!(stdout(&merged).contains("fast-forwarded"));
+
+    // The directory catches up without a new commit.
+    assert_eq!(fs::read(work.join("new.txt")).expect("read"), b"new\n");
+    let branches = stdout(&run(root, &["branch"]));
+    let alice = branches
+        .lines()
+        .find(|line| line.starts_with("alice"))
+        .expect("alice");
+    let main = branches
+        .lines()
+        .find(|line| line.starts_with("main"))
+        .expect("main");
+    assert_eq!(
+        alice.split_whitespace().nth(1),
+        main.split_whitespace().nth(1)
+    );
+}

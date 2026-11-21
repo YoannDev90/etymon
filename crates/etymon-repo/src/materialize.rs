@@ -15,7 +15,7 @@ use etymon_core::tree::EntryMode;
 use etymon_storage::atomic_write;
 
 use crate::Error;
-use crate::worktree::ObjectStore;
+use crate::worktree::{ObjectStore, flatten};
 
 /// What a materialisation wrote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,4 +76,36 @@ fn write_tree(
         }
     }
     Ok(())
+}
+
+/// Writes `root` into `target`, then removes files that `previous` had and `root`
+/// does not. This is how a workspace catches up after a merge.
+pub fn sync_tree(
+    root: Oid,
+    previous: Oid,
+    target: &Path,
+    store: &dyn ObjectStore,
+) -> Result<Stats, Error> {
+    let stats = materialize(root, target, store)?;
+    let current = flatten(root, store)?;
+
+    for path in flatten(previous, store)?.keys() {
+        if current.contains_key(path) {
+            continue;
+        }
+        match fs::remove_file(join(target, path)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::Io(error)),
+        }
+    }
+    Ok(stats)
+}
+
+fn join(root: &Path, path: &[u8]) -> PathBuf {
+    let mut out = root.to_path_buf();
+    for component in path.split(|&byte| byte == b'/') {
+        out.push(OsStr::from_bytes(component));
+    }
+    out
 }

@@ -6,10 +6,12 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail};
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
+use etymon_diff::merge;
 use etymon_log::{ChangeId, Entry, EntryId, Log, Operation};
-use etymon_repo::tree_builder::fold;
+use etymon_repo::tree_builder::{Change, fold};
 use etymon_repo::worktree::diff;
-use etymon_repo::{Repo, create_commit};
+use etymon_repo::worktree::flatten;
+use etymon_repo::{PathChanges, Repo, create_commit, merge_base, sync_tree};
 use etymon_workspace::Workspace;
 
 use crate::{actor, discover, identity_from_env, now_seconds, parse_oid};
@@ -143,12 +145,18 @@ pub fn log(raw: Option<&str>) -> Result<()> {
     let repo: Repo = discover()?;
     let start = match raw {
         Some(raw) => parse_oid(raw)?,
-        None => Log::open(repo.log_dir())?
-            .state()
-            .refs
-            .get(MAIN)
-            .copied()
-            .ok_or_else(|| anyhow!("{MAIN} does not exist yet"))?,
+        None => {
+            let name = Workspace::find(Path::new("."))?
+                .map(|workspace| workspace.branch().to_string())
+                .filter(|branch| !branch.is_empty())
+                .unwrap_or_else(|| MAIN.to_string());
+            Log::open(repo.log_dir())?
+                .state()
+                .refs
+                .get(&name)
+                .copied()
+                .ok_or_else(|| anyhow!("{name} does not exist yet"))?
+        }
     };
 
     let mut stack = vec![start];
@@ -251,4 +259,132 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
     workspace.advance(commit_oid)?;
     println!("{commit_oid}");
     Ok(())
+}
+
+pub fn integrate(reference: &str) -> Result<()> {
+    let repo = discover()?;
+    let mut log = Log::open(repo.log_dir())?;
+    let workspace = Workspace::find(Path::new("."))?;
+
+    let (ref_name, ours) = match &workspace {
+        Some(workspace) => {
+            if !workspace.status()?.is_empty() {
+                bail!("commit your changes first: this workspace is not clean");
+            }
+            let name = workspace.branch().to_string();
+            if name.is_empty() {
+                bail!("this workspace is detached");
+            }
+            let tip = log
+                .state()
+                .refs
+                .get(&name)
+                .copied()
+                .ok_or_else(|| anyhow!("{name} does not exist"))?;
+            (name, tip)
+        }
+        None => {
+            let tip = log
+                .state()
+                .refs
+                .get(MAIN)
+                .copied()
+                .ok_or_else(|| anyhow!("{MAIN} does not exist"))?;
+            (MAIN.to_string(), tip)
+        }
+    };
+
+    let (theirs, _) = crate::workspace::resolve(&repo, reference)?;
+    let base = merge_base(&repo, ours, theirs)?
+        .ok_or_else(|| anyhow!("{ours} and {theirs} share no history"))?;
+
+    if base == ours {
+        append_ref(&mut log, ref_name.clone(), ours, theirs)?;
+        if let Some(workspace) = workspace {
+            catch_up(&repo, workspace, ours, theirs)?;
+        }
+        println!("fast-forwarded {ref_name} to {theirs}");
+        return Ok(());
+    }
+    if base == theirs {
+        println!("{ref_name} already contains {reference}");
+        return Ok(());
+    }
+
+    let store = repo.objects();
+    let merged = merge(
+        &flatten(tree_of(&repo, base)?, store)?,
+        &flatten(tree_of(&repo, ours)?, store)?,
+        &flatten(tree_of(&repo, theirs)?, store)?,
+    );
+    if !merged.is_clean() {
+        for path in &merged.conflicts {
+            println!("conflict {}", String::from_utf8_lossy(path));
+        }
+        bail!(
+            "{} conflicting path(s); nothing was written",
+            merged.conflicts.len()
+        );
+    }
+
+    let changes: PathChanges = merged
+        .files
+        .iter()
+        .map(|(path, (oid, mode))| {
+            (
+                path.clone(),
+                Change::Put {
+                    oid: *oid,
+                    mode: *mode,
+                },
+            )
+        })
+        .collect();
+    let tree = fold(None, &changes, store)?;
+    let identity = identity_from_env()?;
+    let commit_oid = create_commit(
+        &repo,
+        tree,
+        &[ours, theirs],
+        &identity,
+        &identity,
+        format!("merge {reference}").as_bytes(),
+        Vec::new(),
+    )?;
+
+    append_ref(&mut log, ref_name.clone(), ours, commit_oid)?;
+    if let Some(workspace) = workspace {
+        catch_up(&repo, workspace, ours, commit_oid)?;
+    }
+    println!("{commit_oid}");
+    Ok(())
+}
+
+fn append_ref(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {
+    let sequence = log.state().sequence + 1;
+    let epoch = log.state().epoch.max(1);
+    log.append(Entry {
+        id: EntryId::now(),
+        actor: actor(),
+        epoch,
+        sequence,
+        time: now_seconds(),
+        operations: vec![Operation::RefUpdated { name, old, new }],
+    })?;
+    Ok(())
+}
+
+fn catch_up(repo: &Repo, mut workspace: Workspace, old: Oid, new: Oid) -> Result<()> {
+    let old_tree = tree_of(repo, old)?;
+    let new_tree = tree_of(repo, new)?;
+    sync_tree(new_tree, old_tree, workspace.root(), repo.objects())?;
+    workspace.advance(new)?;
+    Ok(())
+}
+
+fn tree_of(repo: &Repo, commit: Oid) -> Result<Oid> {
+    match repo.read_object(commit)? {
+        Object::Commit(commit) => Ok(commit.tree),
+        _ => bail!("{commit} is not a commit"),
+    }
 }
