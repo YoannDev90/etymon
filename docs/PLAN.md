@@ -168,12 +168,21 @@ the consensus path:
 | Branch tips, leases, GC epochs, attribution, quotas | Object writes, change creation, workspace creation, overlays, reads |
 
 - **Operation log.** Append, deterministic replay, snapshot and compaction.
+- **What the log carries.** Only state that must survive a crash and be agreed:
+  changes, refs, GC epochs and policy. Leases, workspaces, object writes and reads
+  stay out of it. The log carries references, never payloads.
+- **Entry format.** An entry is an atomic batch of operations with a client
+  idempotency key, an actor, the leader epoch, a sequence and a leader-assigned
+  timestamp. Validation happens once, at append; replay applies without
+  re-validating. Unknown operations are never skipped: the log schema is versioned,
+  and a new operation is written only once every node understands it.
 - **References are projections.** The log records ref updates; the current ref map
   and each reflog are derived from it. A multi-ref update is a single log entry,
   and a compare-and-swap is validated by the leader when the entry is appended.
-- **Fenced leases.** A lease carries a monotonic fence assigned by the log, and
-  every write carries its fence; storage rejects a stale one. A TTL alone is not
-  enough, because an agent whose lease expired has not necessarily stopped.
+- **Fenced leases.** Leases are ephemeral: they live in the leader's memory and die
+  with its term. Every write carries the leader epoch and a sequence, and storage
+  rejects anything from a stale epoch. A TTL alone is not enough, because an agent
+  whose lease expired has not necessarily stopped.
 - **Conflicts as values.** Two agents editing the same symbol produce a conflicted
   change that both can see and resolve, instead of a lock failure or a lost
   update.

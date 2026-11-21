@@ -18,6 +18,13 @@ must be settled before the corresponding code is written.
       log entity (`change.created`, `change.rewritten`, `change.abandoned`) rather
       than inside the commit bytes. Commits stay pure functions of their content,
       so importing the same repository twice deduplicates.
+- [x] **Log scope.** Only durable, agreed state goes in the log: changes, refs, GC
+      epochs and policy. Leases, workspaces, object writes and reads stay out.
+      Leases are ephemeral and fenced by the leader epoch.
+- [x] **Entry format.** An atomic batch of operations carrying a client
+      idempotency key, an actor, the leader epoch, a sequence and a leader-assigned
+      timestamp. Validated once at append, replayed without re-validation, unknown
+      operations never skipped.
 - [x] Own on-disk format from day one, with a **supported** Git import/export
       bridge (`etymon-git`) rather than a throwaway importer.
 - [x] References are a projection of the operation log, not a separate store.
@@ -29,9 +36,6 @@ must be settled before the corresponding code is written.
 
 ## Blocking the first commit
 
-- [ ] **[blocking] Operation schema.** The exact set of operations in the log:
-      ref update, lease acquire/release, workspace create/destroy, epoch advance,
-      attribution.
 - [ ] **[blocking] Wire protocol.** gRPC/tonic with protobuf, or custom framing?
       How is streaming done for object fetch?
 - [ ] **[blocking] Lease scope.** Paths, globs, symbols, branches? How is a scope
