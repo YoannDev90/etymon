@@ -1126,3 +1126,20 @@ fn a_workspace_outside_the_repository_can_integrate() {
         "fn a() { 1 }\nfn c() { 3 }\n"
     );
 }
+
+#[test]
+fn a_second_daemon_refuses_to_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    let _first = start_daemon(root);
+
+    let second = run(root, &["daemon"]);
+    assert!(!second.status.success());
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("another writer holds the log"),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+}

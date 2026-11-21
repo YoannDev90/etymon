@@ -29,7 +29,7 @@ impl Daemon {
     /// Opens the repository's log.
     pub fn open(repo: &Repo) -> Result<Self, Error> {
         Ok(Self {
-            log: Log::open(repo.log_dir())?,
+            log: Log::open_writer(repo.log_dir())?,
             leases: Leases::default(),
             stopping: false,
         })
@@ -75,10 +75,10 @@ impl Daemon {
             let Operation::RefUpdated { name, .. } = operation else {
                 continue;
             };
-            if let Some(held) = self.leases.token_of(name) {
-                if Some(&held) != token.as_ref() {
-                    return Response::Error(format!("{name} is leased"));
-                }
+            if let Some(held) = self.leases.token_of(name)
+                && Some(&held) != token.as_ref()
+            {
+                return Response::Error(format!("{name} is leased"));
             }
         }
 

@@ -223,3 +223,36 @@ fn replay_is_deterministic() {
     assert_eq!(log.state(), &batch);
     assert_eq!(Log::open(dir.path()).expect("reopen").state(), &batch);
 }
+
+#[test]
+fn concurrent_writers_do_not_claim_the_same_sequence() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    log.append(entry(1, vec![created(1)])).expect("append");
+
+    let writers: Vec<_> = (0..8u8)
+        .map(|writer| {
+            let dir = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                for round in 0..5u8 {
+                    let mut log = Log::open(&dir).expect("open");
+                    let change = writer * 10 + round + 2;
+                    let mut entry = entry(1, vec![created(change)]);
+                    entry.id = id(change);
+                    // The sequence is deliberately wrong: the writer must fix it
+                    // under the lock rather than trust the state it read earlier.
+                    log.append_exclusive(entry).expect("append");
+                }
+            })
+        })
+        .collect();
+
+    for writer in writers {
+        writer.join().expect("join");
+    }
+
+    let log = Log::open(dir.path()).expect("reopen");
+    let sequences: Vec<u64> = log.entries().iter().map(|entry| entry.sequence).collect();
+    assert_eq!(sequences, (1..=41).collect::<Vec<_>>());
+    assert_eq!(log.state().changes.len(), 41, "every change is in the log");
+}

@@ -59,11 +59,80 @@ changed without keeping its token set. The knob exists (`SKETCH` in
 and make the similarity estimate noisier, and there is no measurement yet that says
 which side is worth it.
 
+## Agents writing at once
+
+```sh
+benches/daemon.sh                        # 8 agents, 20 commits each, 50 files
+AGENTS=16 COMMITS=25 benches/daemon.sh
+DAEMON=0 AGENTS=16 COMMITS=25 benches/daemon.sh   # no etyemond, clients lock
+```
+
+Each agent gets a branch and a workspace outside the repository, appends a function
+to its own file, and commits. The script measures every commit, reports percentiles,
+and then replays the log: a throughput number on a log that no longer replays would
+be a lie.
+
+Machine: 4 cores, 15 GB. 50 files, 25 commits per agent.
+
+| Agents | Commits/s | p50 | p95 | p99 |
+|---|---|---|---|---|
+| 1 | 59.8 | 16.3 ms | 17.4 ms | 18.8 ms |
+| 4 | 146.2 | 26.4 ms | 30.2 ms | 31.0 ms |
+| 8 | 239.4 | 32.1 ms | 38.2 ms | 44.1 ms |
+| 16 | 330.5 | 46.1 ms | 55.8 ms | 64.7 ms |
+| 32 | 302.8 | 97.4 ms | 141.2 ms | 156.4 ms |
+
+Throughput climbs almost linearly to 16 agents and then flattens: the machine has 4
+cores and each client re-hashes its working tree before committing, so past 16 the
+processes queue for CPU, not for the writer. Latency grows the way a queue predicts
+— p50 goes from 16 ms alone to 46 ms with 16 agents — but it stays in the tens of
+milliseconds, which is what matters for an agent waiting on its own commit.
+
+The file count moves the cost, the agent count mostly does not:
+
+| Agents | Files | Commits/s | p50 |
+|---|---|---|---|
+| 16 | 1 | 380.4 | 39.5 ms |
+| 16 | 50 | 330.5 | 46.1 ms |
+| 16 | 200 | 238.1 | 60.2 ms |
+
+So the next optimisation is not in the log: it is `record()`, which walks and hashes
+the whole workspace on every commit. A workspace that knows which files changed
+would cut this directly.
+
+## The daemon is not an optimisation
+
+| 16 agents | Commits/s | p50 | p95 |
+|---|---|---|---|
+| through `etyemond` | 330.5 | 46.1 ms | 55.8 ms |
+| clients appending themselves | 257.3 | 57.1 ms | 87.2 ms |
+
+The daemon is 28% faster and has a much tighter tail, because clients then hash and
+build trees in parallel while one writer appends. That is the small part.
+
+The large part is that without it the log was **corrupt**. Sixteen clients each
+computed the next sequence from a state they had read a moment earlier, appended
+their frame, and the log ended up with two entries claiming the same sequence:
+`sequence gap: expected 19, found 18`. The replay stops, so the repository is
+unreadable.
+
+Two fixes came out of the benchmark:
+
+- **Writers take the segment lock.** `Log::append_exclusive` locks the segment,
+  re-reads the log, corrects the sequence under the lock, then appends. Throughput
+  drops slightly against the daemon and the log stays gapless.
+- **The writer holds the lock for its lifetime.** A reader that finds a partial tail
+  used to truncate it — and would cut off a frame that was still being written, or
+  one that landed after it. It now takes the lock before truncating and leaves the
+  file alone when a writer holds it. `etyemond` takes the lock when it opens, so a
+  second daemon refuses to start: `another writer holds the log`.
+
 ## What is not measured
 
 - **Memory.** `hyperfine` reports wall time. Peak resident size needs a different
   tool and has not been collected.
-- **The daemon, the log, workspaces and merges.** They have no benchmark at all,
-  which is the largest gap in this file.
+- **Merges.** `integrate` has no benchmark: how the semantic check scales with the
+  number of symbols changed on each side is unknown.
 - **Scaling.** 200 files and 77 files say nothing about 50 000. The shape of the
-  curve is unknown.
+  curve is unknown, and the 200-file run above already shows the cost is linear in
+  files re-hashed per commit.

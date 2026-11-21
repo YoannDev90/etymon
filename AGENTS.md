@@ -41,6 +41,8 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 - `docs/BENCHMARKS.md` holds the measured numbers, with the shape of what was
   measured. Update it when a measurement changes; never quote a number without it.
 - `docs/REVIEW.md` describes the review screen.
+- `benches/daemon.sh` measures agents committing at once; `docs/BENCHMARKS.md` has
+  the numbers.
 
 ## Conventions
 
@@ -56,3 +58,8 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   an answer that depends on a file it has not read.
 - Golden vectors are checked in. An encoding change must update them in the same
   commit, and the diff is the review.
+- The log has one writer. `etyemond` holds the segment lock for its lifetime;
+  clients that find no daemon take the lock per append (`append_exclusive`), and a
+  reader only truncates a torn tail when it can take the lock itself.
+- The MSRV is 1.89: `File::lock` and let-chains are used in the log and the
+  extractor.

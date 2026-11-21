@@ -275,10 +275,10 @@ fn follow_import(
             continue;
         }
         let canonical = canonicalize(&import.path, module);
-        if let Some((path, symbol)) = table.get(&canonical) {
-            if !symbol.is_empty() {
-                return Some((path.clone(), symbol.clone()));
-            }
+        if let Some((path, symbol)) = table.get(&canonical)
+            && !symbol.is_empty()
+        {
+            return Some((path.clone(), symbol.clone()));
         }
     }
     None

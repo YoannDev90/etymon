@@ -4,7 +4,7 @@
 //! at most the entry being written: on open, reading stops at the first bad frame
 //! and the file is truncated there.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -18,9 +18,13 @@ const CHECKSUM_LEN: usize = 8;
 /// An append-only operation log.
 #[derive(Debug)]
 pub struct Log {
+    dir: PathBuf,
     segment: PathBuf,
     entries: Vec<Entry>,
     state: State,
+    /// Held when this handle is the writer, so that readers can tell an append is
+    /// in progress and leave a partial frame alone.
+    writer: Option<File>,
 }
 
 impl Log {
@@ -34,9 +38,16 @@ impl Log {
             Ok(bytes) => {
                 let (payloads, good) = split_frames(&bytes);
                 if good < bytes.len() {
-                    let file = OpenOptions::new().write(true).open(&segment)?;
-                    file.set_len(good as u64)?;
-                    file.sync_all()?;
+                    // A partial tail is either a crash or a write in progress. Only
+                    // truncate when no writer holds the lock, and re-read after
+                    // taking it, so that a frame that just landed is not cut off.
+                    if let Some(file) = lock_segment(&segment, false)? {
+                        let bytes = fs::read(&segment)?;
+                        let (payloads, good) = split_frames(&bytes);
+                        file.set_len(good as u64)?;
+                        file.sync_all()?;
+                        return Self::replay(dir, segment, payloads);
+                    }
                 }
                 let mut entries = Vec::with_capacity(payloads.len());
                 let mut state = State::default();
@@ -54,10 +65,74 @@ impl Log {
         };
 
         Ok(Self {
+            dir: dir.to_path_buf(),
             segment,
             entries,
             state,
+            writer: None,
         })
+    }
+
+    /// Opens the log as its writer, holding the segment lock until dropped.
+    ///
+    /// Fails when another writer holds it: two daemons on one repository would
+    /// interleave their appends.
+    pub fn open_writer(dir: impl AsRef<Path>) -> Result<Self, Error> {
+        let dir = dir.as_ref().to_path_buf();
+        let log = Self::open(&dir)?;
+        let Some(file) = lock_segment(&log.segment, false)? else {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "another writer holds the log",
+            )));
+        };
+        // Re-read under the lock: entries may have landed while we waited for it.
+        let mut fresh = Self::open(&dir)?;
+        fresh.writer = Some(file);
+        Ok(fresh)
+    }
+
+    fn replay(dir: &Path, segment: PathBuf, payloads: Vec<&[u8]>) -> Result<Self, Error> {
+        let mut entries = Vec::with_capacity(payloads.len());
+        let mut state = State::default();
+        for payload in payloads {
+            let entry = Entry::decode(payload)?;
+            state.apply(&entry)?;
+            entries.push(entry);
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            segment,
+            entries,
+            state,
+            writer: None,
+        })
+    }
+
+    /// Appends an entry while holding the segment lock, so that concurrent writers
+    /// queue instead of claiming the same sequence number.
+    ///
+    /// The log is re-read under the lock: the caller's `sequence` was computed from
+    /// a state that another writer may have moved on since.
+    pub fn append_exclusive(&mut self, mut entry: Entry) -> Result<(), Error> {
+        // A writer handle already holds the lock; taking it twice would deadlock.
+        let _lock = if self.writer.is_some() {
+            None
+        } else {
+            lock_segment(&self.segment, true)?
+        };
+
+        let fresh = Self::open(&self.dir)?;
+        entry.sequence = fresh.state.sequence + 1;
+        entry.epoch = fresh.state.epoch.max(1);
+
+        let mut state = fresh.state.clone();
+        state.apply(&entry)?;
+
+        append_frame(&self.segment, &entry.encode()?)?;
+        self.state = state;
+        self.entries.push(entry);
+        Ok(())
     }
 
     /// Returns the entries applied so far.
@@ -84,6 +159,30 @@ impl Log {
         self.entries.push(entry);
         Ok(())
     }
+}
+
+/// Locks the segment file, blocking or not.
+///
+/// Returns `None` when the lock is not held, which only happens when `wait` is
+/// false and another writer is active.
+fn lock_segment(path: &Path, wait: bool) -> Result<Option<File>, Error> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+
+    let held = if wait {
+        file.lock()?;
+        true
+    } else {
+        // Not being able to tell means somebody else may be writing: leave the
+        // file alone rather than truncate a frame that is still arriving.
+        file.try_lock().is_ok()
+    };
+
+    Ok(held.then_some(file))
 }
 
 fn append_frame(path: &Path, payload: &[u8]) -> Result<(), Error> {

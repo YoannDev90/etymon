@@ -22,7 +22,8 @@ pub fn socket() -> Option<PathBuf> {
 /// Appends an entry, through the daemon when one is running.
 pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
     let Some(socket) = socket() else {
-        log.append(entry)?;
+        // No daemon, so no queue: writers take the segment lock themselves.
+        log.append_exclusive(entry)?;
         return Ok(());
     };
 
@@ -45,7 +46,7 @@ pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
             ) =>
         {
             eprintln!("etymon: the daemon is gone; appending locally");
-            log.append(Entry::decode(&bytes)?)?;
+            log.append_exclusive(Entry::decode(&bytes)?)?;
             Ok(())
         }
         Err(error) => Err(error.into()),

@@ -34,11 +34,8 @@ impl Oid {
             return Err(Error::InvalidOid);
         }
         let mut bytes = [0u8; OID_LEN];
-        let raw = s.as_bytes();
-        for (i, pair) in raw.chunks_exact(2).enumerate() {
-            let hi = hex_val(pair[0])?;
-            let lo = hex_val(pair[1])?;
-            bytes[i] = (hi << 4) | lo;
+        for (byte, pair) in bytes.iter_mut().zip(s.as_bytes().as_chunks::<2>().0) {
+            *byte = (hex_val(pair[0])? << 4) | hex_val(pair[1])?;
         }
         Ok(Oid(bytes))
     }

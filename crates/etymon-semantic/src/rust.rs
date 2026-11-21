@@ -267,27 +267,26 @@ fn collect_calls(
     links: &mut Vec<Link>,
     calls: &mut Vec<Call>,
 ) {
-    if node.kind() == "call_expression" {
-        if let Some(function) = node.child_by_field_name("function") {
-            if let Some(callee) = callee_name(function, source) {
-                let line = node.start_position().row + 1;
-                match resolve(&callee, scope, table) {
-                    Some(to) => links.push(Link {
+    if node.kind() == "call_expression"
+        && let Some(function) = node.child_by_field_name("function")
+        && let Some(callee) = callee_name(function, source)
+    {
+        let line = node.start_position().row + 1;
+        match resolve(&callee, scope, table) {
+            Some(to) => links.push(Link {
+                from: caller.to_string(),
+                to,
+                line,
+            }),
+            None => {
+                // A bare name may come from an import: leave it for the
+                // repository pass, which knows the other files.
+                if !callee.contains("::") && !callee.contains('.') {
+                    calls.push(Call {
                         from: caller.to_string(),
-                        to,
+                        name: callee,
                         line,
-                    }),
-                    None => {
-                        // A bare name may come from an import: leave it for the
-                        // repository pass, which knows the other files.
-                        if !callee.contains("::") && !callee.contains('.') {
-                            calls.push(Call {
-                                from: caller.to_string(),
-                                name: callee,
-                                line,
-                            });
-                        }
-                    }
+                    });
                 }
             }
         }
