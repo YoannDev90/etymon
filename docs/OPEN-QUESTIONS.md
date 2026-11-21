@@ -18,6 +18,9 @@ must be settled before the corresponding code is written.
       log entity (`change.created`, `change.rewritten`, `change.abandoned`) rather
       than inside the commit bytes. Commits stay pure functions of their content,
       so importing the same repository twice deduplicates.
+- [x] **Lease scope.** A path prefix, advisory: it never blocks a write, it is
+      checked when a change is integrated, and an overlap becomes a conflict
+      object. Prefixes only, so overlap detection stays exact and O(1).
 - [x] **Wire protocol.** gRPC for control (sessions, leases, appends, watches,
       queries); plain content-addressed HTTP for objects, with `Range` resumption
       and the object ID as `ETag`. The wire is never the log: entries are re-encoded
@@ -40,8 +43,6 @@ must be settled before the corresponding code is written.
 
 ## Blocking the first commit
 
-- [ ] **[blocking] Lease scope.** Paths, globs, symbols, branches? How is a scope
-      expressed, and how is it enforced on write?
 - [ ] **[blocking] Conflict representation.** How is a concurrent edit
       represented, and who resolves it?
 - [ ] **[blocking] Authentication.** Tokens, mTLS, or both? How is an agent

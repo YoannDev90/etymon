@@ -183,6 +183,10 @@ the consensus path:
   with its term. Every write carries the leader epoch and a sequence, and storage
   rejects anything from a stale epoch. A TTL alone is not enough, because an agent
   whose lease expired has not necessarily stopped.
+- **Advisory claims.** A claim is a path prefix held for a short TTL and advertised
+  to other agents. It never blocks a write: it is checked when a change is
+  integrated, and an overlap produces a conflict object. Prefixes only, because
+  overlap detection must be exact and O(1).
 - **Conflicts as values.** Two agents editing the same symbol produce a conflicted
   change that both can see and resolve, instead of a lock failure or a lost
   update.
@@ -380,6 +384,8 @@ the `etymond` daemon. Everything else, including the review TUI, comes later.
   that a change is a migration rather than a rewrite.
 - **Object encoding.** Trees are binary; commits, tags and changes are header
   blocks with unknown fields preserved. Derived artifacts may use `rkyv`.
+- **Lease scope.** A path prefix, advisory, checked at integration rather than on
+  write.
 - **Wire protocol.** gRPC for control; plain HTTP, content-addressed, for objects.
 - **Change identity.** A 128-bit UUIDv7 generated client-side and stored in the
   log, never inside commit bytes, so a commit stays a pure function of its content
