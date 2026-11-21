@@ -1,0 +1,225 @@
+//! Log behaviour.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+
+use etymon_core::oid::Oid;
+use etymon_log::{Entry, Error, Id128, Log, Operation, State};
+
+fn oid(byte: u8) -> Oid {
+    Oid::from_bytes([byte; 32])
+}
+
+fn id(byte: u8) -> Id128 {
+    Id128::from_bytes([byte; 16])
+}
+
+fn entry(sequence: u64, operations: Vec<Operation>) -> Entry {
+    Entry {
+        id: id(sequence as u8),
+        actor: "agent-1".into(),
+        epoch: 1,
+        sequence,
+        time: 1_795_000_000 + sequence as i64,
+        operations,
+    }
+}
+
+fn created(change: u8) -> Operation {
+    Operation::ChangeCreated {
+        change: id(change),
+        base: Oid::ZERO,
+    }
+}
+
+fn sealed(change: u8, commit: u8) -> Operation {
+    Operation::ChangeSealed {
+        change: id(change),
+        commit: oid(commit),
+    }
+}
+
+fn ref_update(name: &str, old: Oid, new: Oid) -> Operation {
+    Operation::RefUpdated {
+        name: name.to_string(),
+        old,
+        new,
+    }
+}
+
+#[test]
+fn entry_round_trips() {
+    let original = entry(
+        7,
+        vec![
+            created(1),
+            ref_update("refs/heads/main", Oid::ZERO, oid(2)),
+            sealed(1, 3),
+        ],
+    );
+    let encoded = original.encode().expect("encode");
+    assert_eq!(Entry::decode(&encoded).expect("decode"), original);
+}
+
+#[test]
+fn operations_round_trip() {
+    for operation in [
+        created(9),
+        sealed(9, 8),
+        ref_update("refs/tags/v1", oid(4), Oid::ZERO),
+    ] {
+        let line = operation.encode();
+        assert_eq!(Operation::parse(&line).expect("parse"), operation);
+    }
+}
+
+#[test]
+fn unknown_operations_are_rejected() {
+    let error = Operation::parse("op: change.exploded change=00000000000000000000000000000001")
+        .expect_err("must reject");
+    assert!(matches!(error, Error::UnknownOperation(_)));
+}
+
+#[test]
+fn malformed_operations_are_rejected() {
+    for line in [
+        "op: change.created change=00000000000000000000000000000001",
+        "op: change.created base=0000000000000000000000000000000000000000000000000000000000000000 change=00000000000000000000000000000001",
+        "op: ref.updated name=refs/heads/main old=00 new=01",
+        "change.created change=0 base=0",
+    ] {
+        assert!(Operation::parse(line).is_err(), "accepted {line}");
+    }
+}
+
+#[test]
+fn append_and_replay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    {
+        let mut log = Log::open(dir.path()).expect("open");
+        log.append(entry(1, vec![created(1)])).expect("append");
+        log.append(entry(
+            2,
+            vec![
+                ref_update("refs/heads/main", Oid::ZERO, oid(5)),
+                sealed(1, 5),
+            ],
+        ))
+        .expect("append");
+    }
+
+    let log = Log::open(dir.path()).expect("reopen");
+    assert_eq!(log.entries().len(), 2);
+    let state = log.state();
+    assert_eq!(state.sequence, 2);
+    assert_eq!(state.refs.get("refs/heads/main"), Some(&oid(5)));
+    assert_eq!(
+        state.changes.get(&id(1)).expect("change").sealed,
+        Some(oid(5))
+    );
+}
+
+#[test]
+fn sequence_gap_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    assert!(matches!(
+        log.append(entry(2, vec![created(1)])),
+        Err(Error::SequenceGap {
+            expected: 1,
+            found: 2
+        })
+    ));
+    assert!(log.entries().is_empty());
+}
+
+#[test]
+fn a_stale_ref_update_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    log.append(entry(
+        1,
+        vec![ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+    ))
+    .expect("append");
+
+    let error = log
+        .append(entry(
+            2,
+            vec![ref_update("refs/heads/main", Oid::ZERO, oid(2))],
+        ))
+        .expect_err("must reject");
+    assert!(matches!(error, Error::RefMismatch { .. }));
+    assert_eq!(log.state().refs.get("refs/heads/main"), Some(&oid(1)));
+}
+
+#[test]
+fn duplicate_changes_are_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    log.append(entry(1, vec![created(1)])).expect("append");
+    assert!(matches!(
+        log.append(entry(2, vec![created(1)])),
+        Err(Error::DuplicateChange(_))
+    ));
+}
+
+#[test]
+fn sealing_an_unknown_change_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    assert!(matches!(
+        log.append(entry(1, vec![sealed(3, 4)])),
+        Err(Error::UnknownChange(_))
+    ));
+}
+
+#[test]
+fn a_torn_tail_is_truncated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("00000000000000000001.log");
+
+    {
+        let mut log = Log::open(dir.path()).expect("open");
+        log.append(entry(1, vec![created(1)])).expect("append");
+    }
+    let good = fs::metadata(&path).expect("metadata").len();
+    {
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open file");
+        file.write_all(&[0xFF; 16]).expect("torn write");
+    }
+
+    let log = Log::open(dir.path()).expect("reopen");
+    assert_eq!(log.entries().len(), 1);
+    assert_eq!(fs::metadata(&path).expect("metadata").len(), good);
+}
+
+#[test]
+fn replay_is_deterministic() {
+    let operations = [
+        vec![created(1)],
+        vec![ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+        vec![sealed(1, 1)],
+        vec![created(2), ref_update("refs/heads/main", oid(1), oid(2))],
+    ];
+
+    let mut batch = State::default();
+    for (index, ops) in operations.iter().enumerate() {
+        batch
+            .apply(&entry(index as u64 + 1, ops.clone()))
+            .expect("apply");
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    for (index, ops) in operations.iter().enumerate() {
+        log.append(entry(index as u64 + 1, ops.clone()))
+            .expect("append");
+    }
+
+    assert_eq!(log.state(), &batch);
+    assert_eq!(Log::open(dir.path()).expect("reopen").state(), &batch);
+}

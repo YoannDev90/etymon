@@ -167,6 +167,43 @@ op: ref.updated name=refs/heads/main old=cd34... new=ef56...
 A log entry is valid only if every operation in it is understood by the reader;
 unknown operations are never skipped.
 
+#### 6.3.1 Operations
+
+Version 1 defines three operations. Fields appear in the order below, all
+required, `=` separated, no quoting and no spaces inside a value.
+
+| operation         | fields                        | meaning                              |
+| ----------------- | ----------------------------- | ------------------------------------ |
+| `change.created`  | `change`, `base`              | a change was born from `base`        |
+| `change.sealed`   | `change`, `commit`            | the change was resolved into a commit |
+| `ref.updated`     | `name`, `old`, `new`          | compare-and-swap on a ref            |
+
+`base`, `old` and `new` use the all-zero oid to mean "absent". A `ref.updated`
+whose `old` does not match the current value is rejected: refs move by
+compare-and-swap, never by blind overwrite.
+
+### 6.4 Log segments
+
+```
+.etymon/log/<first-sequence>.log
+```
+
+Segment names are the decimal first sequence, zero-padded to twenty digits, so
+they sort lexicographically. A segment holds a sequence of frames:
+
+```
+frame    = varint(payload_len) payload checksum
+checksum = first 8 bytes of BLAKE3(payload)
+```
+
+A frame is only accepted when its checksum matches. On open, reading stops at
+the first frame that is incomplete or fails its checksum, and the file is
+truncated to the last good offset. A torn tail therefore costs at most the entry
+being written, never the log.
+
+Sequence numbers start at 1 and increase by exactly one per entry. An entry
+carries the leader epoch that produced it; an epoch never decreases.
+
 ## 7. Repository header
 
 `.etymon/repo` is a header block:

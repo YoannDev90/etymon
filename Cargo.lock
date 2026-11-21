@@ -230,6 +230,13 @@ version = "0.0.0"
 [[package]]
 name = "etymon-log"
 version = "0.0.0"
+dependencies = [
+ "blake3",
+ "etymon-core",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
 
 [[package]]
 name = "etymon-odb"

@@ -229,6 +229,12 @@ impl Repo {
         &self.header
     }
 
+    /// Returns the directory holding the operation log.
+    #[must_use]
+    pub fn log_dir(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("log")
+    }
+
     /// Returns the object database.
     #[must_use]
     pub fn objects(&self) -> &ObjectDb {
