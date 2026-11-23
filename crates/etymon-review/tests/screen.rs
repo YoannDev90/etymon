@@ -245,6 +245,7 @@ fn the_queue_says_what_is_waiting() {
             to: "bbbb".to_string(),
             commits: 2,
             approved: false,
+            blocks: Vec::new(),
             overlaps: Vec::new(),
         },
     ]);
@@ -302,6 +303,7 @@ fn the_queue_says_which_branches_touch_the_same_symbols() {
             to: "bbbb".to_string(),
             commits: 3,
             approved: false,
+            blocks: Vec::new(),
             overlaps: vec![etymon_review::Overlap {
                 with: "feature-b".to_string(),
                 symbols: 2,
@@ -315,6 +317,7 @@ fn the_queue_says_which_branches_touch_the_same_symbols() {
             to: "cccc".to_string(),
             commits: 1,
             approved: false,
+            blocks: Vec::new(),
             overlaps: vec![etymon_review::Overlap {
                 with: "feature-a".to_string(),
                 symbols: 2,
@@ -331,10 +334,7 @@ fn the_queue_says_which_branches_touch_the_same_symbols() {
         screen.contains("2 symbols also touched by feature-b, 1 structural"),
         "{screen}"
     );
-    assert!(
-        screen.contains("2 waiting, 0 ready, 2 conflicting"),
-        "{screen}"
-    );
+    assert!(screen.contains("2 waiting, 2 conflicting"), "{screen}");
     assert_eq!(app.overlapping(), 2);
 }
 
@@ -347,6 +347,7 @@ fn the_queue_says_when_two_branches_made_the_same_change() {
             to: "bbbb".to_string(),
             commits: 1,
             approved: false,
+            blocks: Vec::new(),
             overlaps: vec![etymon_review::Overlap {
                 with: "fix-b".to_string(),
                 symbols: 0,
@@ -375,6 +376,7 @@ fn waiting(label: &str, approved: bool) -> etymon_review::Candidate {
         to: "bbbb".to_string(),
         commits: 1,
         approved,
+        blocks: Vec::new(),
         overlaps: Vec::new(),
     }
 }
@@ -426,4 +428,53 @@ fn pressing_a_on_a_ready_change_takes_the_mark_back() {
             ready: false,
         })
     );
+}
+
+fn stopped(label: &str) -> etymon_review::Candidate {
+    etymon_review::Candidate {
+        label: label.to_string(),
+        from: "aaaa".to_string(),
+        to: "bbbb".to_string(),
+        commits: 1,
+        approved: true,
+        blocks: vec![etymon_review::Block {
+            path: "src/lib.rs".to_string(),
+            said: "lines 2-2".to_string(),
+        }],
+        overlaps: Vec::new(),
+    }
+}
+
+#[test]
+fn a_change_a_merge_stopped_on_sits_above_everything_else() {
+    let mut app = App::new(Vec::new(), HashMap::new(), HashMap::new()).with_queue(vec![
+        waiting("plain", false),
+        waiting("marked", true),
+        stopped("stuck"),
+    ]);
+    assert_eq!(app.queue()[0].label, "stuck");
+    assert_eq!(app.blocked(), 1);
+
+    app.show(View::Queue);
+    let screen = render(&app);
+    assert!(screen.contains("\u{2717} stuck"), "{screen}");
+    assert!(screen.contains("blocked: src/lib.rs lines 2-2"), "{screen}");
+    assert!(
+        screen.contains("enter opens the file it stopped on"),
+        "{screen}"
+    );
+    assert!(screen.contains("1 waiting, 1 ready, 1 blocked"), "{screen}");
+}
+
+#[test]
+fn opening_a_stopped_change_lands_on_the_file_that_stopped_it() {
+    let changes = vec![
+        modified("other", "src/other.rs"),
+        modified("lib", "src/lib.rs"),
+    ];
+    let mut app = on_changes(App::new(changes, HashMap::new(), HashMap::new()));
+
+    // Files are grouped in path order: src/lib.rs fills rows 0 and 1, src/other.rs 2 and 3.
+    app.focus("src/other.rs");
+    assert_eq!(app.selected(), 3);
 }

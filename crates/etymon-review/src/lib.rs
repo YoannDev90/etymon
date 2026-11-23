@@ -8,7 +8,7 @@ pub mod app;
 pub mod ui;
 
 pub use app::{
-    App, Body, Call, Caller, Candidate, ImpactRow, Outcome, Overlap, Reached, Row, View, is_test,
-    key, reach,
+    App, Block, Body, Call, Caller, Candidate, ImpactRow, Outcome, Overlap, Reached, Row, View,
+    is_test, key, reach,
 };
 pub use ui::{press, render_once, run, terminal_size};

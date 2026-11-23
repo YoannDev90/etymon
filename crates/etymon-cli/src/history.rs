@@ -368,14 +368,14 @@ pub fn approve(reference: &str, drop: bool) -> Result<()> {
         .to_string();
 
     let mut ready = repo.read_ready()?;
-    let marked = ready.iter().any(|entry| entry.branch == branch);
+    let entry = ready.iter().position(|entry| entry.branch == branch);
 
     if drop {
-        if !marked {
+        let Some(at) = entry else {
             println!("{branch} was not marked ready");
             return Ok(());
-        }
-        ready.retain(|entry| entry.branch != branch);
+        };
+        ready.remove(at);
         repo.write_ready(&ready)?;
         println!("no longer ready: {branch}");
         return Ok(());
@@ -385,16 +385,26 @@ pub fn approve(reference: &str, drop: bool) -> Result<()> {
         Object::Commit(_) => {}
         _ => bail!("{reference} is not a commit"),
     }
-    if !marked {
-        ready.push(Ready {
+
+    // Marking a branch that moved replaces the entry: an approval names a commit, and
+    // marking again is also how a branch a merge stopped on is offered another try.
+    match entry {
+        Some(at) if ready[at].commit == tip && !ready[at].blocked => {
+            println!("{branch} was already marked ready");
+            return Ok(());
+        }
+        Some(at) => {
+            ready[at].commit = tip;
+            ready[at].blocked = false;
+        }
+        None => ready.push(Ready {
             commit: tip,
             branch: branch.clone(),
-        });
-        repo.write_ready(&ready)?;
-        println!("ready: {branch} at {}", &tip.to_hex()[..16]);
-    } else {
-        println!("{branch} was already marked ready");
+            blocked: false,
+        }),
     }
+    repo.write_ready(&ready)?;
+    println!("ready: {branch} at {}", &tip.to_hex()[..16]);
     Ok(())
 }
 
@@ -458,6 +468,10 @@ pub fn integrate_all(force: bool) -> Result<()> {
                 repo.write_ready(&ready)?;
             }
             Err(error) => {
+                // The branch stays first in the list, marked, so that the screen that
+                // shows it also shows what is in the way.
+                ready[0].blocked = true;
+                repo.write_ready(&ready)?;
                 return Err(error.context(format!(
                     "stopped at {} after {done} integrated; it and {} more stay ready",
                     entry.branch,
@@ -474,6 +488,89 @@ pub fn integrate_all(force: bool) -> Result<()> {
     }
     println!("{done} integrated");
     Ok(())
+}
+
+/// A place where a merge stops: the path, and what is in the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// The file.
+    pub path: Vec<u8>,
+    /// One-based line ranges of the merged file that disagree, empty for a binary.
+    pub lines: Vec<(usize, usize)>,
+    /// Whether the file is binary rather than lines.
+    pub binary: bool,
+}
+
+impl Block {
+    /// How to say what is in the way, in a few words.
+    #[must_use]
+    pub fn said(&self) -> String {
+        if self.binary {
+            return "binary".to_string();
+        }
+        let lines: Vec<String> = self
+            .lines
+            .iter()
+            .map(|(start, end)| format!("{start}-{end}"))
+            .collect();
+        format!("lines {}", lines.join(", "))
+    }
+}
+
+/// What merging two commits would write, worked out without writing anything.
+struct Plan {
+    /// The merged files, when the merge settles every path.
+    files: etymon_repo::worktree::Files,
+    /// The paths it cannot settle.
+    blocked: Vec<Block>,
+}
+
+/// Works out a merge of `ours` and `theirs` over `base`.
+fn plan_merge(repo: &Repo, base: Oid, ours: Oid, theirs: Oid) -> Result<Plan> {
+    let store = repo.objects();
+    let base_files = flatten(tree_of(repo, base)?, store)?;
+    let ours_files = flatten(tree_of(repo, ours)?, store)?;
+    let theirs_files = flatten(tree_of(repo, theirs)?, store)?;
+    let mut merged = merge(&base_files, &ours_files, &theirs_files);
+
+    let mut blocked = Vec::new();
+    for path in std::mem::take(&mut merged.conflicts) {
+        match refine(store, &base_files, &ours_files, &theirs_files, &path)? {
+            Refined::Merged(oid, mode) => {
+                merged.files.insert(path, (oid, mode));
+            }
+            Refined::Lines(ranges) => blocked.push(Block {
+                path,
+                lines: ranges
+                    .iter()
+                    .map(|range| (range.start + 1, range.end))
+                    .collect(),
+                binary: false,
+            }),
+            Refined::Binary => blocked.push(Block {
+                path,
+                lines: Vec::new(),
+                binary: true,
+            }),
+        }
+    }
+
+    Ok(Plan {
+        files: merged.files,
+        blocked,
+    })
+}
+
+/// The paths where merging `theirs` into `ours` would stop, without merging.
+pub fn blockers(repo: &Repo, ours: Oid, theirs: Oid) -> Result<Vec<Block>> {
+    let Some(base) = merge_base(repo, ours, theirs)? else {
+        return Ok(Vec::new());
+    };
+    if base == ours || base == theirs {
+        // A fast-forward or a branch already contained: nothing to settle.
+        return Ok(Vec::new());
+    }
+    Ok(plan_merge(repo, base, ours, theirs)?.blocked)
 }
 
 /// Merges `reference` into `ours`, moving `ref_name`, and returns the new tip.
@@ -527,44 +624,23 @@ fn merge_into(
         println!("merging anyway: the tree may not compile");
     }
 
-    let store = repo.objects();
-    let base_files = flatten(tree_of(repo, base)?, store)?;
-    let ours_files = flatten(tree_of(repo, ours)?, store)?;
-    let theirs_files = flatten(tree_of(repo, theirs)?, store)?;
-    let mut merged = merge(&base_files, &ours_files, &theirs_files);
-
-    let mut unresolved = Vec::new();
-    for path in std::mem::take(&mut merged.conflicts) {
-        match refine(store, &base_files, &ours_files, &theirs_files, &path)? {
-            Refined::Merged(oid, mode) => {
-                merged.files.insert(path, (oid, mode));
-            }
-            Refined::Lines(ranges) => {
-                let lines: Vec<String> = ranges
-                    .iter()
-                    .map(|range| format!("{}-{}", range.start + 1, range.end))
-                    .collect();
-                println!(
-                    "conflict {} (lines {})",
-                    String::from_utf8_lossy(&path),
-                    lines.join(", ")
-                );
-                unresolved.push(path);
-            }
-            Refined::Binary => {
-                println!("conflict {} (binary)", String::from_utf8_lossy(&path));
-                unresolved.push(path);
-            }
-        }
+    let plan = plan_merge(repo, base, ours, theirs)?;
+    for block in &plan.blocked {
+        println!(
+            "conflict {} ({})",
+            String::from_utf8_lossy(&block.path),
+            block.said()
+        );
     }
-    if !unresolved.is_empty() {
+    if !plan.blocked.is_empty() {
         bail!(
             "{} conflicting path(s); nothing was written",
-            unresolved.len()
+            plan.blocked.len()
         );
     }
 
-    let changes: PathChanges = merged
+    let store = repo.objects();
+    let changes: PathChanges = plan
         .files
         .iter()
         .map(|(path, (oid, mode))| {

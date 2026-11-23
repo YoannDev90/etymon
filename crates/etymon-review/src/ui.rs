@@ -228,7 +228,9 @@ fn queue_items(app: &App) -> Vec<ListItem<'static>> {
         .iter()
         .map(|candidate| {
             let mut spans = vec![
-                if candidate.approved {
+                if !candidate.blocks.is_empty() {
+                    Span::styled("\u{2717} ", Style::new().fg(Color::Red))
+                } else if candidate.approved {
                     Span::styled("\u{2713} ", Style::new().fg(Color::Green))
                 } else {
                     Span::raw("  ")
@@ -270,7 +272,14 @@ fn render_detail(frame: &mut Frame, app: &App, area: Rect) {
                 )));
                 lines.push(Line::from(candidate.note()));
                 lines.push(Line::from(""));
-                if candidate.approved {
+                if !candidate.blocks.is_empty() {
+                    for block in candidate.blocks.iter().take(3) {
+                        lines.push(Line::from(Span::styled(
+                            format!("blocked: {} {}", block.path, block.said),
+                            Style::new().fg(Color::Red),
+                        )));
+                    }
+                } else if candidate.approved {
                     lines.push(Line::from(Span::styled(
                         "ready: integrate --all will take it",
                         Style::new().fg(Color::Green),
@@ -315,7 +324,9 @@ fn render_detail(frame: &mut Frame, app: &App, area: Rect) {
 
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
-                    if candidate.approved {
+                    if !candidate.blocks.is_empty() {
+                        "enter opens the file it stopped on"
+                    } else if candidate.approved {
                         "enter opens it   a takes the mark back"
                     } else {
                         "enter opens it   a marks it ready"
@@ -423,9 +434,20 @@ fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     if app.view() == View::Queue && !app.is_empty() {
         let conflicting = app.overlapping();
         let agreeing = app.agreeing();
-        let ready = app.ready();
-        let waiting = total - ready;
-        let mut said = format!("   {waiting} waiting, {ready} ready, {conflicting} conflicting");
+        let blocked = app.blocked();
+        // A blocked change is still marked ready: it is counted once, as blocked.
+        let ready = app.ready().saturating_sub(blocked);
+        let waiting = total - ready - blocked;
+        let mut said = format!("   {waiting} waiting");
+        for (count, name) in [
+            (ready, "ready"),
+            (conflicting, "conflicting"),
+            (blocked, "blocked"),
+        ] {
+            if count > 0 {
+                said.push_str(&format!(", {count} {name}"));
+            }
+        }
         if agreeing > 0 {
             said.push_str(&format!(", {agreeing} agreeing"));
         }

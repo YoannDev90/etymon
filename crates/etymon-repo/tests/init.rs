@@ -80,10 +80,12 @@ fn a_ready_list_survives_a_round_trip_and_ignores_junk() {
         etymon_repo::Ready {
             commit: one,
             branch: "feature-a".to_string(),
+            blocked: false,
         },
         etymon_repo::Ready {
             commit: two,
             branch: "feature-b".to_string(),
+            blocked: true,
         },
     ];
     repo.write_ready(&ready).expect("write");

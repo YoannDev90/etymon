@@ -448,6 +448,8 @@ pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&st
     let cache = cache_for(&repo)?;
     let mut queue = waiting(&repo, &cache)?;
 
+    let mut focus: Option<String> = None;
+    let mut chosen = view;
     let (mut from, mut to) = match (old, new) {
         (Some(old), Some(new)) => (old.to_string(), new.to_string()),
         (Some(old), None) => (old.to_string(), MAIN.to_string()),
@@ -457,8 +459,20 @@ pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&st
         },
     };
 
+    if old.is_none() && new.is_none() && chosen.is_none() {
+        // A merge that stopped is what a reviewer has to look at first, so the
+        // screen opens on the file that stopped it rather than on the branch.
+        if let Some(block) = queue.first().and_then(|first| first.blocks.first()) {
+            chosen = Some("changes");
+            focus = Some(block.path.clone());
+        }
+    }
+
     loop {
-        let app = screen(&repo, &cache, &from, &to, &queue, view)?;
+        let mut app = screen(&repo, &cache, &from, &to, &queue, chosen)?;
+        if let Some(path) = focus.take() {
+            app.focus(&path);
+        }
 
         if once || !std::io::stdout().is_terminal() {
             // A fixed size keeps the output of `--once` the same everywhere.
@@ -473,6 +487,17 @@ pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&st
                 from: next,
                 to: previous,
             } => {
+                // A blocked change opens on the file that stopped it, not on the
+                // branch: the question is what disagrees, not what changed.
+                let blocked = queue
+                    .iter()
+                    .find(|candidate| candidate.to == previous)
+                    .and_then(|candidate| candidate.blocks.first())
+                    .map(|block| block.path.clone());
+                if blocked.is_some() {
+                    chosen = Some("changes");
+                }
+                focus = blocked;
                 from = next;
                 to = previous;
             }
@@ -592,6 +617,7 @@ fn waiting(repo: &Repo, cache: &Cache) -> Result<Vec<Candidate>> {
                 approved: ready
                     .iter()
                     .any(|entry| entry.branch == *branch && entry.commit == *tip),
+                blocks: Vec::new(),
                 overlaps: Vec::new(),
             },
             base,
@@ -601,6 +627,29 @@ fn waiting(repo: &Repo, cache: &Cache) -> Result<Vec<Candidate>> {
     }
 
     pending.sort_by(|a, b| (a.time, &a.candidate.label).cmp(&(b.time, &b.candidate.label)));
+
+    // A branch a merge stopped on says where, worked out the same way the merge
+    // would: the screen never repeats the reason, it asks the merge again.
+    for item in &mut pending {
+        // Only an entry naming this tip: a branch that moved is not blocked any
+        // more, it is waiting to be read again.
+        let Some(entry) = ready
+            .iter()
+            .find(|entry| entry.branch == item.candidate.label && entry.commit == item.tip)
+        else {
+            continue;
+        };
+        if !entry.blocked {
+            continue;
+        }
+        item.candidate.blocks = crate::history::blockers(repo, main, item.tip)?
+            .iter()
+            .map(|block| etymon_review::Block {
+                path: String::from_utf8_lossy(&block.path).into_owned(),
+                said: block.said(),
+            })
+            .collect();
+    }
 
     let mut trees: HashMap<Oid, BTreeMap<Vec<u8>, Oid>> = HashMap::new();
     for item in &mut pending {

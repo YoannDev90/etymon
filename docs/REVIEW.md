@@ -98,10 +98,38 @@ line per merge, and rewrites the list after each one, so a run that is interrupt
 not redo what it finished. It stops at the first branch that cannot be merged and leaves
 it, and everything after it, ready: a failed merge is a question for a person.
 
+### When a merge stops
+
+The branch that stopped is marked `blocked` in the list, and the queue puts it first:
+
+```
+│✗ feature-b            1 ahead             ││feature-b                                            │
+│✓ feature-a            1 ahead             ││1 commit the older revision does not have            │
+│  other                2 ahead  !1         ││                                                     │
+│                                           ││blocked: src/lib.rs lines 2-2                        │
+│                                           ││                                                     │
+│                                           ││enter opens the file it stopped on                   │
+```
+
+`✗` in red, not `✓` in green: it is the one thing in the queue that cannot wait. The
+detail says which file and which lines of the merged result disagree, and `Enter` opens
+the change on that file with the cursor on its first change, so the body under it is the
+side the branch wrote. Opening the queue with no revision does the same, because that is
+what a reviewer has to look at first.
+
+The lines are worked out again each time the screen is drawn, by running the merge
+without writing anything (`blockers`), not read back from the list: the list records
+that a merge stopped, the merge says where. So the screen never shows a stale reason.
+A branch that moves after it was blocked is not blocked any more but waiting: the
+approval it carried named the old tip, and an approval is about a change.
+
+Marking the branch again clears the block — that is how a fixed branch is offered
+another try — and `integrate --all` marks it again if it stops again.
+
 The list lives in `.etymon/ready`, one line per entry:
 
 ```
-<commit hex> <branch>
+<commit hex> <branch> [blocked]
 ```
 
 The commit is recorded, not only the name, because an approval is about a change. A
@@ -113,8 +141,9 @@ should not cost the list.
 ## Queue
 
 Every branch holding commits `main` does not have, oldest first, with how many, and
-with what it shares with the others. `Enter` opens the one under the cursor on its
-impact, and the queue stays one keypress away.
+with what it shares with the others. The order is by what cannot wait: blocked first,
+then what was marked ready, then the rest. `Enter` opens the one under the cursor, and
+the queue stays one keypress away.
 
 ```
 ┌ Impact  Changes  Queue ───────────────────┐┌ Detail ─────────────────────────────────────────────┐

@@ -98,6 +98,15 @@ pub struct Overlap {
     pub structural: usize,
 }
 
+/// A file a merge stops on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// The path.
+    pub path: String,
+    /// What is in the way, such as "lines 2-2".
+    pub said: String,
+}
+
 /// A change waiting to be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -111,6 +120,8 @@ pub struct Candidate {
     pub commits: usize,
     /// Whether a reviewer marked this exact change ready to integrate.
     pub approved: bool,
+    /// Whether the last attempt to integrate it stopped, and where.
+    pub blocks: Vec<Block>,
     /// The other changes that touch the same symbols.
     pub overlaps: Vec<Overlap>,
 }
@@ -397,8 +408,48 @@ impl App {
     #[must_use]
     pub fn with_queue(mut self, queue: Vec<Candidate>) -> Self {
         self.queue = queue;
-        self.queue.sort_by_key(|candidate| !candidate.approved);
+        // Blocked first: it is the only thing that cannot wait. Then what was
+        // approved, then the rest, each group in the order it was given.
+        self.queue.sort_by_key(|candidate| {
+            if !candidate.blocks.is_empty() {
+                0
+            } else if candidate.approved {
+                1
+            } else {
+                2
+            }
+        });
         self
+    }
+
+    /// How many waiting changes a merge stopped on.
+    #[must_use]
+    pub fn blocked(&self) -> usize {
+        self.queue
+            .iter()
+            .filter(|candidate| !candidate.blocks.is_empty())
+            .count()
+    }
+
+    /// Puts the cursor on the first row about `path`, if there is one.
+    ///
+    /// Opening a blocked change lands on the file that stopped it, so that the body
+    /// under the cursor is the code the merge could not settle.
+    pub fn focus(&mut self, path: &str) {
+        // The first change inside the file reads better than its heading: the detail
+        // pane then says what the change does instead of asking for a selection.
+        let at = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Change { path: heading, .. } if heading == path))
+            .or_else(|| {
+                self.rows.iter().position(
+                    |row| matches!(row, Row::File { path: heading, .. } if heading == path),
+                )
+            });
+        if let Some(at) = at {
+            self.selected[View::Changes.index()] = at;
+        }
     }
 
     /// How many waiting changes are ready.

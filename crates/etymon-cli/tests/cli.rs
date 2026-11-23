@@ -1726,3 +1726,102 @@ fn nothing_ready_integrates_nothing() {
     let all = stdout(&run(root, &["integrate", "--all"]));
     assert!(all.contains("nothing is marked ready"), "{all}");
 }
+
+#[test]
+fn a_branch_a_merge_stopped_on_is_shown_blocked_in_the_queue() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn parse() -> usize {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "feature-a"]).status.success());
+    assert!(run(root, &["branch", "feature-b"]).status.success());
+
+    // Both branches rewrite the same line from the same base: no merge settles it.
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn parse() -> usize {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "two", "--branch", "feature-a"])
+            .status
+            .success()
+    );
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn parse() -> usize {\n    3\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "three", "--branch", "feature-b"])
+            .status
+            .success()
+    );
+
+    assert!(run(root, &["approve", "feature-a"]).status.success());
+    assert!(run(root, &["approve", "feature-b"]).status.success());
+
+    let all = run(root, &["integrate", "--all"]);
+    assert!(!all.status.success());
+    let said = String::from_utf8_lossy(&all.stderr);
+    assert!(
+        said.contains("stopped at feature-b after 1 integrated"),
+        "{said}"
+    );
+
+    let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
+    assert!(queue.contains("\u{2717} feature-b"), "{queue}");
+    assert!(queue.contains("blocked: src/lib.rs lines 2-2"), "{queue}");
+    assert!(
+        queue.contains("enter opens the file it stopped on"),
+        "{queue}"
+    );
+    assert!(queue.contains("1 blocked"), "{queue}");
+
+    // Marking it again offers another try, so the screen stops calling it blocked.
+    assert!(run(root, &["approve", "feature-b"]).status.success());
+    let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
+    assert!(!queue.contains("blocked:"), "{queue}");
+
+    // With no revision given, the screen opens on the file that stopped it.
+    let screen = stdout(&run(root, &["review", "--once"]));
+    assert!(screen.contains("modified function parse"), "{screen}");
+    assert!(screen.contains("src/lib.rs"), "{screen}");
+}
+
+#[test]
+fn marking_a_branch_that_moved_records_the_new_tip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    assert!(
+        run(root, &["commit", "-m", "two", "--branch", "feature"])
+            .status
+            .success()
+    );
+    assert!(run(root, &["approve", "feature"]).status.success());
+
+    fs::write(root.join("a.txt"), b"three\n").expect("write");
+    assert!(
+        run(root, &["commit", "-m", "three", "--branch", "feature"])
+            .status
+            .success()
+    );
+
+    // The mark named the old tip, so marking again has to move it, not shrug.
+    let again = stdout(&run(root, &["approve", "feature"]));
+    assert!(again.contains("ready: feature at"), "{again}");
+    let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
+    assert!(queue.contains("1 ready"), "{queue}");
+}

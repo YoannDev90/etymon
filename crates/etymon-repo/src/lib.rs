@@ -180,6 +180,9 @@ pub struct Ready {
     pub commit: Oid,
     /// The branch it was on.
     pub branch: String,
+    /// Whether the last attempt to integrate it stopped on a merge conflict, which is
+    /// what a reviewer has to look at before anything else.
+    pub blocked: bool,
 }
 
 /// An open repository.
@@ -301,11 +304,15 @@ impl Repo {
 
         let mut out = Vec::new();
         for line in String::from_utf8_lossy(&bytes).lines() {
-            let Some((oid, branch)) = line.split_once(' ') else {
+            let Some((oid, rest)) = line.split_once(' ') else {
                 continue;
             };
             let Ok(commit) = Oid::from_hex(oid) else {
                 continue;
+            };
+            let (branch, state) = match rest.split_once(' ') {
+                Some((branch, state)) => (branch, state),
+                None => (rest, ""),
             };
             if branch.is_empty() {
                 continue;
@@ -313,6 +320,7 @@ impl Repo {
             out.push(Ready {
                 commit,
                 branch: branch.to_string(),
+                blocked: state == "blocked",
             });
         }
         Ok(out)
@@ -325,6 +333,9 @@ impl Repo {
             bytes.extend_from_slice(entry.commit.to_hex().as_bytes());
             bytes.push(b' ');
             bytes.extend_from_slice(entry.branch.as_bytes());
+            if entry.blocked {
+                bytes.extend_from_slice(b" blocked");
+            }
             bytes.push(b'\n');
         }
         atomic_write(&self.ready_path(), &bytes)?;
