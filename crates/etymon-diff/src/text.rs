@@ -12,7 +12,15 @@
 //! Two insertions at the same point are both kept rather than treated as a
 //! conflict. Two agents appending a function at the end of a file is the common
 //! case in a fleet of agents, and both functions are wanted.
+//!
+//! Overlapping changes are not a conflict on their own either. What both sides wrote
+//! the same is agreed, and what is left over on one side is an addition, so a line one
+//! side rewrote and the other rewrote and appended to merges. Git stops on that case:
+//! the closing brace of a function is the last line of many files, and its diff pairs
+//! the brace with the one the other side appended, which reads the append as part of
+//! the rewritten line.
 
+use std::cmp::Reverse;
 use std::ops::Range;
 
 use similar::{Algorithm, DiffOp, capture_diff_slices};
@@ -89,10 +97,15 @@ pub fn changes(base: &[Vec<u8>], other: &[Vec<u8>]) -> Vec<LineChange> {
             lines: other[new_cursor..].to_vec(),
         });
     }
+
     changes
 }
 
 /// Merges one file from its base and the two sides.
+///
+/// Each side's changes are laid over the base in order. A change only one side made is
+/// taken as it is; changes that cover the same base lines are settled together, because
+/// the same region being rewritten on both sides is not yet a disagreement.
 #[must_use]
 pub fn merge_text(base: &[u8], ours: &[u8], theirs: &[u8]) -> TextMerge {
     if is_binary(base) || is_binary(ours) || is_binary(theirs) {
@@ -100,48 +113,132 @@ pub fn merge_text(base: &[u8], ours: &[u8], theirs: &[u8]) -> TextMerge {
     }
 
     let base_lines = split_lines(base);
+    let mine = changes(&base_lines, &split_lines(ours));
+    let yours = changes(&base_lines, &split_lines(theirs));
 
-    let mut pending: Vec<(u8, LineChange)> = changes(&base_lines, &split_lines(ours))
-        .into_iter()
+    let mut pending: Vec<(u8, &LineChange)> = mine
+        .iter()
         .map(|change| (0, change))
-        .chain(
-            changes(&base_lines, &split_lines(theirs))
-                .into_iter()
-                .map(|change| (1, change)),
-        )
+        .chain(yours.iter().map(|change| (1, change)))
         .collect();
-    pending.sort_by_key(|(side, change)| (change.base.start, *side));
+    // Widest first, so a region and an insertion at its first line land together.
+    pending.sort_by_key(|(side, change)| (change.base.start, Reverse(change.base.end), *side));
 
     let mut merged = Vec::new();
     let mut conflicts = Vec::new();
-    let mut cursor = 0;
-    let mut previous: Option<LineChange> = None;
+    let mut base_at = 0;
+    let mut index = 0;
 
-    for (_, change) in pending {
-        let identical = previous
-            .as_ref()
-            .is_some_and(|previous| previous.base == change.base && previous.lines == change.lines);
-        if identical {
-            continue;
+    while index < pending.len() {
+        let start = pending[index].1.base.start;
+        let mut end = pending[index].1.base.end;
+        let mut next = index + 1;
+        while next < pending.len() && pending[next].1.base.start < end {
+            end = end.max(pending[next].1.base.end);
+            next += 1;
         }
 
-        if change.base.start < cursor {
-            conflicts.push(change.base.clone());
-            continue;
+        merged.extend_from_slice(&base_lines[base_at..start]);
+        let sides: Vec<u8> = pending[index..next].iter().map(|(side, _)| *side).collect();
+        let mine = settled(&base_lines, &mine, start, end);
+        let yours = settled(&base_lines, &yours, start, end);
+        if sides.iter().all(|side| *side == sides[0]) {
+            merged.extend(if sides[0] == 0 { mine } else { yours });
+        } else {
+            settle(
+                &base_lines[start..end],
+                &mine,
+                &yours,
+                start..end,
+                &mut merged,
+                &mut conflicts,
+            );
         }
 
-        merged.extend_from_slice(&base_lines[cursor..change.base.start]);
-        merged.extend_from_slice(&change.lines);
-        cursor = change.base.end;
-        previous = Some(change);
+        base_at = end;
+        index = next;
     }
 
-    if !conflicts.is_empty() {
-        return TextMerge::Conflicted(conflicts);
+    merged.extend_from_slice(&base_lines[base_at..]);
+    if conflicts.is_empty() {
+        TextMerge::Merged(merged.concat())
+    } else {
+        TextMerge::Conflicted(conflicts)
+    }
+}
+
+/// What one side holds for `base[start..end]`, changes and kept lines together.
+fn settled(base: &[Vec<u8>], changes: &[LineChange], start: usize, end: usize) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut at = start;
+    for change in changes
+        .iter()
+        .filter(|change| change.base.start >= start && change.base.end <= end)
+    {
+        out.extend_from_slice(&base[at..change.base.start]);
+        out.extend_from_slice(&change.lines);
+        at = change.base.end;
+    }
+    out.extend_from_slice(&base[at..end]);
+    out
+}
+
+/// Settles one region of the base that both sides changed.
+fn settle(
+    base: &[Vec<u8>],
+    ours: &[Vec<u8>],
+    theirs: &[Vec<u8>],
+    at: Range<usize>,
+    merged: &mut Vec<Vec<u8>>,
+    conflicts: &mut Vec<Range<usize>>,
+) {
+    if ours == theirs || theirs == base {
+        merged.extend_from_slice(ours);
+        return;
+    }
+    if ours == base {
+        merged.extend_from_slice(theirs);
+        return;
+    }
+    if base.is_empty() {
+        // Two insertions at one point are both wanted: a fleet of agents appending to the
+        // same file is the case this merge exists for.
+        merged.extend_from_slice(ours);
+        merged.extend_from_slice(theirs);
+        return;
     }
 
-    merged.extend_from_slice(&base_lines[cursor..]);
-    TextMerge::Merged(merged.concat())
+    // Both sides rewrote the region. What they wrote the same is agreed, and what is
+    // left over on one side only is an addition: an edit next to an append is not a
+    // disagreement, it is the case a line-by-line merge gets wrong.
+    let prefix = ours
+        .iter()
+        .zip(theirs)
+        .take_while(|(mine, yours)| mine == yours)
+        .count();
+    let room = ours.len().min(theirs.len()) - prefix;
+    let suffix = ours
+        .iter()
+        .rev()
+        .zip(theirs.iter().rev())
+        .take(room)
+        .take_while(|(mine, yours)| mine == yours)
+        .count();
+
+    merged.extend_from_slice(&ours[..prefix]);
+    merged.extend_from_slice(&ours[ours.len() - suffix..]);
+
+    let mine = &ours[prefix..ours.len() - suffix];
+    let yours = &theirs[prefix..theirs.len() - suffix];
+    // An empty middle is an addition only when that side wrote something of its own
+    // around it. Deleting the base lines while the other side edits them disagrees.
+    let wrote = prefix + suffix > 0;
+    match (mine.is_empty(), yours.is_empty()) {
+        (true, true) => {}
+        (true, false) if wrote => merged.extend_from_slice(yours),
+        (false, true) if wrote => merged.extend_from_slice(mine),
+        _ => conflicts.push(at),
+    }
 }
 
 fn is_binary(content: &[u8]) -> bool {

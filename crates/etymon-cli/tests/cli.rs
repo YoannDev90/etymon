@@ -1825,3 +1825,57 @@ fn marking_a_branch_that_moved_records_the_new_tip() {
     let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
     assert!(queue.contains("1 ready"), "{queue}");
 }
+
+#[test]
+fn an_edit_and_an_append_do_not_stop_the_integration() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("lib.rs"), b"fn parse() -> usize {\n    1\n}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "feature-a"]).status.success());
+    assert!(run(root, &["branch", "feature-b"]).status.success());
+
+    // Both branches rewrite the same line the same way; one of them also adds a function
+    // after it. Git calls this a conflict because the file ends with the brace both
+    // sides kept.
+    fs::write(root.join("lib.rs"), b"fn parse() -> usize {\n    2\n}\n").expect("write");
+    assert!(
+        run(root, &["commit", "-m", "two", "--branch", "feature-a"])
+            .status
+            .success()
+    );
+    fs::write(
+        root.join("lib.rs"),
+        b"fn parse() -> usize {\n    2\n}\n\nfn extra() -> usize {\n    4\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(
+            root,
+            &[
+                "commit",
+                "-m",
+                "same line, plus extra",
+                "--branch",
+                "feature-b"
+            ]
+        )
+        .status
+        .success()
+    );
+
+    assert!(run(root, &["approve", "feature-a"]).status.success());
+    assert!(run(root, &["approve", "feature-b"]).status.success());
+
+    let all = run(root, &["integrate", "--all"]);
+    assert!(
+        all.status.success(),
+        "{}",
+        String::from_utf8_lossy(&all.stderr)
+    );
+    assert_eq!(
+        fs::read(root.join("lib.rs")).expect("read"),
+        b"fn parse() -> usize {\n    2\n}\n\nfn extra() -> usize {\n    4\n}\n"
+    );
+}

@@ -56,6 +56,11 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 - The review screen is a function of `App`: `render_once` draws the same code into a
   `TestBackend`, so a screen is tested as text. The three views keep their own cursor;
   `reach` walks the call graph three steps and stops.
+- `etymon-diff` merges lines by laying each side's hunks over the base and settling the
+  regions both sides changed: what they wrote the same is agreed, what is left on one
+  side is an addition. A conflict needs both sides to have written something different.
+  Git conflicts on an edit plus an append to a file that ends with the edited line's
+  closing brace; this does not, and there is a test for it in `tests/text.rs`.
 - `.etymon/ready` holds the branches a reviewer marked ready, as
   `<commit hex> <branch> [blocked]` per line: the commit is recorded so a branch that
   moves afterwards stops being approved, and `blocked` records that a merge stopped on

@@ -102,3 +102,26 @@ fn a_missing_final_newline_survives_a_merge() {
         TextMerge::Merged(b"zero\none\ntwo!".to_vec())
     );
 }
+
+#[test]
+fn an_insertion_beside_an_edit_merges() {
+    let base = b"a\nb\n";
+    let ours = b"A\nb\n";
+    let theirs = b"a\nX\nb\n";
+    assert_eq!(merged(merge_text(base, ours, theirs)), "A\nX\nb\n");
+}
+
+#[test]
+fn a_rewritten_line_keeps_its_closing_brace_out_of_the_other_side() {
+    // The base has one function, so its closing brace is the last line: a diff can pair
+    // it with the brace of a function the other side appended, and read the append as
+    // part of the line this side rewrote.
+    let base = b"fn parse() -> usize {\n    1\n}\n";
+    let ours = b"fn parse() -> usize {\n    2\n}\n";
+    let theirs = b"fn parse() -> usize {\n    2\n}\n\nfn extra() -> usize {\n    4\n}\n";
+
+    assert_eq!(
+        merged(merge_text(base, ours, theirs)),
+        String::from_utf8_lossy(theirs)
+    );
+}
