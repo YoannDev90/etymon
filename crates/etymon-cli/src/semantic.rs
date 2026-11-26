@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
+use etymon_refs::Head;
 use etymon_repo::worktree::flatten;
 use etymon_repo::{ObjectStore, Repo, merge_base};
 use etymon_review::{
@@ -431,6 +432,11 @@ fn module_of(path: &str) -> Option<String> {
 /// Resolves a branch, a tag or an object identifier.
 fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
     let log = Log::open(repo.log_dir())?;
+    if raw == "HEAD" {
+        return Head::read_or_default(&repo.head_path())?
+            .resolve(&log)
+            .ok_or_else(|| anyhow::anyhow!("HEAD does not point at a commit"));
+    }
     for name in [format!("refs/heads/{raw}"), format!("refs/tags/{raw}")] {
         if let Some(oid) = log.state().refs.get(&name) {
             return Ok(*oid);

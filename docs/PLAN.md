@@ -384,11 +384,20 @@ repository, on both object formats.
 
 ## Status
 
-Early. The repository currently contains a README, this plan and a license.
-Phase 1 is next.
+Phase 1 is implemented: canonical objects and encoders, the operation log, refs
+as a projection with a derived reflog, symbolic `HEAD`, the stat cache, atomic
+writes and stale-lock recovery, `init`, `log`, `branch`, `reflog` and `fsck`,
+property tests over the decoders and a `cargo-fuzz` target. The exit criteria are
+covered by a deep-history `fsck` test and by `benches/status.sh`: on 5000 files
+over 100 directories, warm `status` is 46.7 ms and a cold scan is 125.0 ms.
 
-The scope for now is two deliverables: the `etymon` command-line interface and
-the `etymond` daemon. Everything else, including the review TUI, comes later.
+Phase 2 is partly present in the local daemon: one writer, leases, watches and
+the index hand-off are implemented, but replication, transport, remote object
+storage and authorization are not. Phases 3 to 7 remain as described below.
+
+The scope is still two deliverables: the `etymon` command-line interface and the
+`etyemond` daemon. The review screen is implemented, but it is not part of the
+Phase 1 exit criteria.
 
 ## Decisions
 

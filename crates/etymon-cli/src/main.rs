@@ -105,21 +105,26 @@ enum Command {
         /// Commit message.
         #[arg(short = 'm', long)]
         message: String,
-        /// Branch to advance.
-        #[arg(short = 'b', long, default_value = "main")]
-        branch: String,
+        /// Branch to advance; defaults to the branch HEAD follows.
+        #[arg(short = 'b', long)]
+        branch: Option<String>,
     },
     /// Create a branch, or list them.
     Branch {
         /// Branch name.
         name: Option<String>,
-        /// Commit to start from, `main` by default.
+        /// Commit to start from; the branch `HEAD` follows by default.
         start: Option<String>,
     },
-    /// Walk the commit graph, starting from a commit or from `main`.
+    /// Walk the commit graph, starting from a commit or from `HEAD`.
     Log {
         /// Commit to start from.
         oid: Option<String>,
+    },
+    /// Show how a ref moved, newest first.
+    Reflog {
+        /// Branch, tag or full ref name; defaults to the current branch.
+        reference: Option<String>,
     },
     /// Merge another branch into the current one.
     Integrate {
@@ -181,16 +186,16 @@ enum Command {
     Callers {
         /// Name to look for, bare or qualified.
         name: String,
-        /// Revision to read.
-        #[arg(default_value = "main")]
+        /// Revision to read; `HEAD` by default.
+        #[arg(default_value = "HEAD")]
         rev: String,
     },
     /// List every symbol a change to a name could reach, nearest first.
     Impact {
         /// Name to look for, bare or qualified.
         name: String,
-        /// Revision to read.
-        #[arg(default_value = "main")]
+        /// Revision to read; `HEAD` by default.
+        #[arg(default_value = "HEAD")]
         rev: String,
     },
     /// Verify every object, ref and change, and report unreachable objects.
@@ -252,9 +257,10 @@ fn run() -> Result<()> {
             parents,
             message,
         } => objects::commit_tree(&tree, &parents, &message),
-        Command::Commit { message, branch } => history::commit(&message, &branch),
+        Command::Commit { message, branch } => history::commit(&message, branch.as_deref()),
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
         Command::Log { oid } => history::log(oid.as_deref()),
+        Command::Reflog { reference } => history::reflog(reference.as_deref()),
         Command::Integrate {
             reference,
             all,

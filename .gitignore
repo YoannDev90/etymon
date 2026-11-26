@@ -1,3 +1,6 @@
 /target
 *.profraw
 .etymon/
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus

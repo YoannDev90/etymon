@@ -84,23 +84,43 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// An exclusive lock file, removed when dropped.
+///
+/// The file records the owning process and its start time. A lock left behind by
+/// a process that died is removed on the next acquisition; a live lock, or one
+/// whose owner cannot be inspected, is not stolen.
 #[derive(Debug)]
 pub struct LockFile {
     path: PathBuf,
+    owner: String,
 }
 
 impl LockFile {
-    /// Creates the lock file, failing if it already exists.
+    /// Creates the lock file, recovering one left by a dead process.
     pub fn acquire(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        Ok(Self { path })
+        let owner = owner_identity();
+        for _ in 0..2 {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    file.write_all(owner.as_bytes())?;
+                    return Ok(Self { path, owner });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if !stale(&path) {
+                        return Err(error);
+                    }
+                    fs::remove_file(&path)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "lock file could not be recovered",
+        ))
     }
 
     /// Returns the lock file path.
@@ -112,8 +132,50 @@ impl LockFile {
 
 impl Drop for LockFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let ours = fs::read_to_string(&self.path)
+            .map(|contents| contents.trim() == self.owner.trim())
+            .unwrap_or(false);
+        if ours {
+            let _ = fs::remove_file(&self.path);
+        }
     }
+}
+
+/// The current process id and its kernel start time.
+fn owner_identity() -> String {
+    let pid = process::id();
+    match process_start(pid) {
+        Some(start) => format!("{pid} {start}\n"),
+        None => format!("{pid}\n"),
+    }
+}
+
+/// Whether the lock file belongs to a process that no longer exists.
+fn stale(path: &Path) -> bool {
+    let Ok(contents) = fs::read_to_string(path) else {
+        // An unreadable lock may belong to someone else: do not steal it.
+        return false;
+    };
+    let mut fields = contents.split_whitespace();
+    let Some(pid) = fields.next().and_then(|pid| pid.parse::<u32>().ok()) else {
+        // Old lock files were empty. Nothing can own them.
+        return true;
+    };
+    let recorded = fields.next();
+    match process_start(pid) {
+        Some(start) => recorded.is_some_and(|recorded| recorded != start),
+        None => true,
+    }
+}
+
+/// Reads field 22 (start time) from `/proc/<pid>/stat`.
+fn process_start(pid: u32) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is in parentheses and may contain spaces; fields start
+    // after the final ')'.
+    let (_, rest) = stat.rsplit_once(')')?;
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    fields.get(19).map(|field| (*field).to_string())
 }
 
 #[cfg(test)]

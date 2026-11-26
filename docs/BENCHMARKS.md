@@ -358,6 +358,28 @@ store, so a crash costs a checkout, not data.
 And the change is not only for large imports: a commit writes a handful of objects
 every time, so at 5000 files the daemon path went from 31.4 to 22.1 ms.
 
+## Status on a large worktree
+
+```sh
+FILES=5000 DIRS=100 RUNS=10 benches/status.sh
+```
+
+`status` is the other half of the stat-cache exit criterion: it must stay
+interactive when the tree is large. The warm run keeps `.etymon/index`; the cold
+run removes it before every sample, so every file is read and hashed.
+
+Machine: 4 cores, 15 GB. 5000 files over 100 directories, 10 runs each.
+
+| Shape | Mean |
+|---|---|
+| status, warm | 46.7 ms |
+| status, cold (index removed) | 125.0 ms |
+
+The warm number is the cost that matters for a person or an agent asking what
+changed: a `stat` per file and a read only for the paths whose numbers moved.
+Removing the index costs a full hash of the tree, which is the correct fallback
+when no trustworthy stamps exist.
+
 ## What is not measured
 
 - **Memory.** `hyperfine` reports wall time. Peak resident size needs a different

@@ -9,6 +9,7 @@ use etymon_core::oid::Oid;
 use etymon_core::tree::EntryMode;
 use etymon_diff::{TextMerge, merge, merge_text};
 use etymon_log::{ChangeId, Entry, EntryId, Log, Operation, validate_ref_name};
+use etymon_refs::Head;
 use etymon_repo::tree_builder::{Change, fold};
 use etymon_repo::worktree::flatten;
 use etymon_repo::worktree::{diff_reusing, diff_watching};
@@ -17,19 +18,26 @@ use etymon_workspace::{Stats, Workspace};
 
 use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
 
-pub(crate) const MAIN: &str = "refs/heads/main";
+pub(crate) const MAIN: &str = etymon_refs::MAIN;
 
-pub fn commit(message: &str, branch: &str) -> Result<()> {
+pub fn commit(message: &str, branch: Option<&str>) -> Result<()> {
     match Workspace::find(Path::new("."))? {
         Some(workspace) => commit_workspace(workspace, message),
         None => commit_root(message, branch),
     }
 }
 
-fn commit_root(message: &str, branch: &str) -> Result<()> {
+fn commit_root(message: &str, branch: Option<&str>) -> Result<()> {
     let repo = discover()?;
     let mut log = Log::open(repo.log_dir())?;
 
+    let branch = match branch {
+        Some(branch) => branch.to_string(),
+        None => Head::read_or_default(&repo.head_path())?
+            .branch()
+            .ok_or_else(|| anyhow!("HEAD is detached; pass --branch"))?
+            .to_string(),
+    };
     let ref_name = format!("refs/heads/{branch}");
     validate_ref_name(&ref_name)?;
     let head = log.state().refs.get(&ref_name).copied();
@@ -146,12 +154,17 @@ pub fn branch(name: Option<&str>, start: Option<&str>) -> Result<()> {
     validate_ref_name(&ref_name)?;
     let target = match start {
         Some(raw) => parse_oid(raw)?,
-        None => log
-            .state()
-            .refs
-            .get(MAIN)
-            .copied()
-            .ok_or_else(|| anyhow!("no {MAIN} to branch from"))?,
+        None => {
+            let head = Head::read_or_default(&repo.head_path())?;
+            let ref_name = head
+                .ref_name()
+                .ok_or_else(|| anyhow!("HEAD is detached; give a commit to branch from"))?;
+            log.state()
+                .refs
+                .get(ref_name)
+                .copied()
+                .ok_or_else(|| anyhow!("{ref_name} does not exist"))?
+        }
     };
     match repo.read_object(target)? {
         Object::Commit(_) => {}
@@ -193,16 +206,21 @@ pub fn log(raw: Option<&str>) -> Result<()> {
     let start = match raw {
         Some(raw) => parse_oid(raw)?,
         None => {
+            let log = Log::open(repo.log_dir())?;
             let name = Workspace::find(Path::new("."))?
                 .map(|workspace| workspace.branch().to_string())
-                .filter(|branch| !branch.is_empty())
-                .unwrap_or_else(|| MAIN.to_string());
-            Log::open(repo.log_dir())?
-                .state()
-                .refs
-                .get(&name)
-                .copied()
-                .ok_or_else(|| anyhow!("{name} does not exist yet"))?
+                .filter(|branch| !branch.is_empty());
+            match name {
+                Some(name) => log
+                    .state()
+                    .refs
+                    .get(&name)
+                    .copied()
+                    .ok_or_else(|| anyhow!("{name} does not exist yet"))?,
+                None => Head::read_or_default(&repo.head_path())?
+                    .resolve(&log)
+                    .ok_or_else(|| anyhow!("HEAD does not point at a commit"))?,
+            }
         }
     };
 
@@ -229,6 +247,51 @@ pub fn log(raw: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Shows the ref movements recorded in the log, newest first.
+pub fn reflog(reference: Option<&str>) -> Result<()> {
+    let repo = discover()?;
+    let log = Log::open(repo.log_dir())?;
+    let head = Head::read_or_default(&repo.head_path())?;
+
+    let name = match reference {
+        Some("HEAD") => head
+            .ref_name()
+            .ok_or_else(|| anyhow!("HEAD is detached"))?
+            .to_string(),
+        Some(reference) => etymon_refs::full_ref_name(reference)?,
+        None => Workspace::find(Path::new("."))?
+            .map(|workspace| workspace.branch().to_string())
+            .filter(|branch| !branch.is_empty())
+            .or_else(|| head.ref_name().map(str::to_string))
+            .unwrap_or_else(|| MAIN.to_string()),
+    };
+
+    let entries = etymon_refs::reflog(&log, Some(&name));
+    if entries.is_empty() {
+        println!("no reflog for {name}");
+        return Ok(());
+    }
+    for entry in entries {
+        println!(
+            "{}\t{}\t{}\t{}..{}",
+            entry.sequence,
+            entry.time,
+            entry.actor,
+            short(&entry.old),
+            short(&entry.new)
+        );
+    }
+    Ok(())
+}
+
+fn short(oid: &Oid) -> String {
+    if *oid == Oid::ZERO {
+        "0000000000000000".to_string()
+    } else {
+        oid.to_hex()[..16].to_string()
+    }
+}
+
 fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
     let root = workspace.root().to_path_buf();
     let watching = remote::watching(Some(&root));
@@ -245,14 +308,6 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
         }
         None => workspace.prepare_watching(None, watching)?,
     };
-    if workspace.changes().is_empty() {
-        // Nothing is pending, but the stamps are still worth keeping: the next
-        // record can then read less.
-        workspace.save()?;
-        println!("nothing to commit");
-        return Ok(());
-    }
-
     let repo = workspace.repo().clone();
     let mut log = Log::open(repo.log_dir())?;
 
@@ -269,11 +324,6 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
         .get(&ref_name)
         .copied()
         .unwrap_or(Oid::ZERO);
-    if tip != base {
-        bail!(
-            "{ref_name} is at {tip} but this workspace is based on {base}; integration is not implemented yet"
-        );
-    }
 
     let base_tree = match base {
         Oid::ZERO => None,
@@ -283,19 +333,81 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
         },
     };
 
-    let tree = fold(base_tree, &workspace.changes(), repo.objects())?;
-    if Some(tree) == base_tree {
+    if workspace.changes().is_empty() {
+        if tip != base {
+            let tip_tree = tree_of(&repo, tip)?;
+            let previous = base_tree.unwrap_or(fold(None, &PathChanges::new(), repo.objects())?);
+            sync_tree(tip_tree, previous, workspace.root(), repo.objects())?;
+            workspace.advance(tip)?;
+            println!("nothing to commit; moved to {tip}");
+        } else {
+            // The stamps are still worth keeping: the next record can read less.
+            workspace.save()?;
+            println!("nothing to commit");
+        }
+        return Ok(());
+    }
+
+    let workspace_tree = fold(base_tree, &workspace.changes(), repo.objects())?;
+    if Some(workspace_tree) == base_tree {
         // The worktree went back to its base (or the recorded changes cancel
         // out). Drop the overlay rather than sealing an empty commit.
         workspace.advance(base)?;
         println!("nothing to commit");
         return Ok(());
     }
+
+    // The branch moved while this workspace was editing. Rebase the overlay onto
+    // the current tip: a non-overlapping change settles cleanly, an overlapping
+    // one is a conflict for the person to resolve.
+    let (tree, parent, moved) = if tip == base {
+        (workspace_tree, base, false)
+    } else {
+        let tip_tree = tree_of(&repo, tip)?;
+        let plan = plan_merge_trees(&repo, base_tree, tip_tree, workspace_tree)?;
+        for block in &plan.blocked {
+            println!(
+                "conflict {} ({})",
+                String::from_utf8_lossy(&block.path),
+                block.said()
+            );
+        }
+        if !plan.blocked.is_empty() {
+            bail!(
+                "{} conflicting path(s) between the workspace and {ref_name}; nothing was written",
+                plan.blocked.len()
+            );
+        }
+
+        let changes: PathChanges = plan
+            .files
+            .iter()
+            .map(|(path, (oid, mode))| {
+                (
+                    path.clone(),
+                    Change::Put {
+                        oid: *oid,
+                        mode: *mode,
+                    },
+                )
+            })
+            .collect();
+        let merged = fold(None, &changes, repo.objects())?;
+        if merged == tip_tree {
+            let previous = base_tree.unwrap_or(fold(None, &PathChanges::new(), repo.objects())?);
+            sync_tree(merged, previous, workspace.root(), repo.objects())?;
+            workspace.advance(tip)?;
+            println!("nothing to commit");
+            return Ok(());
+        }
+        (merged, tip, true)
+    };
+
     let identity = identity_from_env()?;
-    let parents: Vec<Oid> = if base == Oid::ZERO {
+    let parents: Vec<Oid> = if parent == Oid::ZERO {
         Vec::new()
     } else {
-        vec![base]
+        vec![parent]
     };
     let commit_oid = create_commit(
         &repo,
@@ -315,20 +427,27 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
         sequence: log.state().sequence + 1,
         time: now_seconds(),
         operations: vec![
-            Operation::ChangeCreated { change, base },
+            Operation::ChangeCreated {
+                change,
+                base: parent,
+            },
             Operation::ChangeSealed {
                 change,
                 commit: commit_oid,
             },
             Operation::RefUpdated {
                 name: ref_name,
-                old: base,
+                old: parent,
                 new: commit_oid,
             },
         ],
     };
     remote::append(&mut log, entry)?;
 
+    if moved {
+        let previous = base_tree.unwrap_or(fold(None, &PathChanges::new(), repo.objects())?);
+        sync_tree(tree, previous, workspace.root(), repo.objects())?;
+    }
     workspace.advance(commit_oid)?;
     println!("{commit_oid}");
     Ok(())
@@ -574,10 +693,26 @@ struct Plan {
 
 /// Works out a merge of `ours` and `theirs` over `base`.
 fn plan_merge(repo: &Repo, base: Oid, ours: Oid, theirs: Oid) -> Result<Plan> {
+    plan_merge_trees(
+        repo,
+        Some(tree_of(repo, base)?),
+        tree_of(repo, ours)?,
+        tree_of(repo, theirs)?,
+    )
+}
+
+/// Works out a merge of two trees over an optional base tree.
+///
+/// A workspace has a tree but no commit, so this is the form used when an overlay
+/// has to be rebased onto a branch that moved.
+fn plan_merge_trees(repo: &Repo, base: Option<Oid>, ours: Oid, theirs: Oid) -> Result<Plan> {
     let store = repo.objects();
-    let base_files = flatten(tree_of(repo, base)?, store)?;
-    let ours_files = flatten(tree_of(repo, ours)?, store)?;
-    let theirs_files = flatten(tree_of(repo, theirs)?, store)?;
+    let base_files = match base {
+        Some(tree) => flatten(tree, store)?,
+        None => etymon_repo::worktree::Files::new(),
+    };
+    let ours_files = flatten(ours, store)?;
+    let theirs_files = flatten(theirs, store)?;
     let mut merged = merge(&base_files, &ours_files, &theirs_files);
 
     let mut blocked = Vec::new();
@@ -798,10 +933,19 @@ fn refine(
     theirs: &etymon_repo::worktree::Files,
     path: &[u8],
 ) -> Result<Refined> {
-    let (Some((base_oid, _)), Some((ours_oid, mode)), Some((theirs_oid, _))) =
+    let (Some((base_oid, base_mode)), Some((ours_oid, ours_mode)), Some((theirs_oid, theirs_mode))) =
         (base.get(path), ours.get(path), theirs.get(path))
     else {
         return Ok(Refined::Binary);
+    };
+
+    if ours_mode != base_mode && theirs_mode != base_mode && ours_mode != theirs_mode {
+        return Ok(Refined::Binary);
+    }
+    let mode = if ours_mode == base_mode {
+        *theirs_mode
+    } else {
+        *ours_mode
     };
 
     let base_bytes = store.read_blob(*base_oid)?;
@@ -809,7 +953,7 @@ fn refine(
     let theirs_bytes = store.read_blob(*theirs_oid)?;
 
     Ok(match merge_text(&base_bytes, &ours_bytes, &theirs_bytes) {
-        TextMerge::Merged(content) => Refined::Merged(store.write_blob(&content)?, *mode),
+        TextMerge::Merged(content) => Refined::Merged(store.write_blob(&content)?, mode),
         TextMerge::Conflicted(ranges) => Refined::Lines(ranges),
         TextMerge::Binary => Refined::Binary,
     })

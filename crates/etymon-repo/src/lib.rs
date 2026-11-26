@@ -13,7 +13,8 @@ use etymon_core::header::HeaderBlock;
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_odb::{Error as OdbError, ObjectDb};
-use etymon_storage::atomic_write;
+use etymon_refs::Head;
+use etymon_storage::{LockFile, atomic_write};
 
 pub mod commit_builder;
 pub mod dag;
@@ -83,6 +84,9 @@ pub enum Error {
     /// An object database error.
     #[error(transparent)]
     Odb(#[from] OdbError),
+    /// A ref projection or HEAD error.
+    #[error(transparent)]
+    Refs(#[from] etymon_refs::Error),
     /// A filesystem error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -203,6 +207,10 @@ impl Repo {
     /// Creates a repository at `root`.
     pub fn init(root: &Path) -> Result<Self, Error> {
         let meta = Self::metadata_dir(root);
+        // Two `init`s in one directory must not both see it absent and race to
+        // create half a repository. The lock is outside `.etymon`, so it does not
+        // make the metadata directory look present.
+        let _lock = LockFile::acquire(root.join(".etymon.lock"))?;
         if meta.exists() {
             return Err(Error::AlreadyExists(root.to_path_buf()));
         }
@@ -210,6 +218,7 @@ impl Repo {
 
         let header = RepoHeader::new();
         atomic_write(&meta.join("repo"), &header.encode()?)?;
+        Head::Symbolic(etymon_refs::MAIN.to_string()).write(&meta.join("HEAD"))?;
 
         Ok(Self {
             root: root.to_path_buf(),
@@ -278,6 +287,12 @@ impl Repo {
     #[must_use]
     pub fn log_dir(&self) -> PathBuf {
         Self::metadata_dir(&self.root).join("log")
+    }
+
+    /// Path of the local symbolic `HEAD`.
+    #[must_use]
+    pub fn head_path(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("HEAD")
     }
 
     /// Returns the stat cache for the repository's own working directory.

@@ -8,6 +8,7 @@ use etymon_core::object::{Object, ObjectType};
 use etymon_core::oid::Oid;
 use etymon_core::tree::EntryMode;
 use etymon_log::Log;
+use etymon_refs::{Head, MAIN};
 use etymon_repo::Repo;
 
 use crate::discover;
@@ -91,6 +92,37 @@ pub fn run() -> Result<()> {
             &mut errors,
         ) {
             roots.insert(*oid);
+        }
+    }
+
+    match Head::read_or_default(&repo.head_path())? {
+        Head::Symbolic(name) => match log.state().refs.get(&name) {
+            Some(oid) => {
+                if check_target(
+                    &objects,
+                    Oid::ZERO,
+                    &format!("HEAD ({name})"),
+                    *oid,
+                    Some(ObjectType::Commit),
+                    &mut errors,
+                ) {
+                    roots.insert(*oid);
+                }
+            }
+            None if name == MAIN => {}
+            None => errors.push(format!("HEAD points at missing ref {name}")),
+        },
+        Head::Detached(oid) => {
+            if check_target(
+                &objects,
+                Oid::ZERO,
+                "HEAD",
+                oid,
+                Some(ObjectType::Commit),
+                &mut errors,
+            ) {
+                roots.insert(oid);
+            }
         }
     }
 

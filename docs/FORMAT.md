@@ -182,6 +182,11 @@ required, `=` separated, no quoting and no spaces inside a value.
 whose `old` does not match the current value is rejected: refs move by
 compare-and-swap, never by blind overwrite.
 
+The reflog is derived from these operations, in log order. It is not a separate
+file: every `ref.updated` carries the entry's actor, time and sequence, which is
+everything a reflog entry needs. Filtering by ref name gives that ref's history;
+the newest entry is the current value.
+
 ### 6.4 Log segments
 
 ```
@@ -217,6 +222,23 @@ created: <unix-seconds>
 
 `etymon` is the format version. A reader refuses a repository whose major version
 it does not implement. Unknown keys are preserved.
+
+### 7.1 HEAD
+
+`.etymon/HEAD` is local checkout state, not a log entry. It is one of:
+
+```
+ref: refs/heads/<branch> LF
+<oid hex> LF
+```
+
+The first form is symbolic and names the branch a root checkout follows; the
+second is detached. The file is written atomically. A missing file is read as
+`ref: refs/heads/main`, which is what `init` writes, so an old repository without
+one keeps working.
+
+`HEAD` is not replicated: each checkout has its own. A workspace records its
+branch in its overlay, and does not need a `HEAD` file of its own.
 
 ## 8. Limits
 

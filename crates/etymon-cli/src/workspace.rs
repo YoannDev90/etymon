@@ -8,6 +8,7 @@ use anyhow::{Result, anyhow, bail};
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
+use etymon_refs::Head;
 use etymon_repo::materialize;
 use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{diff_reusing, flatten};
@@ -53,7 +54,7 @@ pub fn status() -> Result<()> {
 fn root_status() -> Result<()> {
     let repo = discover()?;
     let log = Log::open(repo.log_dir())?;
-    let base = log.state().refs.get(crate::history::MAIN).copied();
+    let base = Head::read_or_default(&repo.head_path())?.resolve(&log);
     let base_tree = match base {
         Some(commit) => match repo.read_object(commit)? {
             Object::Commit(commit) => Some(commit.tree),
@@ -104,6 +105,13 @@ pub fn resolve(repo: &etymon_repo::Repo, reference: &str) -> Result<(Oid, String
 
     let log = Log::open(repo.log_dir())?;
     let state = log.state();
+    if reference == "HEAD" {
+        let head = Head::read_or_default(&repo.head_path())?;
+        let oid = head
+            .resolve(&log)
+            .ok_or_else(|| anyhow!("HEAD does not point at a commit"))?;
+        return Ok((oid, head.ref_name().unwrap_or("").to_string()));
+    }
 
     let branch = format!("refs/heads/{reference}");
     if let Some(oid) = state.refs.get(&branch) {

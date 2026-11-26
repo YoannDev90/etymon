@@ -15,6 +15,7 @@ etymon-storage = { path = "../etymon-storage", version = "0.0.0" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 tempfile = "3"
 
 [lints]

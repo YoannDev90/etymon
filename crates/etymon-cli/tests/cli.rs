@@ -383,6 +383,57 @@ fn a_nested_workspace_is_not_part_of_its_parent() {
 }
 
 #[test]
+fn symbolic_head_chooses_the_root_branch_and_reflog_follows_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let first = stdout(&run(root, &["commit", "-m", "first"]));
+    assert!(run(root, &["branch", "topic"]).status.success());
+
+    fs::write(root.join(".etymon/HEAD"), b"ref: refs/heads/topic\n").expect("HEAD");
+    fs::write(root.join("b.txt"), b"two\n").expect("write");
+    let topic = stdout(&run(root, &["commit", "-m", "topic"]));
+    let topic = topic.trim();
+
+    let branches = stdout(&run(root, &["branch"]));
+    assert!(
+        branches.contains(&format!("main\t{}", first.trim())),
+        "{branches}"
+    );
+    assert!(branches.contains(&format!("topic\t{topic}")), "{branches}");
+
+    let reflog = stdout(&run(root, &["reflog"]));
+    assert!(reflog.contains(&topic[..16]), "{reflog}");
+    let main_reflog = stdout(&run(root, &["reflog", "main"]));
+    assert!(!main_reflog.contains(&topic[..16]), "{main_reflog}");
+    assert!(stdout(&run(root, &["status"])).contains("clean"));
+}
+
+#[test]
+fn a_clean_workspace_fast_forwards_when_its_branch_moved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"base\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    assert!(run(root, &["checkout", "main", "work"]).status.success());
+
+    fs::write(root.join("root.txt"), b"root\n").expect("write");
+    assert!(run(root, &["commit", "-m", "elsewhere"]).status.success());
+
+    let work = root.join("work");
+    let commit = run(&work, &["commit", "-m", "nothing"]);
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    assert_eq!(fs::read(work.join("root.txt")).expect("read"), b"root\n");
+    assert!(stdout(&run(&work, &["status"])).contains("clean"));
+}
+
+#[test]
 fn a_workspace_refuses_to_commit_when_its_branch_moved() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -400,10 +451,37 @@ fn a_workspace_refuses_to_commit_when_its_branch_moved() {
     let commit = run(root.join("work").as_path(), &["commit", "-m", "mine"]);
     assert!(!commit.status.success());
     let stderr = String::from_utf8_lossy(&commit.stderr);
+    assert!(stderr.contains("conflicting path(s)"), "{stderr}");
+}
+
+#[test]
+fn a_workspace_rebases_clean_changes_onto_a_moved_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"base\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    assert!(run(root, &["checkout", "main", "work"]).status.success());
+
+    // Someone else advances main with a disjoint change.
+    fs::write(root.join("root.txt"), b"root\n").expect("write");
+    assert!(run(root, &["commit", "-m", "elsewhere"]).status.success());
+
+    let work = root.join("work");
+    fs::write(work.join("mine.txt"), b"mine\n").expect("write");
+    let commit = run(&work, &["commit", "-m", "mine"]);
     assert!(
-        stderr.contains("integration is not implemented"),
-        "{stderr}"
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
     );
+
+    // The rebase carries both the branch's change and the workspace's change.
+    assert_eq!(fs::read(work.join("root.txt")).expect("read"), b"root\n");
+    assert_eq!(fs::read(work.join("mine.txt")).expect("read"), b"mine\n");
+    assert!(stdout(&run(&work, &["status"])).contains("clean"));
+    assert!(stdout(&run(&work, &["log"])).contains("mine"));
 }
 
 #[test]
@@ -2236,4 +2314,35 @@ fn fsck_reports_a_noncanonical_object() {
     let out = run(root, &["fsck"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not canonical"));
+}
+
+#[test]
+fn fsck_accepts_a_deep_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    for index in 0..24 {
+        fs::write(root.join("a.txt"), format!("line {index}\n")).expect("write");
+        assert!(run(root, &["commit", "-m", "step"]).status.success());
+    }
+
+    let out = run(root, &["fsck"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout(&out).contains("0 unreachable"));
+}
+
+#[test]
+fn fsck_reports_head_to_a_missing_ref() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join(".etymon/HEAD"), b"ref: refs/heads/gone\n").expect("HEAD");
+
+    let out = run(root, &["fsck"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("refs/heads/gone"));
 }

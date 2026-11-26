@@ -48,3 +48,24 @@ fn lock_is_exclusive_and_released_on_drop() {
 
     let _lock = LockFile::acquire(&path).expect("lock after release");
 }
+
+#[test]
+fn a_dead_owner_does_not_keep_the_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("repo.lock");
+    // A pid no live process is likely to have, with no matching start time.
+    fs::write(&path, b"4294967295 1\n").expect("write stale lock");
+
+    let _lock = LockFile::acquire(&path).expect("stale lock is recovered");
+    assert!(path.exists());
+}
+
+#[test]
+fn a_malformed_lock_is_recovered() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("repo.lock");
+    fs::write(&path, b"not a pid\n").expect("write malformed lock");
+
+    // A malformed lock has no owner, so it is stale.
+    let _lock = LockFile::acquire(&path).expect("malformed lock is recovered");
+}

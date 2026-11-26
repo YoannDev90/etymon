@@ -1,0 +1,20 @@
+[package]
+name = "etymon-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+etymon-core = { path = "../crates/etymon-core" }
+etymon-log = { path = "../crates/etymon-log" }
+
+[[bin]]
+name = "parsers"
+path = "fuzz_targets/parsers.rs"
+test = false
+doc = false
+bench = false

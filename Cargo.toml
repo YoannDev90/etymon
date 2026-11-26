@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.0.0"
@@ -15,6 +16,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v7"] }
+proptest = "1"
 libc = "0.2"
 blake3 = "1"
 

@@ -20,6 +20,7 @@ etymon-core = { path = "../etymon-core", version = "0.0.0" }
 etymon-daemon = { path = "../etymon-daemon", version = "0.0.0" }
 etymon-diff = { path = "../etymon-diff", version = "0.0.0" }
 etymon-log = { path = "../etymon-log", version = "0.0.0" }
+etymon-refs = { path = "../etymon-refs", version = "0.0.0" }
 etymon-repo = { path = "../etymon-repo", version = "0.0.0" }
 etymon-review = { path = "../etymon-review", version = "0.0.0" }
 etymon-semantic = { path = "../etymon-semantic", version = "0.0.0" }

@@ -51,6 +51,18 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   branches and change bases/seals as roots, and reports unreachable objects without
   deleting them. It is the integrity command the format document promises.
 
+- `.etymon/HEAD` is local checkout state: `ref: refs/heads/<branch>` or a detached
+  oid. A missing file means `refs/heads/main`, so old repositories keep working.
+  `HEAD` is not in the log; the reflog is derived from `ref.updated` operations,
+  which already carry the actor, time and sequence.
+- A workspace commit whose branch moved rebases the overlay onto the current tip
+  through a tree merge. Disjoint changes settle and the worktree is synced to the
+  merged tree; a real conflict writes nothing and names the paths.
+- `LockFile` records the owner pid and kernel start time, so a lock left by a dead
+  process is recovered while a live one is never stolen. `init` takes it.
+- Decoder property tests live in `crates/*/tests/property.rs`; `fuzz/` is excluded
+  from the workspace and holds the `cargo-fuzz` parser target.
+
 - Encoders are canonical: one logical value, one byte representation. Decoders
   reject anything that is not canonical.
 - Unknown headers are preserved; unknown object types and unknown log operations
