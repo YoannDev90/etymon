@@ -397,7 +397,9 @@ request/response protocol in `etymon-transport`, and mark-and-sweep collection i
 `etymon-gc` are implemented. Leases and claims are reachable from the CLI, and
 `etymon-client` backs `etymon commit --offline` and `etymon sync`: the queue is
 durable, replay is idempotent, and a stale ref precondition leaves the entry in
-the queue. Replication, remote object storage and authorization are not. Phases 3 to 7 remain as described below.
+the queue. `etymon-cas` serves the object plane over HTTP with verified,
+resumable puts and range fetches. Replication and authorization are not. Phases
+3 to 7 remain as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the
 `etyemond` daemon. The review screen is implemented, but it is not part of the

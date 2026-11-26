@@ -1,5 +1,6 @@
 //! The `etymon` command line.
 
+mod cas;
 mod fsck;
 mod history;
 mod objects;
@@ -73,6 +74,42 @@ pub enum ClaimAction {
     },
 }
 
+/// What to do with the content-addressed object plane.
+#[derive(Subcommand)]
+pub enum CasAction {
+    /// Serve a store over HTTP.
+    Serve {
+        /// Address to listen on; port zero picks one.
+        #[arg(long, default_value = "127.0.0.1:0")]
+        listen: String,
+        /// Store root; defaults to the repository's `.etymon` directory.
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// Fetch an object into the local store.
+    Fetch {
+        /// Object identifier.
+        oid: String,
+        /// Server address, as host:port.
+        #[arg(long)]
+        server: String,
+        /// Local store root; defaults to the repository's `.etymon` directory.
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// Publish a local object to a server.
+    Publish {
+        /// Object identifier.
+        oid: String,
+        /// Server address, as host:port.
+        #[arg(long)]
+        server: String,
+        /// Local store root; defaults to the repository's `.etymon` directory.
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Create an empty repository.
@@ -137,6 +174,12 @@ enum Command {
     },
     /// Send queued offline commits to the daemon.
     Sync,
+    /// Serve, fetch or publish content-addressed objects.
+    Cas {
+        /// Operation to perform.
+        #[command(subcommand)]
+        action: CasAction,
+    },
     /// Create a branch, or list them.
     Branch {
         /// Branch name.
@@ -300,6 +343,7 @@ fn run() -> Result<()> {
             offline || std::env::var_os("ETYMON_OFFLINE").is_some(),
         ),
         Command::Sync => history::sync(),
+        Command::Cas { action } => cas::run(action),
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
         Command::Log { oid } => history::log(oid.as_deref()),
         Command::Reflog { reference } => history::reflog(reference.as_deref()),

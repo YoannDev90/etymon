@@ -33,8 +33,9 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 
 ## Open work
 
-Issues track the phase-2 slices that are not done yet: #2 remote CAS, #3 daemon
-authorization, #4 `etymon gc` roots. #1 offline commit semantics is implemented.
+Issues track the phase-2 slices that are not done yet: #3 daemon authorization,
+#4 `etymon gc` roots. #1 offline commit semantics and #2 remote CAS are
+implemented.
 
 ## Where the truth lives
 
@@ -46,6 +47,7 @@ authorization, #4 `etymon gc` roots. #1 offline commit semantics is implemented.
 - `docs/BENCHMARKS.md` holds the measured numbers, with the shape of what was
   measured. Update it when a measurement changes; never quote a number without it.
 - `docs/REVIEW.md` describes the review screen: impact, changes, queue.
+- `docs/CAS.md` describes the HTTP object plane, its ranges and resumable uploads.
 - `benches/daemon.sh` measures agents committing at once; `docs/BENCHMARKS.md` has
   the numbers.
 
@@ -149,6 +151,14 @@ authorization, #4 `etymon gc` roots. #1 offline commit semantics is implemented.
   what they do not reach. A missing root or child is an error, never a reason to
   drop an object; `ObjectDb::oids` ignores files that do not have the fanout
   shape, so a crashed temporary write cannot confuse the sweep.
+- `etymon-cas` is the object plane. `Store` verifies an object before writing it
+  (decode, hash, canonical re-encode) and syncs the object directory before it
+  acknowledges. Interrupted uploads live in `partials/<oid>`; the final chunk is
+  verified before it becomes visible, and a mismatch removes the partial. The
+  HTTP surface is `GET`/`HEAD`/`PUT`/`PATCH /objects/{oid}` with `Range`,
+  `Content-Range`, `ETag`, `X-Total` and the `X-Partial-Length`/`X-Received`/
+  `X-Expected-Offset` headers; `POST` finalizes a complete partial. `etymon cas serve|fetch|publish` is the client
+  side. There is no authentication or TLS yet; bind loopback only until #3.
 - `etymon-transport` owns the wire format: a header block followed by a body, and
   a decimal-length frame around each message. The daemon re-exports its request
   and response types, so there is one encoder and one decoder. The wire is never

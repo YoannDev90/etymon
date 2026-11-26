@@ -67,6 +67,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "etymon-cas"
+version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "etymon-odb",
+ "etymon-storage",
+ "thiserror",
+]
+
+[[package]]
 name = "etymon-core"
 version = "0.0.0"
 dependencies = [
@@ -79,6 +89,7 @@ dependencies = [
 name = "etymon-fuzz"
 version = "0.0.0"
 dependencies = [
+ "etymon-cas",
  "etymon-core",
  "etymon-log",
  "etymon-transport",
@@ -90,6 +101,15 @@ name = "etymon-log"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "etymon-core",
+ "etymon-storage",
+ "thiserror",
+]
+
+[[package]]
+name = "etymon-odb"
+version = "0.0.0"
+dependencies = [
  "etymon-core",
  "etymon-storage",
  "thiserror",

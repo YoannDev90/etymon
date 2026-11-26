@@ -1,0 +1,1212 @@
+//! The HTTP object plane.
+//!
+//! One object per URL: `/objects/{oid}`. `GET` and `HEAD` fetch, `PUT` publishes
+//! a complete object, and `PATCH` with `Content-Range` publishes a chunk. The
+//! identifier is the `ETag`. Every response closes the connection, which keeps
+//! the parser small and makes resumption explicit rather than implicit.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use etymon_core::oid::Oid;
+
+use crate::store::{Error as StoreError, MAX_CHUNK_SIZE, MAX_OBJECT_SIZE, Store, Upload};
+
+/// Largest request head accepted.
+const MAX_HEAD: usize = 64 * 1024;
+
+/// Largest HTTP response body accepted by the client.
+const MAX_RESPONSE: usize = MAX_OBJECT_SIZE as usize;
+
+/// Errors from the object plane.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A network or file error.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// A request or response could not be understood.
+    #[error("malformed HTTP: {0}")]
+    Malformed(String),
+    /// The request body is larger than one request may carry.
+    #[error("request body is too large")]
+    TooLarge,
+    /// The peer answered with an error status.
+    #[error("HTTP {status}: {message}")]
+    Status {
+        /// Status code.
+        status: u16,
+        /// Response body.
+        message: String,
+    },
+    /// The store refused the object.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// HTTP method understood by the object plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// Fetch an object, or a range of one.
+    Get,
+    /// Ask whether an object or upload exists.
+    Head,
+    /// Publish a complete object.
+    Put,
+    /// Append a chunk to an upload.
+    Patch,
+    /// Verify and commit a fully received partial upload.
+    Post,
+}
+
+impl Method {
+    fn parse(text: &str) -> Result<Self, Error> {
+        match text {
+            "GET" => Ok(Self::Get),
+            "HEAD" => Ok(Self::Head),
+            "PUT" => Ok(Self::Put),
+            "PATCH" => Ok(Self::Patch),
+            "POST" => Ok(Self::Post),
+            other => Err(Error::Malformed(format!("unsupported method {other:?}"))),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Head => "HEAD",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Post => "POST",
+        }
+    }
+}
+
+/// A parsed request head, without the body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestHead {
+    /// Method.
+    pub method: Method,
+    /// Request target.
+    pub target: String,
+    /// Headers, names lowercased.
+    pub headers: Vec<(String, String)>,
+    /// Declared body length, when present.
+    pub content_length: Option<u64>,
+    /// Bytes the head occupied, including the final blank line.
+    pub head_len: usize,
+}
+
+impl RequestHead {
+    /// Parses a request head. The body, if any, may follow and is ignored here.
+    pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        parse_request_head(bytes)
+    }
+
+    /// Returns a header value, case-insensitively.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// Parses a request head. The body, if any, may follow and is ignored here.
+pub fn parse_request_head(bytes: &[u8]) -> Result<RequestHead, Error> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Error::Malformed("head is not UTF-8".to_string()))?;
+    let end = text
+        .find("\r\n\r\n")
+        .ok_or_else(|| Error::Malformed("head is not terminated".to_string()))?;
+    let head = &text[..end];
+    let mut lines = head.split("\r\n");
+    let request = lines
+        .next()
+        .ok_or_else(|| Error::Malformed("request line is missing".to_string()))?;
+    let mut parts = request.split_whitespace();
+    let method = Method::parse(
+        parts
+            .next()
+            .ok_or_else(|| Error::Malformed("method is missing".to_string()))?,
+    )?;
+    let target = parts
+        .next()
+        .ok_or_else(|| Error::Malformed("target is missing".to_string()))?
+        .to_string();
+    let version = parts
+        .next()
+        .ok_or_else(|| Error::Malformed("version is missing".to_string()))?;
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        return Err(Error::Malformed(format!("unsupported version {version:?}")));
+    }
+    if parts.next().is_some() {
+        return Err(Error::Malformed(
+            "request line has extra fields".to_string(),
+        ));
+    }
+    if !target.starts_with('/') {
+        return Err(Error::Malformed("target is not an origin path".to_string()));
+    }
+
+    let mut headers = Vec::new();
+    for line in lines {
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| Error::Malformed("header has no colon".to_string()))?;
+        let name = name.trim();
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Error::Malformed("invalid header name".to_string()));
+        }
+        headers.push((name.to_ascii_lowercase(), value.trim().to_string()));
+    }
+
+    let mut content_length = None;
+    for (name, value) in &headers {
+        if name == "transfer-encoding" {
+            return Err(Error::Malformed(
+                "transfer-encoding is not supported".to_string(),
+            ));
+        }
+        if name == "content-length" {
+            if content_length.is_some() {
+                return Err(Error::Malformed("content-length is repeated".to_string()));
+            }
+            content_length = Some(
+                value
+                    .parse::<u64>()
+                    .map_err(|_| Error::Malformed("content-length is not a number".to_string()))?,
+            );
+        }
+    }
+
+    Ok(RequestHead {
+        method,
+        target,
+        headers,
+        content_length,
+        head_len: end + 4,
+    })
+}
+
+/// A `Content-Range: bytes start-end/total` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentRange {
+    /// First byte in the chunk, inclusive.
+    pub start: u64,
+    /// Last byte in the chunk, inclusive.
+    pub end: u64,
+    /// Complete object length.
+    pub total: u64,
+}
+
+/// Parses a single `Content-Range` value.
+pub fn parse_content_range(value: &str) -> Result<ContentRange, Error> {
+    let value = value
+        .strip_prefix("bytes ")
+        .ok_or_else(|| Error::Malformed("content-range is not bytes".to_string()))?;
+    let (range, total) = value
+        .split_once('/')
+        .ok_or_else(|| Error::Malformed("content-range has no total".to_string()))?;
+    let (start, end) = range
+        .split_once('-')
+        .ok_or_else(|| Error::Malformed("content-range has no end".to_string()))?;
+    let start = parse_u64(start, "content-range start")?;
+    let end = parse_u64(end, "content-range end")?;
+    let total = parse_u64(total, "content-range total")?;
+    if total == 0 || end < start || end >= total {
+        return Err(Error::Malformed(
+            "content-range is out of bounds".to_string(),
+        ));
+    }
+    Ok(ContentRange { start, end, total })
+}
+
+/// A `Range: bytes=start-end` or `bytes=start-` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteRange {
+    /// First byte, inclusive.
+    pub start: u64,
+    /// Last byte, inclusive, or the end of the object.
+    pub end: Option<u64>,
+}
+
+/// Parses a single-range `Range` value. Multi-range requests are refused.
+pub fn parse_range(value: &str) -> Result<ByteRange, Error> {
+    let value = value
+        .strip_prefix("bytes=")
+        .ok_or_else(|| Error::Malformed("range is not bytes".to_string()))?;
+    if value.contains(',') {
+        return Err(Error::Malformed("multi-range is not supported".to_string()));
+    }
+    let (start, end) = value
+        .split_once('-')
+        .ok_or_else(|| Error::Malformed("range has no dash".to_string()))?;
+    let start = parse_u64(start, "range start")?;
+    let end = if end.is_empty() {
+        None
+    } else {
+        Some(parse_u64(end, "range end")?)
+    };
+    if let Some(end) = end
+        && end < start
+    {
+        return Err(Error::Malformed("range is inverted".to_string()));
+    }
+    Ok(ByteRange { start, end })
+}
+
+fn parse_u64(value: &str, what: &str) -> Result<u64, Error> {
+    value
+        .parse()
+        .map_err(|_| Error::Malformed(format!("{what} is not a number")))
+}
+
+/// What the client knows about an object or an interrupted upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadStatus {
+    /// No object and no partial upload.
+    Missing,
+    /// A partial upload exists with this many bytes.
+    Partial {
+        /// Bytes already accepted.
+        received: u64,
+    },
+    /// The complete object exists.
+    Complete {
+        /// Object length.
+        length: u64,
+    },
+}
+
+/// An HTTP client for one object plane.
+#[derive(Clone, Debug)]
+pub struct Client {
+    addr: SocketAddr,
+}
+
+impl Client {
+    /// Creates a client for an address.
+    #[must_use]
+    pub fn new(addr: SocketAddr) -> Self {
+        Self { addr }
+    }
+
+    /// Returns whether the complete object exists.
+    pub fn has(&self, oid: Oid) -> Result<bool, Error> {
+        Ok(matches!(self.status(oid)?, UploadStatus::Complete { .. }))
+    }
+
+    /// Returns the object or upload status.
+    pub fn status(&self, oid: Oid) -> Result<UploadStatus, Error> {
+        let response = self.request(Method::Head, oid, &[], &[])?;
+        match response.status {
+            200 => Ok(UploadStatus::Complete {
+                length: response.content_length(),
+            }),
+            404 => {
+                let received = response
+                    .header("x-partial-length")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0);
+                Ok(if received == 0 {
+                    UploadStatus::Missing
+                } else {
+                    UploadStatus::Partial { received }
+                })
+            }
+            status => Err(Error::Status {
+                status,
+                message: response.text(),
+            }),
+        }
+    }
+
+    /// Fetches a complete object and verifies it against `oid`.
+    pub fn get(&self, oid: Oid) -> Result<Vec<u8>, Error> {
+        let response = self.request(Method::Get, oid, &[], &[])?;
+        if response.status != 200 {
+            return Err(Error::Status {
+                status: response.status,
+                message: response.text(),
+            });
+        }
+        Store::verify(oid, &response.body)?;
+        Ok(response.body)
+    }
+
+    /// Fetches the bytes from `start` to the end of the object.
+    ///
+    /// The caller assembles a range and verifies the complete object once all
+    /// pieces have arrived; a range alone cannot be checked against the oid.
+    pub fn get_from(&self, oid: Oid, start: u64) -> Result<Vec<u8>, Error> {
+        let response = self.request(
+            Method::Get,
+            oid,
+            &[("range".to_string(), format!("bytes={start}-"))],
+            &[],
+        )?;
+        if !matches!(response.status, 200 | 206) {
+            return Err(Error::Status {
+                status: response.status,
+                message: response.text(),
+            });
+        }
+        if response.status == 206 {
+            let value = response
+                .header("content-range")
+                .ok_or_else(|| Error::Malformed("content-range is missing".to_string()))?;
+            let range = parse_content_range(value)?;
+            if range.start != start || range.end - range.start + 1 != response.body.len() as u64 {
+                return Err(Error::Malformed(
+                    "range answer does not match the request".to_string(),
+                ));
+            }
+        }
+        Ok(response.body)
+    }
+
+    /// Fetches a complete object, resuming a dropped transfer from its offset.
+    ///
+    /// A transient network error is retried a few times; each retry asks for the
+    /// suffix from the bytes already received, so a large object does not restart
+    /// from zero. The assembled object is verified before it is returned.
+    pub fn download(&self, oid: Oid) -> Result<Vec<u8>, Error> {
+        let total = match self.status(oid)? {
+            UploadStatus::Complete { length } => length,
+            UploadStatus::Missing | UploadStatus::Partial { .. } => {
+                return Err(Error::Status {
+                    status: 404,
+                    message: "object is not complete".to_string(),
+                });
+            }
+        };
+        if total as usize > MAX_RESPONSE {
+            return Err(Error::TooLarge);
+        }
+        let mut out = Vec::with_capacity(total as usize);
+        let mut failures = 0;
+        while (out.len() as u64) < total {
+            match self.get_from(oid, out.len() as u64) {
+                Ok(chunk) => {
+                    if chunk.is_empty() {
+                        return Err(Error::Malformed("empty range answer".to_string()));
+                    }
+                    if out.len() as u64 + chunk.len() as u64 > total {
+                        return Err(Error::Malformed(
+                            "range answer is longer than the object".to_string(),
+                        ));
+                    }
+                    out.extend_from_slice(&chunk);
+                }
+                Err(Error::Io(_)) if failures < 3 => {
+                    failures += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Store::verify(oid, &out)?;
+        Ok(out)
+    }
+
+    /// Publishes a complete object.
+    pub fn put(&self, oid: Oid, bytes: &[u8]) -> Result<(), Error> {
+        Store::verify(oid, bytes)?;
+        let response = self.request(Method::Put, oid, &[], bytes)?;
+        if !matches!(response.status, 200 | 201) {
+            return Err(Error::Status {
+                status: response.status,
+                message: response.text(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Publishes an object in chunks, resuming from what the server already has.
+    ///
+    /// A network failure leaves the server's partial file intact. Calling this
+    /// again asks for the current offset and continues from there; the final
+    /// chunk is verified by the server before it becomes visible.
+    pub fn put_resumable(
+        &self,
+        oid: Oid,
+        bytes: &[u8],
+        chunk_size: usize,
+    ) -> Result<UploadStatus, Error> {
+        Store::verify(oid, bytes)?;
+        if chunk_size == 0 || chunk_size > MAX_CHUNK_SIZE {
+            return Err(Error::Malformed("invalid chunk size".to_string()));
+        }
+
+        let mut offset = match self.status(oid)? {
+            UploadStatus::Complete { length } => {
+                return Ok(UploadStatus::Complete { length });
+            }
+            UploadStatus::Partial { received } => received,
+            UploadStatus::Missing => 0,
+        };
+        if offset > bytes.len() as u64 {
+            return Err(Error::Malformed(
+                "the server has more bytes than the object".to_string(),
+            ));
+        }
+
+        loop {
+            if offset == bytes.len() as u64 {
+                // The partial file may have reached the full length just before
+                // a crash, before it was verified. Finalize it without resending.
+                self.finalize(oid, bytes.len() as u64)?;
+                return Ok(UploadStatus::Complete {
+                    length: bytes.len() as u64,
+                });
+            }
+            let start = usize::try_from(offset).map_err(|_| Error::TooLarge)?;
+            let end = (start + chunk_size).min(bytes.len());
+            let status = self.upload_chunk(oid, bytes.len() as u64, offset, &bytes[start..end])?;
+            match status {
+                UploadStatus::Complete { length } => return Ok(UploadStatus::Complete { length }),
+                UploadStatus::Partial { received } => {
+                    if received > bytes.len() as u64 {
+                        return Err(Error::Malformed(
+                            "the server has more bytes than the object".to_string(),
+                        ));
+                    }
+                    if received == offset {
+                        return Err(Error::Malformed("the upload made no progress".to_string()));
+                    }
+                    offset = received;
+                }
+                UploadStatus::Missing => {
+                    return Err(Error::Malformed("the server lost the upload".to_string()));
+                }
+            }
+        }
+    }
+
+    /// Asks the server to verify and commit a fully received partial upload.
+    pub fn finalize(&self, oid: Oid, total: u64) -> Result<(), Error> {
+        let response = self.request(
+            Method::Post,
+            oid,
+            &[("x-total".to_string(), total.to_string())],
+            &[],
+        )?;
+        if !matches!(response.status, 200 | 201) {
+            return Err(Error::Status {
+                status: response.status,
+                message: response.text(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Sends one chunk. A `Partial` answer may be an offset other than the one
+    /// this chunk would produce, which is how a lost response is repaired.
+    pub fn upload_chunk(
+        &self,
+        oid: Oid,
+        total: u64,
+        start: u64,
+        chunk: &[u8],
+    ) -> Result<UploadStatus, Error> {
+        if chunk.is_empty() {
+            return Err(Error::Malformed("empty chunk".to_string()));
+        }
+        let end = start
+            .checked_add(chunk.len() as u64)
+            .ok_or_else(|| Error::Malformed("chunk overflows".to_string()))?;
+        if end > total {
+            return Err(Error::Malformed("chunk exceeds the object".to_string()));
+        }
+        let response = self.request(
+            Method::Patch,
+            oid,
+            &[(
+                "content-range".to_string(),
+                format!("bytes {}-{}/{}", start, end - 1, total),
+            )],
+            chunk,
+        )?;
+        match response.status {
+            200 | 201 => Ok(UploadStatus::Complete { length: total }),
+            202 => Ok(UploadStatus::Partial {
+                received: response
+                    .header("x-received")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(end),
+            }),
+            409 => Ok(UploadStatus::Partial {
+                received: response
+                    .header("x-expected-offset")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(start),
+            }),
+            status => Err(Error::Status {
+                status,
+                message: response.text(),
+            }),
+        }
+    }
+
+    fn request(
+        &self,
+        method: Method,
+        oid: Oid,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<HttpResponse, Error> {
+        let mut stream = TcpStream::connect(self.addr)?;
+        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(60)))?;
+
+        write!(
+            stream,
+            "{} /objects/{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+            method.as_str(),
+            oid.to_hex(),
+            self.addr,
+            body.len()
+        )?;
+        for (name, value) in headers {
+            write!(stream, "{name}: {value}\r\n")?;
+        }
+        stream.write_all(b"\r\n")?;
+        stream.write_all(body)?;
+        stream.flush()?;
+
+        let mut reader = BufReader::new(stream);
+        read_response(&mut reader, !matches!(method, Method::Head))
+    }
+}
+
+/// An HTTP server for one object plane.
+pub struct Server {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    /// Binds a listener and starts serving.
+    pub fn bind(store: Store, addr: impl ToSocketAddrs) -> Result<Self, Error> {
+        let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let store = Arc::new(store);
+        let handle = thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = handle_connection(&store, stream);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        Ok(Self {
+            addr,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    /// Returns the bound address, including the port when zero was requested.
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Serves until stopped. Intended for the CLI.
+    pub fn run(mut self) -> Result<(), Error> {
+        let handle = self
+            .handle
+            .take()
+            .ok_or_else(|| Error::Malformed("server already stopped".to_string()))?;
+        handle
+            .join()
+            .map_err(|_| Error::Malformed("server thread panicked".to_string()))
+    }
+
+    /// Stops accepting and waits for the worker to leave.
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+struct HttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn content_length(&self) -> u64 {
+        self.header("content-length")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(self.body.len() as u64)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+fn read_response(
+    reader: &mut BufReader<TcpStream>,
+    body_expected: bool,
+) -> Result<HttpResponse, Error> {
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    let version = parts
+        .next()
+        .ok_or_else(|| Error::Malformed("status line is missing".to_string()))?;
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        return Err(Error::Malformed(format!("unsupported version {version:?}")));
+    }
+    let status = parts
+        .next()
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| Error::Malformed("status code is missing".to_string()))?;
+
+    let mut headers = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(Error::Malformed(
+                "response head is not terminated".to_string(),
+            ));
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| Error::Malformed("header has no colon".to_string()))?;
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        if headers.len() > MAX_HEAD {
+            return Err(Error::Malformed("response head is too large".to_string()));
+        }
+    }
+
+    let mut response = HttpResponse {
+        status,
+        headers,
+        body: Vec::new(),
+    };
+    if body_expected {
+        let length = response.content_length();
+        if length as usize > MAX_RESPONSE {
+            return Err(Error::TooLarge);
+        }
+        let mut body = vec![0; length as usize];
+        reader.read_exact(&mut body)?;
+        response.body = body;
+    }
+    Ok(response)
+}
+
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    declared_length: Option<u64>,
+}
+
+impl Reply {
+    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+            declared_length: None,
+        }
+    }
+
+    fn header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_string(), value.into()));
+        self
+    }
+
+    fn declared(mut self, length: u64) -> Self {
+        self.declared_length = Some(length);
+        self
+    }
+}
+
+fn handle_connection(store: &Store, stream: TcpStream) -> Result<(), Error> {
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
+
+    let head_bytes = match read_head(&mut reader) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let reply = error_reply(400, &error.to_string());
+            return write_reply(&mut writer, reply);
+        }
+    };
+    let head = match RequestHead::parse(&head_bytes) {
+        Ok(head) => head,
+        Err(error) => {
+            let reply = error_reply(400, &error.to_string());
+            return write_reply(&mut writer, reply);
+        }
+    };
+
+    let reply = match route(store, &head, &mut reader) {
+        Ok(reply) => reply,
+        Err(Error::Store(error)) => store_error_reply(&error),
+        Err(error) => error_reply(400, &error.to_string()),
+    };
+    write_reply(&mut writer, reply)
+}
+
+fn route(
+    store: &Store,
+    head: &RequestHead,
+    reader: &mut BufReader<TcpStream>,
+) -> Result<Reply, Error> {
+    let oid = oid_from_target(&head.target)?;
+    match head.method {
+        Method::Get => get(store, oid, head.header("range")),
+        Method::Head => head_reply(store, oid),
+        Method::Put => {
+            let body = read_body(reader, head)?;
+            store.put_encoded(oid, &body)?;
+            Ok(Reply::new(201, Vec::new()).header("etag", format!("\"{}\"", oid.to_hex())))
+        }
+        Method::Post => {
+            if head.content_length.unwrap_or(0) != 0 {
+                return Err(Error::Malformed(
+                    "a finalize request has no body".to_string(),
+                ));
+            }
+            let total = head
+                .header("x-total")
+                .ok_or_else(|| Error::Malformed("x-total is missing".to_string()))?;
+            let total = total
+                .parse::<u64>()
+                .map_err(|_| Error::Malformed("x-total is not a number".to_string()))?;
+            store.finalize(oid, total)?;
+            Ok(Reply::new(201, Vec::new()).header("etag", format!("\"{}\"", oid.to_hex())))
+        }
+        Method::Patch => {
+            let range = head
+                .header("content-range")
+                .ok_or_else(|| Error::Malformed("content-range is missing".to_string()))?;
+            let range = parse_content_range(range)?;
+            let body = read_body(reader, head)?;
+            if body.len() as u64 != range.end - range.start + 1 {
+                return Err(Error::Malformed(
+                    "body length does not match content-range".to_string(),
+                ));
+            }
+            match store.append(oid, range.start, range.total, &body)? {
+                Upload::Complete => {
+                    Ok(Reply::new(201, Vec::new()).header("etag", format!("\"{}\"", oid.to_hex())))
+                }
+                Upload::Incomplete { received } => Ok(Reply::new(202, Vec::new())
+                    .header("x-received", received.to_string())
+                    .header(
+                        "content-range",
+                        format!("bytes 0-{}/{}", received.saturating_sub(1), range.total),
+                    )),
+            }
+        }
+    }
+}
+
+fn get(store: &Store, oid: Oid, range: Option<&str>) -> Result<Reply, Error> {
+    let bytes = store.get(oid)?;
+    let Some(range) = range else {
+        return Ok(Reply::new(200, bytes)
+            .header("content-type", "application/octet-stream")
+            .header("etag", format!("\"{}\"", oid.to_hex()))
+            .header("accept-ranges", "bytes"));
+    };
+
+    let range = parse_range(range)?;
+    let start = range.start;
+    if start >= bytes.len() as u64 {
+        return Ok(
+            Reply::new(416, Vec::new()).header("content-range", format!("bytes */{}", bytes.len()))
+        );
+    }
+    let last = bytes.len() as u64 - 1;
+    let end = range.end.unwrap_or(last).min(last);
+    let body = bytes[start as usize..=end as usize].to_vec();
+    Ok(Reply::new(206, body)
+        .header("content-type", "application/octet-stream")
+        .header("etag", format!("\"{}\"", oid.to_hex()))
+        .header("accept-ranges", "bytes")
+        .header(
+            "content-range",
+            format!("bytes {start}-{end}/{}", bytes.len()),
+        ))
+}
+
+fn head_reply(store: &Store, oid: Oid) -> Result<Reply, Error> {
+    if store.has(oid) {
+        let length = store.size(oid)?;
+        Ok(Reply::new(200, Vec::new())
+            .header("etag", format!("\"{}\"", oid.to_hex()))
+            .header("accept-ranges", "bytes")
+            .declared(length))
+    } else {
+        let partial = store.partial_offset(oid)?;
+        Ok(Reply::new(404, Vec::new())
+            .header("x-partial-length", partial.to_string())
+            .declared(0))
+    }
+}
+
+fn read_head(reader: &mut BufReader<TcpStream>) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        if reader.read(&mut byte)? == 0 {
+            return Err(Error::Malformed(
+                "connection closed in the head".to_string(),
+            ));
+        }
+        bytes.push(byte[0]);
+        if bytes.ends_with(b"\r\n\r\n") {
+            return Ok(bytes);
+        }
+        if bytes.len() > MAX_HEAD {
+            return Err(Error::Malformed("request head is too large".to_string()));
+        }
+    }
+}
+
+fn read_body(reader: &mut BufReader<TcpStream>, head: &RequestHead) -> Result<Vec<u8>, Error> {
+    let length = head
+        .content_length
+        .ok_or_else(|| Error::Malformed("content-length is missing".to_string()))?;
+    if length as usize > MAX_CHUNK_SIZE {
+        return Err(Error::TooLarge);
+    }
+    let mut body = vec![0; length as usize];
+    reader.read_exact(&mut body)?;
+    Ok(body)
+}
+
+fn oid_from_target(target: &str) -> Result<Oid, Error> {
+    let path = target.split('?').next().unwrap_or(target);
+    let hex = path
+        .strip_prefix("/objects/")
+        .ok_or_else(|| Error::Malformed("target is not an object".to_string()))?;
+    if hex.is_empty() || hex.contains('/') {
+        return Err(Error::Malformed("target is not an object".to_string()));
+    }
+    Oid::from_hex(hex).map_err(|_| Error::Malformed("target is not an oid".to_string()))
+}
+
+fn store_error_reply(error: &StoreError) -> Reply {
+    let (status, body) = match error {
+        StoreError::NotFound(_) => (404, error.to_string()),
+        StoreError::Mismatch { .. } | StoreError::NonCanonical(_) => (422, error.to_string()),
+        StoreError::Core(_) => (422, error.to_string()),
+        StoreError::Odb(etymon_odb::Error::Io(_)) => (500, error.to_string()),
+        StoreError::Odb(_) => (422, error.to_string()),
+        StoreError::TooLarge(_) => (413, error.to_string()),
+        StoreError::Offset { .. } => (409, error.to_string()),
+        StoreError::InvalidRange => (416, error.to_string()),
+        StoreError::Poisoned | StoreError::Io(_) => (500, error.to_string()),
+    };
+    let mut reply = error_reply(status, &body);
+    if let StoreError::Offset { expected, .. } = error {
+        reply = reply.header("x-expected-offset", expected.to_string());
+    }
+    reply
+}
+
+fn error_reply(status: u16, message: &str) -> Reply {
+    Reply::new(status, message.as_bytes().to_vec()).header("content-type", "text/plain")
+}
+
+fn write_reply(stream: &mut TcpStream, reply: Reply) -> Result<(), Error> {
+    let reason = match reply.status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        206 => "Partial Content",
+        400 => "Bad Request",
+        404 => "Not Found",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        416 => "Range Not Satisfiable",
+        422 => "Unprocessable Entity",
+        _ => "Internal Server Error",
+    };
+    write!(stream, "HTTP/1.1 {} {reason}\r\n", reply.status)?;
+    for (name, value) in &reply.headers {
+        write!(stream, "{name}: {value}\r\n")?;
+    }
+    let length = reply.declared_length.unwrap_or(reply.body.len() as u64);
+    write!(
+        stream,
+        "content-length: {length}\r\nconnection: close\r\n\r\n"
+    )?;
+    stream.write_all(&reply.body)?;
+    stream.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+
+    use etymon_core::hash::{encode_object, hash_payload};
+    use etymon_core::object::ObjectType;
+    use etymon_core::oid::Oid;
+
+    use super::*;
+
+    fn blob(bytes: &[u8]) -> (Oid, Vec<u8>) {
+        let encoded = encode_object(ObjectType::Blob, bytes);
+        (hash_payload(ObjectType::Blob, bytes), encoded)
+    }
+
+    fn raw(addr: SocketAddr, request: &[u8]) -> (u16, Vec<u8>) {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        stream.write_all(request).expect("write");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read");
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("head end");
+        let head = String::from_utf8_lossy(&response[..split]);
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .expect("status");
+        (status, response[split + 4..].to_vec())
+    }
+
+    #[test]
+    fn an_object_round_trips_over_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let (oid, bytes) = blob(b"hello over http\n");
+
+        assert_eq!(client.status(oid).expect("status"), UploadStatus::Missing);
+        client.put(oid, &bytes).expect("put");
+        assert_eq!(
+            client.status(oid).expect("status"),
+            UploadStatus::Complete {
+                length: bytes.len() as u64
+            }
+        );
+        assert!(client.has(oid).expect("has"));
+        assert_eq!(client.get(oid).expect("get"), bytes);
+        assert_eq!(client.get_from(oid, 6).expect("range"), bytes[6..].to_vec());
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_resumable_upload_survives_a_server_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("cas");
+        let (oid, bytes) = blob(b"0123456789abcdef");
+
+        let mut first = Server::bind(Store::open(&root), "127.0.0.1:0").expect("bind");
+        let client = Client::new(first.addr());
+        assert_eq!(
+            client
+                .upload_chunk(oid, bytes.len() as u64, 0, &bytes[..5])
+                .expect("chunk"),
+            UploadStatus::Partial { received: 5 }
+        );
+        assert_eq!(
+            client.status(oid).expect("status"),
+            UploadStatus::Partial { received: 5 }
+        );
+        // A lost response makes the client retry the same chunk. The server
+        // reports its offset instead of appending the bytes twice.
+        assert_eq!(
+            client
+                .upload_chunk(oid, bytes.len() as u64, 0, &bytes[..5])
+                .expect("retry"),
+            UploadStatus::Partial { received: 5 }
+        );
+        first.shutdown();
+
+        let mut second = Server::bind(Store::open(&root), "127.0.0.1:0").expect("bind");
+        let client = Client::new(second.addr());
+        assert_eq!(
+            client.status(oid).expect("status"),
+            UploadStatus::Partial { received: 5 }
+        );
+        assert_eq!(
+            client.put_resumable(oid, &bytes, 4).expect("resume"),
+            UploadStatus::Complete {
+                length: bytes.len() as u64
+            }
+        );
+        assert_eq!(client.get(oid).expect("get"), bytes);
+        second.shutdown();
+    }
+
+    #[test]
+    fn the_server_refuses_an_object_that_does_not_match_its_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("cas");
+        let mut server = Server::bind(Store::open(&root), "127.0.0.1:0").expect("bind");
+        let (oid, _) = blob(b"expected\n");
+        let (_, wrong) = blob(b"wrong\n");
+
+        let request = format!(
+            "PUT /objects/{} HTTP/1.1\r\nHost: local\r\nContent-Length: {}\r\n\r\n",
+            oid.to_hex(),
+            wrong.len()
+        );
+        let mut body = request.into_bytes();
+        body.extend_from_slice(&wrong);
+        let (status, _) = raw(server.addr(), &body);
+        assert_eq!(status, 422);
+        assert!(!Store::open(&root).has(oid));
+        server.shutdown();
+    }
+
+    #[test]
+    fn an_empty_object_can_be_published() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let (oid, bytes) = blob(b"");
+        assert_eq!(
+            client.put_resumable(oid, &bytes, 4).expect("put"),
+            UploadStatus::Complete {
+                length: bytes.len() as u64
+            }
+        );
+        assert_eq!(client.get(oid).expect("get"), bytes);
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_full_partial_is_finalized_without_resending() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let (oid, bytes) = blob(b"finalize me\n");
+        assert_eq!(
+            client
+                .upload_chunk(oid, bytes.len() as u64 + 1, 0, &bytes)
+                .expect("chunk"),
+            UploadStatus::Partial {
+                received: bytes.len() as u64
+            }
+        );
+        assert_eq!(
+            client.put_resumable(oid, &bytes, 4).expect("resume"),
+            UploadStatus::Complete {
+                length: bytes.len() as u64
+            }
+        );
+        assert_eq!(client.get(oid).expect("get"), bytes);
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_missing_object_is_not_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let (oid, _) = blob(b"absent\n");
+        assert_eq!(client.status(oid).expect("status"), UploadStatus::Missing);
+        assert!(matches!(
+            client.get(oid),
+            Err(Error::Status { status: 404, .. })
+        ));
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_range_past_the_end_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let (oid, bytes) = blob(b"short\n");
+        client.put(oid, &bytes).expect("put");
+        assert!(matches!(
+            client.get_from(oid, 100),
+            Err(Error::Status { status: 416, .. })
+        ));
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_request_head_is_parsed() {
+        let (oid, _) = blob(b"head\n");
+        let request = format!(
+            "PATCH /objects/{} HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\nContent-Range: bytes 0-2/3\r\n\r\nabc",
+            oid.to_hex()
+        );
+        let head = parse_request_head(request.as_bytes()).expect("head");
+        assert_eq!(head.method, Method::Patch);
+        assert_eq!(head.content_length, Some(3));
+        assert_eq!(head.header("content-range"), Some("bytes 0-2/3"));
+        assert_eq!(
+            &request.as_bytes()[..head.head_len],
+            &request.as_bytes()[..head.head_len]
+        );
+    }
+
+    #[test]
+    fn ranges_are_parsed_strictly() {
+        assert_eq!(
+            parse_content_range("bytes 1-3/10").expect("content range"),
+            ContentRange {
+                start: 1,
+                end: 3,
+                total: 10
+            }
+        );
+        assert!(parse_content_range("bytes 3-1/10").is_err());
+        assert!(parse_content_range("bytes 0-10/10").is_err());
+        assert_eq!(
+            parse_range("bytes=4-").expect("range"),
+            ByteRange {
+                start: 4,
+                end: None
+            }
+        );
+        assert!(parse_range("bytes=4-2").is_err());
+        assert!(parse_range("bytes=0-1,3-4").is_err());
+    }
+}

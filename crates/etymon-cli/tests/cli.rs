@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use etymon_cas::{Server, Store};
 use etymon_core::commit::{Commit, Identity};
 use etymon_core::hash::{encode_object, hash_payload};
 use etymon_core::object::ObjectType;
@@ -33,6 +34,41 @@ fn alone(dir: &Path, args: &[&str]) -> Output {
 
 fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).expect("utf8")
+}
+
+#[test]
+fn cas_publish_and_fetch_round_trip() {
+    let source = tempfile::tempdir().expect("tempdir");
+    assert!(run(source.path(), &["init"]).status.success());
+    fs::write(source.path().join("a.txt"), b"over the object plane\n").expect("write");
+    let oid = stdout(&run(source.path(), &["hash-object", "-w", "a.txt"]))
+        .trim()
+        .to_string();
+
+    let mut server =
+        Server::bind(Store::open(source.path().join(".etymon")), "127.0.0.1:0").expect("bind");
+    let addr = server.addr().to_string();
+
+    let publish = run(source.path(), &["cas", "publish", &oid, "--server", &addr]);
+    assert!(
+        publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
+
+    let target = tempfile::tempdir().expect("tempdir");
+    assert!(run(target.path(), &["init"]).status.success());
+    let fetch = run(target.path(), &["cas", "fetch", &oid, "--server", &addr]);
+    assert!(
+        fetch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetch.stderr)
+    );
+    assert_eq!(
+        stdout(&run(target.path(), &["cat-file", "-p", &oid])).trim(),
+        "over the object plane"
+    );
+    server.shutdown();
 }
 
 #[test]

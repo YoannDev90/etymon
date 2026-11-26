@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+etymon-cas = { path = "../crates/etymon-cas" }
 etymon-core = { path = "../crates/etymon-core" }
 etymon-log = { path = "../crates/etymon-log" }
 etymon-transport = { path = "../crates/etymon-transport" }

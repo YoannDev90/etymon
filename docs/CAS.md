@@ -1,0 +1,63 @@
+# Content-addressed object plane
+
+The object plane moves immutable objects between stores. It is deliberately
+small: HTTP/1.1 over TCP, one object per URL, no sessions. Every object is
+verified against the identifier in the URL before it is written.
+
+## Layout
+
+A store root holds two directories:
+
+- `objects/` is the object database, with the two-hex fanout used everywhere
+  else.
+- `partials/` holds interrupted uploads, keyed by object id. A partial file is
+  staging only: it is never visible as an object until it hashes correctly.
+
+Partial uploads are not garbage-collected yet; a quota and an expiry policy are
+still open in `docs/OPEN-QUESTIONS.md`.
+
+A repository uses `.etymon` as its store root. `etymon cas serve` serves it;
+`etymon cas fetch` and `etymon cas publish` move objects in and out.
+
+## Requests
+
+| method | meaning |
+| --- | --- |
+| `GET /objects/{oid}` | fetch the object, or a byte range with `Range: bytes=start-end` |
+| `HEAD /objects/{oid}` | 200 with the object length, or 404 with `X-Partial-Length` |
+| `PUT /objects/{oid}` | publish one complete object |
+| `PATCH /objects/{oid}` | append a chunk, with `Content-Range: bytes start-end/total` |
+| `POST /objects/{oid}` | finalize a fully received partial, with `X-Total` |
+
+The `ETag` is the object id, quoted. A range answer is `206` with
+`Content-Range`; a range past the end is `416`. A complete upload is `201`; a
+partial upload is `202` with `X-Received`. A chunk at the wrong offset is `409`
+with `X-Expected-Offset`, which is how a client repairs a lost response. A
+`POST` with `X-Total` finalizes a partial whose last chunk arrived before a
+crash but was never verified.
+
+## Integrity and durability
+
+A put decodes the object, hashes the type, length and payload, and re-encodes
+the payload to check canonical form. A mismatch, a malformed object and a
+non-canonical object are rejected before an object file is created. A final
+chunk is verified the same way before it is renamed into `objects/`; a failed
+verification removes the partial file rather than leaving a poisoned upload.
+
+The answer is sent only after the object directory has been synced. A partial
+chunk is synced before its `202`, so a retry can trust the offset the server
+reports.
+
+Limits are 1 GiB per object and 64 MiB per request body. A larger object must be
+published with `PATCH` chunks.
+
+## Authentication
+
+There is none yet. `etymon cas serve` binds to loopback by default and must not
+be exposed until issue #3 adds authentication and authorization. TLS is also
+part of that issue.
+
+## Fuzzing
+
+`fuzz/fuzz_targets/parsers.rs` covers the request-head parser, `Content-Range`
+and `Range`, alongside the object, log and transport decoders.

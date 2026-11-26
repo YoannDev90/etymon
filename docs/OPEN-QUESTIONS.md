@@ -66,19 +66,29 @@ are all closed; what remains is design detail to settle as the code lands.
       case-insensitive filesystems on macOS and Windows?
 - [ ] File modes, symlinks, empty directories, submodules: what is in scope?
 - [ ] Large files: streaming hash, chunking, external storage, maximum object
-      size.
+      size. The object plane caps an object at 1 GiB and chunks uploads at 64 MiB
+      per request; storage still holds one whole object.
 
 ## 2. Storage
 
 - [ ] CAS layout: sharding scheme, loose versus packed objects, when to pack, pack
       format.
-- [ ] Is the CAS global (shared across repositories and agents) or per repository?
-      What is the root key, and how is a repository identified?
+- [x] Is the CAS global (shared across repositories and agents) or per repository?
+      What is the root key, and how is a repository identified? The store is a
+      root directory, not a global namespace: a repository uses `.etymon`, and a
+      shared store is just another root. The object id is the only key; there is
+      no repository identity in the path.
 - [ ] Compression policy: level per object size, dictionary training and
       distribution, when to skip compression.
 - [ ] Chunking: FastCDC parameters (min, average, max), inline threshold, manifest
       format.
-- [ ] Remote CAS: protocol, integrity, resumability, authentication, caching.
+- [x] Remote CAS: protocol, integrity, resumability, authentication, caching.
+      HTTP/1.1 `GET`/`HEAD`/`PUT`/`PATCH` on `/objects/{oid}`. The id is the
+      `ETag`; every put is decoded, hashed and canonicalised before it is
+      written, and the object directory is synced before the answer. `Range`
+      fetches a suffix; `PATCH` with `Content-Range` resumes an upload, with
+      `409` and `X-Expected-Offset` repairing a lost response. Authentication,
+      TLS and caching are not implemented yet; see #3.
 - [ ] GC: what is a root? How is reachability computed with concurrent writers?
       What is an epoch, and who advances it?
 - [ ] Quotas: per agent, per repository, per store.

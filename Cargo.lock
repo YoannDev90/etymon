@@ -373,6 +373,13 @@ dependencies = [
 [[package]]
 name = "etymon-cas"
 version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "etymon-odb",
+ "etymon-storage",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "etymon-cli"
@@ -380,6 +387,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "etymon-cas",
  "etymon-client",
  "etymon-core",
  "etymon-daemon",

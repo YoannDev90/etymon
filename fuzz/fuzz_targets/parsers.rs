@@ -1,5 +1,6 @@
 #![no_main]
 
+use etymon_cas::http::{parse_content_range, parse_range, parse_request_head};
 use etymon_core::commit::Commit;
 use etymon_core::hash::decode_object;
 use etymon_core::header::HeaderBlock;
@@ -27,4 +28,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = Entry::decode(data);
     let _ = Request::decode(data);
     let _ = Response::decode(data);
+    let _ = parse_request_head(data);
+    let text = String::from_utf8_lossy(data);
+    let _ = parse_content_range(&text);
+    let _ = parse_range(&text);
 });
