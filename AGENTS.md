@@ -147,7 +147,7 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   and again on decode; a name with a space once wrote a line the next replay could
   not read. `etymon-control` builds the stub `etymond`; the daemon binary is
   `etyemond` from `etymon-daemon`. `status` at the root reports the root against
-  `main`, because the root has no workspace state.
+  the branch `HEAD` follows, because the root has no workspace state.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`
