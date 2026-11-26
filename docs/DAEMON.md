@@ -20,6 +20,12 @@ if a daemon is killed, the leftover file makes the client fall back to a local
 append with a warning, because nothing is listening and so nothing is
 coordinating.
 
+`etymon daemon --listen <host:port> --tls-cert <pem> --tls-key <pem>` serves the
+same protocol over TLS for remote clients. There are no Unix peer credentials on
+that transport, so every request must carry a bearer token and
+`ETYMON_AUTH_SECRET` is required. The daemon never trusts a client-supplied
+actor: it records the principal the kernel or the token names.
+
 ## Framing
 
 One request per connection. A frame is a decimal length, a newline, then exactly
@@ -42,10 +48,21 @@ for its own files.
 | `renew`   | `token`, `ttl`                  | `renewed`               |
 | `release` | `token`                         | `released`              |
 | `holders` |                                 | `holders`               |
+| `claim`   | `prefix`, `holder`, `ttl`       | `claimed` + `token`     |
+| `releaseclaim` | `token`                    | `claim-released`        |
+| `claims`  |                                 | `claims`                |
+| `advance` | `epoch`                         | `advanced`              |
+| `epoch`   |                                 | `epoch`                 |
+| `record`  | `stamps`, `watcher`             | `recorded`              |
+| `watching`| `root`                          | `watching`              |
+| `dirty`   | `since`, `root`                 | `dirty`                 |
 | `shutdown`|                                 | `bye`                   |
+| `authenticated` | `token`, body = another request | the inner request's answer |
 
 Every request and response carries `protocol: 1`. A peer that speaks another
-version is refused rather than guessed at.
+version is refused rather than guessed at. `authenticated` is a wrapper, not a
+second protocol: a remote client wraps the request it wants to make, and the
+daemon authorizes the inner request with the token's principal.
 
 The daemon assigns the sequence number of an appended entry. A client does not
 have to know it, and cannot get it wrong.
@@ -62,6 +79,32 @@ it expires on its own, so a client that dies cannot wedge the repository.
 A client presents the token with `ETYMON_LEASE`. Without it, a commit to a leased
 branch fails with `refs/heads/main is leased`, which is the point: two agents
 should not discover their collision after the fact.
+
+## Authentication and scopes
+
+Local clients are authenticated by `SO_PEERCRED`: the daemon accepts only the uid
+it runs under, and that uid holds `read`, `append` and `admin` without any
+configuration. A process running as another uid is refused before the request is
+parsed.
+
+Remote clients present a short-lived bearer token, issued with
+`etymon token --principal <id> --scope <scope> --ttl <seconds>` from
+`ETYMON_AUTH_SECRET`. The daemon reads the same secret. Tokens are authenticated
+header blocks with a keyed BLAKE3 MAC; they expire, and a token bound to a uid is
+only accepted from that uid.
+
+| scope | allows |
+| --- | --- |
+| `read` | `holders`, `claims`, `epoch`, `watching`, `dirty`, and object `GET`/`HEAD` |
+| `append` | `append`, lease and claim mutation, and object `PUT`/`PATCH`/`POST` |
+| `admin` | `advance`, `shutdown`, `record`, and everything `append` allows |
+
+An authorization failure is always the same `not authorized` answer. It does not
+say whether a ref, lease or object exists.
+
+`ETYMON_TOKEN` carries a token to the object-plane client; `ETYMON_AUTH_SECRET`
+must be set for the daemon and the object plane to accept tokens at all. Without
+it, the local same-uid path still works.
 
 ## What the daemon does not do
 

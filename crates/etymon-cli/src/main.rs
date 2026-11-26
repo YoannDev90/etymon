@@ -180,6 +180,18 @@ enum Command {
         #[command(subcommand)]
         action: CasAction,
     },
+    /// Issue a short-lived bearer token from ETYMON_AUTH_SECRET.
+    Token {
+        /// Principal the token names.
+        #[arg(long)]
+        principal: String,
+        /// Scope to grant; repeat for more than one.
+        #[arg(long = "scope")]
+        scopes: Vec<String>,
+        /// Lifetime in seconds.
+        #[arg(long, default_value_t = 3600)]
+        ttl: u64,
+    },
     /// Create a branch, or list them.
     Branch {
         /// Branch name.
@@ -276,6 +288,15 @@ enum Command {
         /// Stop the daemon that is serving this repository.
         #[arg(long)]
         stop: bool,
+        /// Serve TLS on this host:port instead of the local Unix socket.
+        #[arg(long)]
+        listen: Option<String>,
+        /// PEM certificate for --listen.
+        #[arg(long, requires = "listen")]
+        tls_cert: Option<PathBuf>,
+        /// PEM private key for --listen.
+        #[arg(long, requires = "listen")]
+        tls_key: Option<PathBuf>,
     },
     /// Take, list or give back a lease.
     Lease {
@@ -344,6 +365,11 @@ fn run() -> Result<()> {
         ),
         Command::Sync => history::sync(),
         Command::Cas { action } => cas::run(action),
+        Command::Token {
+            principal,
+            scopes,
+            ttl,
+        } => remote::token(principal, scopes, ttl),
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
         Command::Log { oid } => history::log(oid.as_deref()),
         Command::Reflog { reference } => history::reflog(reference.as_deref()),
@@ -372,7 +398,12 @@ fn run() -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev),
         Command::Impact { name, rev } => semantic::impact(&name, &rev),
         Command::Fsck => fsck::run(),
-        Command::Daemon { stop } => remote::daemon(stop),
+        Command::Daemon {
+            stop,
+            listen,
+            tls_cert,
+            tls_key,
+        } => remote::daemon(stop, listen, tls_cert, tls_key),
         Command::Lease { action } => remote::lease(action),
         Command::Claim { action } => remote::claim(action),
         Command::Checkout {
@@ -402,7 +433,7 @@ fn identity_from_env() -> Result<Identity> {
 }
 
 fn actor() -> String {
-    std::env::var("ETYMON_ACTOR").unwrap_or_else(|_| "local".to_string())
+    format!("uid:{}", etymon_auth::current_uid())
 }
 
 fn discover() -> Result<etymon_repo::Repo> {

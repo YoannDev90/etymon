@@ -79,9 +79,10 @@ implemented.
   reject anything that is not canonical.
 - Unknown headers are preserved; unknown object types and unknown log operations
   are rejected. Never guess.
-- `unsafe` is denied workspace-wide. The one place it is allowed is spelled out
+- `unsafe` is denied workspace-wide. The places it is allowed are spelled out
   with `#[allow(unsafe_code)]` and a comment: the CLI restores the default
-  `SIGPIPE` behaviour so that `etymon log | head` stops quietly.
+  `SIGPIPE` behaviour so that `etymon log | head` stops quietly, and the daemon
+  reads `SO_PEERCRED` with `getsockopt` to authenticate the local uid.
 - The review screen is a function of `App`: `render_once` draws the same code into a
   `TestBackend`, so a screen is tested as text. The three views keep their own cursor;
   `reach` walks the call graph three steps and stops.
@@ -114,6 +115,16 @@ implemented.
   reader only truncates a torn tail when it can take the lock itself.
 - The MSRV is 1.89: `File::lock` and let-chains are used in the log and the
   extractor.
+- Authentication has two paths: local Unix `SO_PEERCRED` (only the daemon's uid,
+  with every scope) and short-lived bearer tokens for TLS remote clients. The
+  token is an authenticated header block with a keyed BLAKE3 MAC; `etymon-auth`
+  owns principals, scopes and the format. The daemon records the authenticated
+  principal as `Entry.actor`, never the client-supplied actor; the CLI's offline
+  path records `uid:<uid>`. `read`, `append`
+  and `admin` are checked before the request touches the log, leases or index;
+  every refusal is the same `not authorized` answer so a ref's existence does
+  not leak. The object plane applies the same `read`/`append` scopes on
+  `GET`/`HEAD` and `PUT`/`PATCH`/`POST`.
 - A workspace keeps a `stats` cache next to its overlay, and the repository keeps
   `.etymon/index` for its own working directory; a stamp is trusted only if the
   filesystem numbers still match and the file is older than the scan. These are

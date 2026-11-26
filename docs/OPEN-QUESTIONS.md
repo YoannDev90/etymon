@@ -87,8 +87,9 @@ are all closed; what remains is design detail to settle as the code lands.
       `ETag`; every put is decoded, hashed and canonicalised before it is
       written, and the object directory is synced before the answer. `Range`
       fetches a suffix; `PATCH` with `Content-Range` resumes an upload, with
-      `409` and `X-Expected-Offset` repairing a lost response. Authentication,
-      TLS and caching are not implemented yet; see #3.
+      `409` and `X-Expected-Offset` repairing a lost response. Bearer-token
+      scopes now guard `GET`/`HEAD` and `PUT`/`PATCH`/`POST`; the object plane
+      still needs TLS termination and a caching policy.
 - [ ] GC: what is a root? How is reachability computed with concurrent writers?
       What is an epoch, and who advances it?
 - [ ] Quotas: per agent, per repository, per store.

@@ -16,6 +16,7 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 clap = { workspace = true }
 libc = { workspace = true }
+etymon-auth = { path = "../etymon-auth", version = "0.0.0" }
 etymon-cas = { path = "../etymon-cas", version = "0.0.0" }
 etymon-client = { path = "../etymon-client", version = "0.0.0" }
 etymon-core = { path = "../etymon-core", version = "0.0.0" }

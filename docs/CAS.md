@@ -53,9 +53,14 @@ published with `PATCH` chunks.
 
 ## Authentication
 
-There is none yet. `etymon cas serve` binds to loopback by default and must not
-be exposed until issue #3 adds authentication and authorization. TLS is also
-part of that issue.
+`etymon cas serve` accepts bearer tokens when `ETYMON_AUTH_SECRET` is set. A
+token from `etymon token` carries `read` or `append`; `GET` and `HEAD` require
+`read`, and `PUT`, `PATCH` and `POST` require `append` (an `admin` token is also
+accepted). The client reads `ETYMON_TOKEN`.
+
+Without a secret the server is open, which is what loopback development and the
+tests use. The object plane speaks plain HTTP; put it behind a TLS terminator
+before exposing it beyond a trusted network.
 
 ## Fuzzing
 

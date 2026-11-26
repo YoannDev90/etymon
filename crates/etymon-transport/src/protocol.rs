@@ -89,6 +89,17 @@ pub enum Request {
     },
     /// Stop the daemon.
     Shutdown,
+    /// Carry a bearer token and the request it authorizes.
+    ///
+    /// A local client does not need this: the daemon reads its Unix peer
+    /// credentials. A remote client wraps the request so the token is never
+    /// confused with a lease token.
+    Authenticated {
+        /// Signed, short-lived token.
+        token: String,
+        /// Request the token authorizes.
+        request: Box<Request>,
+    },
 }
 
 /// One live lease, as reported to clients.
@@ -273,6 +284,11 @@ impl Request {
                 block.push("request", "shutdown")?;
                 Vec::new()
             }
+            Self::Authenticated { token, request } => {
+                block.push("request", "authenticated")?;
+                block.push("token", token.clone())?;
+                request.encode()?
+            }
         };
 
         let mut out = block.encode();
@@ -283,6 +299,13 @@ impl Request {
 
     /// Decodes a request, refusing anything it does not recognise.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        Self::decode_at(bytes, 0)
+    }
+
+    fn decode_at(bytes: &[u8], depth: usize) -> Result<Self, Error> {
+        if depth > 4 {
+            return Err(Error::Malformed("request nesting is too deep".to_string()));
+        }
         let (block, body) = HeaderBlock::parse(bytes)?;
         check_version(&block)?;
 
@@ -342,6 +365,10 @@ impl Request {
                 },
             },
             "shutdown" => Self::Shutdown,
+            "authenticated" => Self::Authenticated {
+                token: required(&block, "token")?,
+                request: Box::new(Self::decode_at(body, depth + 1)?),
+            },
             other => return Err(Error::Malformed(format!("unknown request {other:?}"))),
         })
     }
@@ -645,6 +672,13 @@ mod tests {
                 watcher: Some((12, 34)),
             },
             Request::Shutdown,
+            Request::Authenticated {
+                token: "token".to_string(),
+                request: Box::new(Request::Append {
+                    token: None,
+                    entry: b"entry".to_vec(),
+                }),
+            },
         ];
         for request in requests {
             let bytes = request.encode().expect("encode");

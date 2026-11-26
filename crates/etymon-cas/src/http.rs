@@ -5,13 +5,15 @@
 //! identifier is the `ETag`. Every response closes the connection, which keeps
 //! the parser small and makes resumption explicit rather than implicit.
 
+use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use etymon_auth::{Authority, Scope};
 use etymon_core::oid::Oid;
 
 use crate::store::{Error as StoreError, MAX_CHUNK_SIZE, MAX_OBJECT_SIZE, Store, Upload};
@@ -45,6 +47,9 @@ pub enum Error {
     /// The store refused the object.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The request did not carry a valid token with the required scope.
+    #[error("not authorized")]
+    Unauthorized,
 }
 
 /// HTTP method understood by the object plane.
@@ -284,16 +289,33 @@ pub enum UploadStatus {
 }
 
 /// An HTTP client for one object plane.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Client {
     addr: SocketAddr,
+    token: Option<String>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("addr", &self.addr)
+            .field("token", &self.token.as_ref().map(|_| ".."))
+            .finish()
+    }
 }
 
 impl Client {
     /// Creates a client for an address.
     #[must_use]
     pub fn new(addr: SocketAddr) -> Self {
-        Self { addr }
+        Self { addr, token: None }
+    }
+
+    /// Adds a short-lived bearer token to every request.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
     }
 
     /// Returns whether the complete object exists.
@@ -559,6 +581,10 @@ impl Client {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<HttpResponse, Error> {
+        let mut headers = headers.to_vec();
+        if let Some(token) = &self.token {
+            headers.push(("authorization".to_string(), format!("Bearer {token}")));
+        }
         let mut stream = TcpStream::connect(self.addr)?;
         stream.set_read_timeout(Some(Duration::from_secs(60)))?;
         stream.set_write_timeout(Some(Duration::from_secs(60)))?;
@@ -593,17 +619,36 @@ pub struct Server {
 impl Server {
     /// Binds a listener and starts serving.
     pub fn bind(store: Store, addr: impl ToSocketAddrs) -> Result<Self, Error> {
+        Self::bind_with_auth(store, addr, None)
+    }
+
+    /// Serves a store and requires a bearer token with `read` or `append`
+    /// depending on the method.
+    pub fn bind_authorized(
+        store: Store,
+        addr: impl ToSocketAddrs,
+        authority: Authority,
+    ) -> Result<Self, Error> {
+        Self::bind_with_auth(store, addr, Some(authority))
+    }
+
+    fn bind_with_auth(
+        store: Store,
+        addr: impl ToSocketAddrs,
+        auth: Option<Authority>,
+    ) -> Result<Self, Error> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let store = Arc::new(store);
+        let auth_for_thread = auth.clone();
         let handle = thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let _ = handle_connection(&store, stream);
+                        let _ = handle_connection(&store, auth_for_thread.as_ref(), stream);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -761,7 +806,11 @@ impl Reply {
     }
 }
 
-fn handle_connection(store: &Store, stream: TcpStream) -> Result<(), Error> {
+fn handle_connection(
+    store: &Store,
+    auth: Option<&Authority>,
+    stream: TcpStream,
+) -> Result<(), Error> {
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let mut writer = stream.try_clone()?;
@@ -782,9 +831,10 @@ fn handle_connection(store: &Store, stream: TcpStream) -> Result<(), Error> {
         }
     };
 
-    let reply = match route(store, &head, &mut reader) {
+    let reply = match route(store, auth, &head, &mut reader) {
         Ok(reply) => reply,
         Err(Error::Store(error)) => store_error_reply(&error),
+        Err(Error::Unauthorized) => error_reply(401, "not authorized"),
         Err(error) => error_reply(400, &error.to_string()),
     };
     write_reply(&mut writer, reply)
@@ -792,9 +842,11 @@ fn handle_connection(store: &Store, stream: TcpStream) -> Result<(), Error> {
 
 fn route(
     store: &Store,
+    auth: Option<&Authority>,
     head: &RequestHead,
     reader: &mut BufReader<TcpStream>,
 ) -> Result<Reply, Error> {
+    authorize(auth, head)?;
     let oid = oid_from_target(&head.target)?;
     match head.method {
         Method::Get => get(store, oid, head.header("range")),
@@ -843,6 +895,35 @@ fn route(
             }
         }
     }
+}
+
+fn authorize(auth: Option<&Authority>, head: &RequestHead) -> Result<(), Error> {
+    let Some(auth) = auth else {
+        return Ok(());
+    };
+    let token = head
+        .header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or(Error::Unauthorized)?;
+    let principal = auth
+        .verify(token, now_seconds())
+        .map_err(|_| Error::Unauthorized)?;
+    let scope = match head.method {
+        Method::Get | Method::Head => Scope::Read,
+        Method::Put | Method::Patch | Method::Post => Scope::Append,
+    };
+    if principal.has(scope) || principal.is_admin() {
+        Ok(())
+    } else {
+        Err(Error::Unauthorized)
+    }
+}
+
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn get(store: &Store, oid: Oid, range: Option<&str>) -> Result<Reply, Error> {
@@ -964,6 +1045,7 @@ fn write_reply(stream: &mut TcpStream, reply: Reply) -> Result<(), Error> {
         404 => "Not Found",
         409 => "Conflict",
         413 => "Payload Too Large",
+        401 => "Unauthorized",
         416 => "Range Not Satisfiable",
         422 => "Unprocessable Entity",
         _ => "Internal Server Error",
@@ -986,6 +1068,7 @@ fn write_reply(stream: &mut TcpStream, reply: Reply) -> Result<(), Error> {
 mod tests {
     use std::io::{Read, Write};
 
+    use etymon_auth::{Authority, Principal, Scope};
     use etymon_core::hash::{encode_object, hash_payload};
     use etymon_core::object::ObjectType;
     use etymon_core::oid::Oid;
@@ -995,6 +1078,13 @@ mod tests {
     fn blob(bytes: &[u8]) -> (Oid, Vec<u8>) {
         let encoded = encode_object(ObjectType::Blob, bytes);
         (hash_payload(ObjectType::Blob, bytes), encoded)
+    }
+
+    fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs() as i64
     }
 
     fn raw(addr: SocketAddr, request: &[u8]) -> (u16, Vec<u8>) {
@@ -1034,6 +1124,44 @@ mod tests {
         assert!(client.has(oid).expect("has"));
         assert_eq!(client.get(oid).expect("get"), bytes);
         assert_eq!(client.get_from(oid, 6).expect("range"), bytes[6..].to_vec());
+        server.shutdown();
+    }
+
+    #[test]
+    fn an_authorized_server_checks_scopes_before_touching_the_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let authority = Authority::new([5; 32]);
+        let mut server =
+            Server::bind_authorized(Store::open(dir.path()), "127.0.0.1:0", authority.clone())
+                .expect("bind");
+        let (oid, bytes) = blob(b"authorized object\n");
+        let anonymous = Client::new(server.addr());
+        assert!(matches!(
+            anonymous.get(oid),
+            Err(Error::Status { status: 401, .. })
+        ));
+
+        let reader = Client::new(server.addr()).with_token(
+            authority
+                .issue(&Principal::new("reader", [Scope::Read]), 60, now())
+                .expect("token"),
+        );
+        assert!(matches!(
+            reader.get(oid),
+            Err(Error::Status { status: 404, .. })
+        ));
+
+        let writer = Client::new(server.addr()).with_token(
+            authority
+                .issue(&Principal::new("writer", [Scope::Append]), 60, now())
+                .expect("token"),
+        );
+        writer.put(oid, &bytes).expect("put");
+        assert!(matches!(
+            writer.get(oid),
+            Err(Error::Status { status: 401, .. })
+        ));
+        assert_eq!(reader.get(oid).expect("read"), bytes);
         server.shutdown();
     }
 

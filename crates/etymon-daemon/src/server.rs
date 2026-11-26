@@ -6,13 +6,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use etymon_auth::{Policy, Principal, Scope};
 use etymon_log::{Entry, EntryId, Log, Operation};
 use etymon_repo::{Index, Repo};
 
@@ -21,6 +22,7 @@ use etymon_transport::frame;
 use etymon_transport::{Claim, Holder, Request, Response};
 
 use crate::Error;
+use crate::peer;
 use crate::watch::{Watcher, Watches};
 
 /// A repository held by one writer.
@@ -33,12 +35,18 @@ pub struct Daemon {
     watcher: Option<Watcher>,
     workspaces: Watches,
     index: PathBuf,
+    policy: Policy,
     stopping: bool,
 }
 
 impl Daemon {
-    /// Opens the repository's log.
+    /// Opens the repository's log with the authentication policy from the environment.
     pub fn open(repo: &Repo) -> Result<Self, Error> {
+        Self::open_with_policy(repo, Policy::from_env()?)
+    }
+
+    /// Opens the repository's log with an explicit authentication policy.
+    pub fn open_with_policy(repo: &Repo, policy: Policy) -> Result<Self, Error> {
         // A watcher that cannot start costs a scan per commit, nothing more.
         let watcher = match Watcher::start(repo.root()) {
             Ok(watcher) => Some(watcher),
@@ -57,16 +65,52 @@ impl Daemon {
             watcher,
             workspaces: Watches::new(),
             index: repo.index_path(),
+            policy,
             stopping: false,
         })
     }
 
-    /// Answers one request.
+    /// Answers one request as the local uid.
     pub fn handle(&mut self, request: Request) -> Response {
+        self.handle_peer(request, etymon_auth::current_uid())
+    }
+
+    /// Answers one request as `principal`.
+    pub fn handle_as(&mut self, request: Request, principal: &Principal) -> Response {
+        self.handle_authorized(request, principal)
+    }
+
+    fn handle_peer(&mut self, request: Request, peer_uid: u32) -> Response {
+        let now = now_seconds();
+        let (request, principal) = match request {
+            Request::Authenticated { token, request } => {
+                match self.policy.authenticate(peer_uid, Some(&token), now) {
+                    Ok(principal) => (*request, principal),
+                    Err(_) => return denied(),
+                }
+            }
+            request => match self.policy.authenticate(peer_uid, None, now) {
+                Ok(principal) => (request, principal),
+                Err(_) => return denied(),
+            },
+        };
+        self.handle_authorized(request, &principal)
+    }
+
+    fn handle_authorized(&mut self, request: Request, principal: &Principal) -> Response {
         match request {
             Request::Ping => Response::Pong,
-            Request::Append { token, entry } => self.append(token, &entry),
+            Request::Authenticated { .. } => denied(),
+            Request::Append { token, entry } => {
+                if !may_write(principal) {
+                    return denied();
+                }
+                self.append(token, &entry, principal)
+            }
             Request::Acquire { name, holder, ttl } => {
+                if !may_write(principal) {
+                    return denied();
+                }
                 let epoch = self.leases.epoch();
                 match self.leases.acquire(epoch, &name, &holder, ttl) {
                     Ok(grant) => Response::Granted {
@@ -77,6 +121,9 @@ impl Daemon {
                 }
             }
             Request::Renew { token, ttl } => {
+                if !may_write(principal) {
+                    return denied();
+                }
                 let epoch = self.leases.epoch();
                 match self.leases.renew(epoch, &token, ttl) {
                     Ok(ttl) => Response::Renewed { ttl },
@@ -84,6 +131,9 @@ impl Daemon {
                 }
             }
             Request::Release { token } => {
+                if !may_write(principal) {
+                    return denied();
+                }
                 let epoch = self.leases.epoch();
                 match self.leases.release(epoch, &token) {
                     Ok(true) => Response::Released,
@@ -91,22 +141,30 @@ impl Daemon {
                     Err(error) => Response::Error(error.to_string()),
                 }
             }
-            Request::Holders => Response::Holders(
-                self.leases
-                    .holders()
-                    .into_iter()
-                    .map(|lease| Holder {
-                        name: lease.name,
-                        holder: lease.holder,
-                        remaining: lease.remaining,
-                    })
-                    .collect(),
-            ),
+            Request::Holders => {
+                if !may_read(principal) {
+                    return denied();
+                }
+                Response::Holders(
+                    self.leases
+                        .holders()
+                        .into_iter()
+                        .map(|lease| Holder {
+                            name: lease.name,
+                            holder: lease.holder,
+                            remaining: lease.remaining,
+                        })
+                        .collect(),
+                )
+            }
             Request::Claim {
                 prefix,
                 holder,
                 ttl,
             } => {
+                if !may_write(principal) {
+                    return denied();
+                }
                 let epoch = self.claims.epoch();
                 match self.claims.claim(epoch, &prefix, &holder, ttl) {
                     Ok(grant) => Response::Claimed {
@@ -117,6 +175,9 @@ impl Daemon {
                 }
             }
             Request::ReleaseClaim { token } => {
+                if !may_write(principal) {
+                    return denied();
+                }
                 let epoch = self.claims.epoch();
                 match self.claims.release(epoch, &token) {
                     Ok(true) => Response::ClaimReleased,
@@ -124,48 +185,81 @@ impl Daemon {
                     Err(error) => Response::Error(error.to_string()),
                 }
             }
-            Request::Claims => Response::Claims(
-                self.claims
-                    .claims()
-                    .into_iter()
-                    .map(|claim| Claim {
-                        prefix: claim.prefix,
-                        holder: claim.holder,
-                        remaining: claim.remaining,
-                    })
-                    .collect(),
-            ),
-            Request::Advance { epoch } => self.advance(epoch),
-            Request::Epoch => Response::Epoch {
-                epoch: self.leases.epoch(),
-            },
-            Request::Record { stamps, watcher } => match self.record(&stamps, watcher) {
-                Ok(()) => Response::Recorded,
-                Err(error) => Response::Error(error.to_string()),
-            },
-            Request::Watching { root } => match self.tree(&root) {
-                Some(watcher) => {
-                    let snapshot = watcher.snapshot(u64::MAX);
-                    Response::Watching {
-                        started: snapshot.started,
-                        version: snapshot.version,
-                    }
+            Request::Claims => {
+                if !may_read(principal) {
+                    return denied();
                 }
-                None => Response::Error("this daemon is not watching the tree".to_string()),
-            },
-            Request::Dirty { since, root } => match self.tree(&root) {
-                Some(watcher) => {
-                    let snapshot = watcher.snapshot(since);
-                    Response::Dirty {
-                        started: snapshot.started,
-                        version: snapshot.version,
-                        overflow: snapshot.overflow,
-                        paths: snapshot.paths,
-                    }
+                Response::Claims(
+                    self.claims
+                        .claims()
+                        .into_iter()
+                        .map(|claim| Claim {
+                            prefix: claim.prefix,
+                            holder: claim.holder,
+                            remaining: claim.remaining,
+                        })
+                        .collect(),
+                )
+            }
+            Request::Advance { epoch } => {
+                if !principal.is_admin() {
+                    return denied();
                 }
-                None => Response::Error("this daemon is not watching the tree".to_string()),
-            },
+                self.advance(epoch)
+            }
+            Request::Epoch => {
+                if !may_read(principal) {
+                    return denied();
+                }
+                Response::Epoch {
+                    epoch: self.leases.epoch(),
+                }
+            }
+            Request::Record { stamps, watcher } => {
+                if !principal.is_admin() {
+                    return denied();
+                }
+                match self.record(&stamps, watcher) {
+                    Ok(()) => Response::Recorded,
+                    Err(error) => Response::Error(error.to_string()),
+                }
+            }
+            Request::Watching { root } => {
+                if !may_read(principal) {
+                    return denied();
+                }
+                match self.tree(&root) {
+                    Some(watcher) => {
+                        let snapshot = watcher.snapshot(u64::MAX);
+                        Response::Watching {
+                            started: snapshot.started,
+                            version: snapshot.version,
+                        }
+                    }
+                    None => Response::Error("this daemon is not watching the tree".to_string()),
+                }
+            }
+            Request::Dirty { since, root } => {
+                if !may_read(principal) {
+                    return denied();
+                }
+                match self.tree(&root) {
+                    Some(watcher) => {
+                        let snapshot = watcher.snapshot(since);
+                        Response::Dirty {
+                            started: snapshot.started,
+                            version: snapshot.version,
+                            overflow: snapshot.overflow,
+                            paths: snapshot.paths,
+                        }
+                    }
+                    None => Response::Error("this daemon is not watching the tree".to_string()),
+                }
+            }
             Request::Shutdown => {
+                if !principal.is_admin() {
+                    return denied();
+                }
                 self.stopping = true;
                 Response::Bye
             }
@@ -186,7 +280,7 @@ impl Daemon {
         Response::Advanced { epoch }
     }
 
-    fn append(&mut self, token: Option<String>, bytes: &[u8]) -> Response {
+    fn append(&mut self, token: Option<String>, bytes: &[u8], principal: &Principal) -> Response {
         let mut entry = match Entry::decode(bytes) {
             Ok(entry) => entry,
             Err(error) => return Response::Error(error.to_string()),
@@ -194,6 +288,7 @@ impl Daemon {
         if self.seen.contains(&entry.id) {
             return Response::Appended;
         }
+        entry.actor = principal.id().to_string();
 
         for operation in &entry.operations {
             let Operation::RefUpdated { name, .. } = operation else {
@@ -251,11 +346,18 @@ impl Daemon {
 
     fn connection(&mut self, stream: UnixStream) -> Result<(), Error> {
         let mut writer = stream.try_clone()?;
+        let peer_uid = match peer::uid(&stream) {
+            Ok(uid) => uid,
+            Err(_) => {
+                let payload = Response::Error("not authorized".to_string()).encode()?;
+                let _ = frame::write_frame(&mut writer, &payload);
+                return Ok(());
+            }
+        };
         let mut reader = BufReader::new(stream);
-
         let response = match frame::read_frame(&mut reader) {
             Ok(bytes) => match Request::decode(&bytes) {
-                Ok(request) => self.handle(request),
+                Ok(request) => self.handle_peer(request, peer_uid),
                 Err(error) => Response::Error(error.to_string()),
             },
             Err(error) => Response::Error(error.to_string()),
@@ -265,6 +367,33 @@ impl Daemon {
         // A client that hung up before the answer is not the daemon's problem.
         let _ = frame::write_frame(&mut writer, &payload);
         Ok(())
+    }
+
+    pub(crate) fn connection_tls(&mut self, stream: &mut (impl Read + Write)) -> Result<(), Error> {
+        let read = {
+            let mut reader = BufReader::new(&mut *stream);
+            frame::read_frame(&mut reader)
+        };
+        let response = match read {
+            Ok(bytes) => match Request::decode(&bytes) {
+                Ok(Request::Authenticated { token, request }) => {
+                    match self.policy.authenticate_remote(&token, now_seconds()) {
+                        Ok(principal) => self.handle_authorized(*request, &principal),
+                        Err(_) => denied(),
+                    }
+                }
+                Ok(_) => denied(),
+                Err(error) => Response::Error(error.to_string()),
+            },
+            Err(error) => Response::Error(error.to_string()),
+        };
+        let payload = response.encode()?;
+        let _ = frame::write_frame(stream, &payload);
+        Ok(())
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping
     }
 }
 
@@ -302,13 +431,18 @@ fn watch_idle(activity: Arc<Mutex<Instant>>, socket: PathBuf, idle: Duration) {
 
 /// Serves `repo` on `socket` until asked to stop.
 pub fn serve(repo: &Repo, socket: &Path) -> Result<(), Error> {
+    serve_with_policy(repo, socket, Policy::from_env()?)
+}
+
+/// Serves `repo` on `socket` with an explicit authentication policy.
+pub fn serve_with_policy(repo: &Repo, socket: &Path, policy: Policy) -> Result<(), Error> {
     if let Some(parent) = socket.parent() {
         fs::create_dir_all(parent)?;
     }
 
     // The log comes first: a daemon that cannot write must not take the socket
     // away from the one that can.
-    let mut daemon = Daemon::open(repo)?;
+    let mut daemon = Daemon::open_with_policy(repo, policy)?;
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket)?;
 
@@ -337,4 +471,23 @@ pub fn serve(repo: &Repo, socket: &Path) -> Result<(), Error> {
 
     let _ = fs::remove_file(socket);
     Ok(())
+}
+
+fn denied() -> Response {
+    Response::Error("not authorized".to_string())
+}
+
+fn may_read(principal: &Principal) -> bool {
+    principal.has(Scope::Read) || principal.is_admin()
+}
+
+fn may_write(principal: &Principal) -> bool {
+    principal.has(Scope::Append) || principal.is_admin()
+}
+
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
 }

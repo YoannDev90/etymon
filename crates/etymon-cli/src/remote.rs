@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use etymon_daemon::{Request, Response};
+use etymon_daemon::{Authority, Policy, Principal, Request, Response, Scope};
 use etymon_log::{Entry, Log};
 
 use crate::{ClaimAction, LeaseAction, discover};
@@ -179,15 +179,56 @@ pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
     }
 }
 
+/// Issues a short-lived bearer token from `ETYMON_AUTH_SECRET`.
+pub fn token(principal: String, scopes: Vec<String>, ttl: u64) -> Result<()> {
+    if scopes.is_empty() {
+        bail!("at least one --scope is required");
+    }
+    let authority =
+        Authority::from_env()?.ok_or_else(|| anyhow!("ETYMON_AUTH_SECRET is not set"))?;
+    let scopes = scopes
+        .iter()
+        .map(|scope| Scope::parse(scope))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    println!(
+        "{}",
+        authority.issue(&Principal::new(principal, scopes), ttl, now)?
+    );
+    Ok(())
+}
+
 /// Serves this repository until interrupted, or stops the daemon that is.
-pub fn daemon(stop: bool) -> Result<()> {
+pub fn daemon(
+    stop: bool,
+    listen: Option<String>,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
+) -> Result<()> {
     let repo = discover()?;
     let socket = repo.socket_path();
     if stop {
+        if listen.is_some() {
+            bail!("--stop only stops the local daemon");
+        }
         etymon_daemon::call(&socket, &Request::Shutdown)
             .map_err(|_| anyhow!("no daemon is serving this repository"))?;
         println!("stopped");
         return Ok(());
+    }
+    if let Some(listen) = listen {
+        let certificate =
+            tls_cert.ok_or_else(|| anyhow!("--tls-cert is required with --listen"))?;
+        let key = tls_key.ok_or_else(|| anyhow!("--tls-key is required with --listen"))?;
+        println!("serving {} over TLS on {listen}", repo.root().display());
+        etymon_daemon::serve_tls(&repo, listen, &certificate, &key, Policy::from_env()?)?;
+        return Ok(());
+    }
+    if tls_cert.is_some() || tls_key.is_some() {
+        bail!("--tls-cert and --tls-key require --listen");
     }
     println!("serving {} on {}", repo.root().display(), socket.display());
     etymon_daemon::serve(&repo, &socket)?;

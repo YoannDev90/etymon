@@ -11,13 +11,17 @@
 //! one work.
 
 mod client;
+mod peer;
 mod server;
+mod tls;
 mod watch;
 
-pub use client::call;
+pub use client::{call, call_authenticated};
+pub use etymon_auth::{Authority, Error as AuthError, Policy, Principal, Scope, current_uid};
 pub use etymon_lease::Leases;
 pub use etymon_transport::{Claim, Holder, Request, Response, VERSION};
-pub use server::{Daemon, serve};
+pub use server::{Daemon, serve, serve_with_policy};
+pub use tls::{call_tls, serve_tls};
 pub use watch::{Snapshot, Watcher, Watches};
 
 /// Errors from the daemon and its protocol.
@@ -35,4 +39,16 @@ pub enum Error {
     /// A wire message could not be encoded or decoded.
     #[error(transparent)]
     Transport(#[from] etymon_transport::Error),
+    /// The authentication policy could not be loaded.
+    #[error(transparent)]
+    Auth(#[from] etymon_auth::Error),
+    /// TLS could not be configured or completed.
+    #[error(transparent)]
+    Tls(#[from] rustls::Error),
+    /// A TLS certificate or key is malformed.
+    #[error("TLS configuration: {0}")]
+    TlsConfig(String),
+    /// A PEM file could not be read.
+    #[error(transparent)]
+    Pem(#[from] rustls::pki_types::pem::Error),
 }
