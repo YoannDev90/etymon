@@ -17,6 +17,21 @@ fn wait_for(watcher: &Watcher, path: &[u8]) -> Snapshot {
     }
 }
 
+/// Waits until no new event has arrived for a moment, then returns that snapshot.
+fn quiet(watcher: &Watcher) -> Snapshot {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut previous = watcher.snapshot(0);
+    loop {
+        std::thread::sleep(Duration::from_millis(25));
+        let next = watcher.snapshot(0);
+        if next.version == previous.version && !next.overflow {
+            return next;
+        }
+        previous = next;
+        assert!(Instant::now() < deadline, "the watcher never went quiet");
+    }
+}
+
 fn watched() -> (tempfile::TempDir, Watcher) {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::create_dir(dir.path().join(".etymon")).expect("mkdir");
@@ -118,7 +133,8 @@ fn a_nested_workspace_is_not_reported() {
 fn only_what_moved_after_the_version_is_reported() {
     let (dir, watcher) = watched();
     fs::write(dir.path().join("a.txt"), b"one\n").expect("write");
-    let seen = wait_for(&watcher, b"a.txt");
+    wait_for(&watcher, b"a.txt");
+    let seen = quiet(&watcher);
 
     fs::write(dir.path().join("b.txt"), b"two\n").expect("write");
     wait_for(&watcher, b"b.txt");

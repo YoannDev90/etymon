@@ -50,6 +50,29 @@ pub enum LeaseAction {
     },
 }
 
+/// What to do with an advisory path claim.
+#[derive(Subcommand)]
+pub enum ClaimAction {
+    /// Claim a path prefix.
+    Take {
+        /// Path prefix, relative to the repository.
+        prefix: String,
+        /// Lifetime in seconds.
+        #[arg(long, default_value_t = 60)]
+        ttl: u64,
+        /// Who holds it, for reporting.
+        #[arg(long)]
+        holder: Option<String>,
+    },
+    /// List live claims.
+    List,
+    /// Give a claim back.
+    Release {
+        /// Claim token.
+        token: String,
+    },
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Create an empty repository.
@@ -211,6 +234,11 @@ enum Command {
         #[command(subcommand)]
         action: LeaseAction,
     },
+    /// Take, list or give back an advisory path claim.
+    Claim {
+        #[command(subcommand)]
+        action: ClaimAction,
+    },
     /// Write a commit into a directory.
     Checkout {
         /// Branch, tag or commit to check out.
@@ -288,6 +316,7 @@ fn run() -> Result<()> {
         Command::Fsck => fsck::run(),
         Command::Daemon { stop } => remote::daemon(stop),
         Command::Lease { action } => remote::lease(action),
+        Command::Claim { action } => remote::claim(action),
         Command::Checkout {
             reference,
             directory,

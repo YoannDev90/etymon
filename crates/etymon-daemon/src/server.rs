@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use etymon_log::{Entry, Log, Operation};
 use etymon_repo::{Index, Repo};
 
-use etymon_lease::Leases;
+use etymon_lease::{Claims, Leases};
 use etymon_transport::frame;
-use etymon_transport::{Holder, Request, Response};
+use etymon_transport::{Claim, Holder, Request, Response};
 
 use crate::Error;
 use crate::watch::{Watcher, Watches};
@@ -27,6 +27,7 @@ use crate::watch::{Watcher, Watches};
 pub struct Daemon {
     log: Log,
     leases: Leases,
+    claims: Claims,
     watcher: Option<Watcher>,
     workspaces: Watches,
     index: PathBuf,
@@ -47,6 +48,7 @@ impl Daemon {
         Ok(Self {
             log: Log::open_writer(repo.log_dir())?,
             leases: Leases::new(1),
+            claims: Claims::new(1),
             watcher,
             workspaces: Watches::new(),
             index: repo.index_path(),
@@ -92,6 +94,39 @@ impl Daemon {
                         name: lease.name,
                         holder: lease.holder,
                         remaining: lease.remaining,
+                    })
+                    .collect(),
+            ),
+            Request::Claim {
+                prefix,
+                holder,
+                ttl,
+            } => {
+                let epoch = self.claims.epoch();
+                match self.claims.claim(epoch, &prefix, &holder, ttl) {
+                    Ok(grant) => Response::Claimed {
+                        token: grant.token,
+                        ttl: grant.ttl,
+                    },
+                    Err(error) => Response::Error(error.to_string()),
+                }
+            }
+            Request::ReleaseClaim { token } => {
+                let epoch = self.claims.epoch();
+                match self.claims.release(epoch, &token) {
+                    Ok(true) => Response::ClaimReleased,
+                    Ok(false) => Response::Error("unknown or expired claim".to_string()),
+                    Err(error) => Response::Error(error.to_string()),
+                }
+            }
+            Request::Claims => Response::Claims(
+                self.claims
+                    .claims()
+                    .into_iter()
+                    .map(|claim| Claim {
+                        prefix: claim.prefix,
+                        holder: claim.holder,
+                        remaining: claim.remaining,
                     })
                     .collect(),
             ),

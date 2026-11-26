@@ -296,14 +296,15 @@ fn a_new_file_in_a_recent_directory_is_seen_without_a_dirty_path() {
     let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
     workspace.record().expect("record");
 
-    fs::write(work.join("b.txt"), b"new\n").expect("write");
     // The directory is too recent to trust. The watcher may not have reported
     // b.txt yet, so the record has to list the directory itself.
     fs::File::open(&work)
         .expect("open")
         .set_modified(SystemTime::now() + Duration::from_secs(3600))
         .expect("set mtime");
+    workspace.record().expect("record the recent directory");
 
+    fs::write(work.join("b.txt"), b"new\n").expect("write");
     let empty = BTreeSet::new();
     let status = workspace
         .record_watching(Some(&empty), Some((1_700_000_000, 1)))

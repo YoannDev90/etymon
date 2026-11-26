@@ -134,8 +134,9 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 - `etymon-lease` owns the ephemeral lease and claim state. Every mutation carries the
   leader epoch, and `advance` drops every token from the previous term before it
   accepts the new one. Claims are advisory path prefixes and overlap only at path
-  component boundaries. The local daemon runs one fixed epoch until replication
-  gives it a term to advance.
+  component boundaries. The daemon exposes both through `Request::Acquire`/`Claim`;
+  `etymon lease` and `etymon claim` are the client side. The local daemon runs one
+  fixed epoch until replication gives it a term to advance.
 - The daemon owns `.etymon/index`: clients send stamps with `Record`, and only the
   daemon writes the file, because only it can attest the watcher marker the stamps
   were taken under. Because of that, a commit starts a daemon when it finds none

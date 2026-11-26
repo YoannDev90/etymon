@@ -873,6 +873,50 @@ fn a_lease_keeps_another_writer_out() {
 }
 
 #[test]
+fn claims_are_advisory_and_can_be_released() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    let daemon = start_daemon(root);
+
+    let token = stdout(&run(root, &["claim", "take", "src", "--holder", "alice"]))
+        .trim()
+        .to_string();
+    assert!(!token.is_empty());
+
+    let listed = stdout(&run(root, &["claim", "list"]));
+    assert!(listed.contains("src"), "{listed}");
+    assert!(listed.contains("alice"), "{listed}");
+
+    let refused = run(root, &["claim", "take", "src/lib.rs", "--holder", "bob"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("overlaps"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // A claim is advisory: it does not stop a commit that holds no lease.
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let commit = run(root, &["commit", "-m", "advisory claim"]);
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+
+    assert!(run(root, &["claim", "release", &token]).status.success());
+    let allowed = run(root, &["claim", "take", "src/lib.rs", "--holder", "bob"]);
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+
+    drop(daemon);
+}
+
+#[test]
 fn a_stale_socket_is_replaced() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

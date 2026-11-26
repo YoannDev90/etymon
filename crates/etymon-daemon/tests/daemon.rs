@@ -159,6 +159,89 @@ fn a_lease_keeps_other_holders_out() {
 }
 
 #[test]
+fn claims_are_advisory_and_visible() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+
+    let claimed = call(
+        &socket,
+        &Request::Claim {
+            prefix: "src".to_string(),
+            holder: "alice".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("claim");
+    let Response::Claimed { token, .. } = claimed else {
+        panic!("expected a claim, got {claimed:?}");
+    };
+
+    let refused = call(
+        &socket,
+        &Request::Claim {
+            prefix: "src/lib.rs".to_string(),
+            holder: "bob".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("claim");
+    assert!(matches!(refused, Response::Error(_)), "{refused:?}");
+
+    let again = call(
+        &socket,
+        &Request::Claim {
+            prefix: "src/main.rs".to_string(),
+            holder: "alice".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("claim");
+    assert_eq!(
+        again,
+        Response::Claimed {
+            token: token.clone(),
+            ttl: 60
+        }
+    );
+
+    let listed = call(&socket, &Request::Claims).expect("claims");
+    let Response::Claims(claims) = listed else {
+        panic!("expected claims");
+    };
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].prefix, "src");
+    assert_eq!(claims[0].holder, "alice");
+
+    // A claim is advisory: it never blocks an append the way a lease does.
+    let appended = call(
+        &socket,
+        &Request::Append {
+            token: None,
+            entry: entry("refs/heads/main", 1).encode().expect("encode"),
+        },
+    )
+    .expect("append");
+    assert_eq!(appended, Response::Appended);
+
+    assert_eq!(
+        call(&socket, &Request::ReleaseClaim { token }).expect("release"),
+        Response::ClaimReleased
+    );
+    let allowed = call(
+        &socket,
+        &Request::Claim {
+            prefix: "src/lib.rs".to_string(),
+            holder: "bob".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("claim");
+    assert!(matches!(allowed, Response::Claimed { .. }));
+
+    stop(&socket, handle);
+}
+
+#[test]
 fn an_expired_lease_stops_protecting() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (socket, handle) = start(dir.path());

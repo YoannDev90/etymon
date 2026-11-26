@@ -16,7 +16,7 @@ use anyhow::{Result, anyhow, bail};
 use etymon_daemon::{Request, Response};
 use etymon_log::{Entry, Log};
 
-use crate::{LeaseAction, discover};
+use crate::{ClaimAction, LeaseAction, discover};
 
 /// Returns the socket of a running daemon for this repository.
 pub fn socket() -> Option<PathBuf> {
@@ -219,6 +219,46 @@ pub fn lease(action: LeaseAction) -> Result<()> {
         Response::Holders(holders) => {
             for holder in holders {
                 println!("{}\t{}\t{}s", holder.name, holder.holder, holder.remaining);
+            }
+            Ok(())
+        }
+        Response::Error(message) => bail!("{message}"),
+        other => bail!("unexpected response from the daemon: {other:?}"),
+    }
+}
+
+/// Takes, lists or releases an advisory path claim.
+pub fn claim(action: ClaimAction) -> Result<()> {
+    let socket = socket().ok_or_else(|| anyhow!("no daemon is running for this repository"))?;
+
+    let request = match action {
+        ClaimAction::Take {
+            prefix,
+            ttl,
+            holder,
+        } => Request::Claim {
+            prefix,
+            holder: holder.unwrap_or_else(default_holder),
+            ttl,
+        },
+        ClaimAction::List => Request::Claims,
+        ClaimAction::Release { token } => Request::ReleaseClaim { token },
+    };
+
+    match etymon_daemon::call(&socket, &request)? {
+        Response::Claimed { token, ttl } => {
+            println!("{token}");
+            eprintln!("export ETYMON_CLAIM={token}   # valid for {ttl}s");
+            Ok(())
+        }
+        Response::ClaimReleased => Ok(()),
+        Response::Claims(claims) if claims.is_empty() => {
+            println!("no claims");
+            Ok(())
+        }
+        Response::Claims(claims) => {
+            for claim in claims {
+                println!("{}\t{}\t{}s", claim.prefix, claim.holder, claim.remaining);
             }
             Ok(())
         }

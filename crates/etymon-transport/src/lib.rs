@@ -7,7 +7,7 @@
 pub mod frame;
 mod protocol;
 
-pub use protocol::{Holder, Request, Response, VERSION};
+pub use protocol::{Claim, Holder, Request, Response, VERSION};
 
 /// Errors from encoding or decoding a wire message.
 #[derive(Debug, thiserror::Error)]

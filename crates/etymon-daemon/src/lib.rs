@@ -16,7 +16,7 @@ mod watch;
 
 pub use client::call;
 pub use etymon_lease::Leases;
-pub use etymon_transport::{Holder, Request, Response, VERSION};
+pub use etymon_transport::{Claim, Holder, Request, Response, VERSION};
 pub use server::{Daemon, serve};
 pub use watch::{Snapshot, Watcher, Watches};
 

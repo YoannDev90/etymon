@@ -45,6 +45,22 @@ pub enum Request {
     },
     /// List live leases.
     Holders,
+    /// Take an advisory claim on a path prefix.
+    Claim {
+        /// Normalised path prefix.
+        prefix: String,
+        /// Who holds it, for reporting.
+        holder: String,
+        /// Lifetime in seconds.
+        ttl: u64,
+    },
+    /// Give an advisory claim back.
+    ReleaseClaim {
+        /// Claim token.
+        token: String,
+    },
+    /// List live advisory claims.
+    Claims,
     /// Ask which paths moved after a version.
     Dirty {
         /// Version the client's index was written at.
@@ -79,6 +95,17 @@ pub struct Holder {
     pub remaining: u64,
 }
 
+/// One live advisory claim, as reported to clients.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    /// Claimed path prefix.
+    pub prefix: String,
+    /// Who holds it.
+    pub holder: String,
+    /// Seconds left before it expires on its own.
+    pub remaining: u64,
+}
+
 /// What the daemon answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Response {
@@ -102,6 +129,17 @@ pub enum Response {
     Released,
     /// Live leases.
     Holders(Vec<Holder>),
+    /// The claim was granted.
+    Claimed {
+        /// Token to present when releasing.
+        token: String,
+        /// Lifetime in seconds.
+        ttl: u64,
+    },
+    /// The claim was given back.
+    ClaimReleased,
+    /// Live claims.
+    Claims(Vec<Claim>),
     /// The daemon is stopping.
     Bye,
     /// The stamps were written.
@@ -168,6 +206,26 @@ impl Request {
                 block.push("request", "holders")?;
                 Vec::new()
             }
+            Self::Claim {
+                prefix,
+                holder,
+                ttl,
+            } => {
+                block.push("request", "claim")?;
+                block.push("prefix", prefix.clone())?;
+                block.push("holder", holder.clone())?;
+                block.push("ttl", ttl.to_string())?;
+                Vec::new()
+            }
+            Self::ReleaseClaim { token } => {
+                block.push("request", "release-claim")?;
+                block.push("token", token.clone())?;
+                Vec::new()
+            }
+            Self::Claims => {
+                block.push("request", "claims")?;
+                Vec::new()
+            }
             Self::Dirty { since, root } => {
                 block.push("request", "dirty")?;
                 block.push("since", since.to_string())?;
@@ -225,6 +283,15 @@ impl Request {
                 token: required(&block, "token")?,
             },
             "holders" => Self::Holders,
+            "claim" => Self::Claim {
+                prefix: required(&block, "prefix")?,
+                holder: required(&block, "holder")?,
+                ttl: number(&block, "ttl")?,
+            },
+            "release-claim" => Self::ReleaseClaim {
+                token: required(&block, "token")?,
+            },
+            "claims" => Self::Claims,
             "dirty" => Self::Dirty {
                 since: number(&block, "since")?,
                 root: body.to_vec(),
@@ -275,6 +342,21 @@ impl Response {
                 for holder in holders {
                     body.extend_from_slice(
                         format!("{}\t{}\t{}\n", holder.name, holder.holder, holder.remaining)
+                            .as_bytes(),
+                    );
+                }
+            }
+            Self::Claimed { token, ttl } => {
+                block.push("response", "claimed")?;
+                block.push("token", token.clone())?;
+                block.push("ttl", ttl.to_string())?;
+            }
+            Self::ClaimReleased => block.push("response", "claim-released")?,
+            Self::Claims(claims) => {
+                block.push("response", "claims")?;
+                for claim in claims {
+                    body.extend_from_slice(
+                        format!("{}\t{}\t{}\n", claim.prefix, claim.holder, claim.remaining)
                             .as_bytes(),
                     );
                 }
@@ -347,6 +429,25 @@ impl Response {
                     });
                 }
                 Self::Holders(holders)
+            }
+            "claimed" => Self::Claimed {
+                token: required(&block, "token")?,
+                ttl: number(&block, "ttl")?,
+            },
+            "claim-released" => Self::ClaimReleased,
+            "claims" => {
+                let text = std::str::from_utf8(body)
+                    .map_err(|_| Error::Malformed("claims are not text".to_string()))?;
+                let mut claims = Vec::new();
+                for line in text.lines().filter(|line| !line.is_empty()) {
+                    let mut parts = line.split('\t');
+                    claims.push(Claim {
+                        prefix: parts.next().unwrap_or_default().to_string(),
+                        holder: parts.next().unwrap_or_default().to_string(),
+                        remaining: parts.next().and_then(|raw| raw.parse().ok()).unwrap_or(0),
+                    });
+                }
+                Self::Claims(claims)
             }
             "recorded" => Self::Recorded,
             "watching" => Self::Watching {
@@ -453,7 +554,7 @@ impl<'a> Reader<'a> {
 mod tests {
     use etymon_core::header::HeaderBlock;
 
-    use super::{Holder, Request, Response, VERSION};
+    use super::{Claim, Holder, Request, Response, VERSION};
 
     #[test]
     fn every_request_and_response_round_trips() {
@@ -476,6 +577,15 @@ mod tests {
                 token: "token".to_string(),
             },
             Request::Holders,
+            Request::Claim {
+                prefix: "src".to_string(),
+                holder: "alice".to_string(),
+                ttl: 30,
+            },
+            Request::ReleaseClaim {
+                token: "claim".to_string(),
+            },
+            Request::Claims,
             Request::Dirty {
                 since: 7,
                 root: b"tree".to_vec(),
@@ -505,6 +615,16 @@ mod tests {
             Response::Released,
             Response::Holders(vec![Holder {
                 name: "refs/heads/main".to_string(),
+                holder: "alice".to_string(),
+                remaining: 12,
+            }]),
+            Response::Claimed {
+                token: "claim".to_string(),
+                ttl: 30,
+            },
+            Response::ClaimReleased,
+            Response::Claims(vec![Claim {
+                prefix: "src".to_string(),
                 holder: "alice".to_string(),
                 remaining: 12,
             }]),
