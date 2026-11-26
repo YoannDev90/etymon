@@ -51,6 +51,11 @@ semantics, #2 remote CAS, #3 daemon authorization, #4 `etymon gc` roots.
 
 ## Conventions
 
+- Every non-trivial change starts as a GitHub issue and references it in the
+  commit or PR. Behaviour changes, format changes, new dependencies and anything
+  spanning more than a few lines count; typos and pure formatting do not. The
+  issue keeps the intent and the acceptance criteria visible after the diff is
+  forgotten.
 - `etymon fsck` walks every loose object, rejects bytes that do not re-encode to the
   canonical payload, checks tree/commit/tag target kinds, treats refs, ready
   branches and change bases/seals as roots, and reports unreachable objects without
