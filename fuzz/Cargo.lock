@@ -81,6 +81,7 @@ version = "0.0.0"
 dependencies = [
  "etymon-core",
  "etymon-log",
+ "etymon-transport",
  "libfuzzer-sys",
 ]
 
@@ -99,6 +100,14 @@ name = "etymon-storage"
 version = "0.0.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "etymon-transport"
+version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "thiserror",
 ]
 
 [[package]]

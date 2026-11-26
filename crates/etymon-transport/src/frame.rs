@@ -39,3 +39,24 @@ pub fn read_frame(stream: &mut impl BufRead) -> io::Result<Vec<u8>> {
     stream.read_exact(&mut payload)?;
     Ok(payload)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::{read_frame, write_frame};
+
+    #[test]
+    fn a_frame_round_trips() {
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, b"hello").expect("write");
+        let mut reader = Cursor::new(bytes);
+        assert_eq!(read_frame(&mut reader).expect("read"), b"hello");
+    }
+
+    #[test]
+    fn an_oversized_frame_is_refused_before_reading_it() {
+        let mut reader = Cursor::new(b"999999999\n".to_vec());
+        assert!(read_frame(&mut reader).is_err());
+    }
+}

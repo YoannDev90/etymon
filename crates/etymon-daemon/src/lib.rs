@@ -11,26 +11,18 @@
 //! one work.
 
 mod client;
-mod frame;
-mod protocol;
 mod server;
 mod watch;
 
 pub use client::call;
 pub use etymon_lease::Leases;
-pub use protocol::{Holder, Request, Response, VERSION};
+pub use etymon_transport::{Holder, Request, Response, VERSION};
 pub use server::{Daemon, serve};
 pub use watch::{Snapshot, Watcher, Watches};
 
 /// Errors from the daemon and its protocol.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The peer speaks another protocol version.
-    #[error("unsupported protocol version {0:?}")]
-    UnsupportedVersion(String),
-    /// A message could not be understood.
-    #[error("malformed message: {0}")]
-    Malformed(String),
     /// The socket failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -40,7 +32,7 @@ pub enum Error {
     /// The repository could not be opened.
     #[error(transparent)]
     Repo(#[from] etymon_repo::Error),
-    /// A header block could not be built or read.
+    /// A wire message could not be encoded or decoded.
     #[error(transparent)]
-    Core(#[from] etymon_core::Error),
+    Transport(#[from] etymon_transport::Error),
 }

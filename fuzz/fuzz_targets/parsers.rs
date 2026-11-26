@@ -7,6 +7,7 @@ use etymon_core::object::{Object, ObjectType};
 use etymon_core::tag::Tag;
 use etymon_core::tree::Tree;
 use etymon_log::Entry;
+use etymon_transport::{Request, Response};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -24,4 +25,6 @@ fuzz_target!(|data: &[u8]| {
     let _ = Commit::decode_payload(data);
     let _ = Tag::decode_payload(data);
     let _ = Entry::decode(data);
+    let _ = Request::decode(data);
+    let _ = Response::decode(data);
 });

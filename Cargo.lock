@@ -415,6 +415,7 @@ dependencies = [
  "etymon-lease",
  "etymon-log",
  "etymon-repo",
+ "etymon-transport",
  "inotify",
  "tempfile",
  "thiserror",
@@ -533,6 +534,10 @@ dependencies = [
 [[package]]
 name = "etymon-transport"
 version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "thiserror",
+]
 
 [[package]]
 name = "etymon-workspace"

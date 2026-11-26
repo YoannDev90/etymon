@@ -4,9 +4,10 @@ use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use etymon_transport::frame;
+use etymon_transport::{Request, Response};
+
 use crate::Error;
-use crate::frame;
-use crate::protocol::{Request, Response};
 
 /// Sends one request and reads one response.
 pub fn call(socket: &Path, request: &Request) -> Result<Response, Error> {
@@ -16,5 +17,5 @@ pub fn call(socket: &Path, request: &Request) -> Result<Response, Error> {
 
     let mut reader = BufReader::new(stream);
     let bytes = frame::read_frame(&mut reader)?;
-    Response::decode(&bytes)
+    Ok(Response::decode(&bytes)?)
 }

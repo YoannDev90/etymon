@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 use etymon_log::{Entry, Log, Operation};
 use etymon_repo::{Index, Repo};
 
-use crate::Error;
-use crate::frame;
 use etymon_lease::Leases;
+use etymon_transport::frame;
+use etymon_transport::{Holder, Request, Response};
 
-use crate::protocol::{Holder, Request, Response};
+use crate::Error;
 use crate::watch::{Watcher, Watches};
 
 /// A repository held by one writer.

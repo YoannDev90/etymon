@@ -448,3 +448,120 @@ impl<'a> Reader<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use etymon_core::header::HeaderBlock;
+
+    use super::{Holder, Request, Response, VERSION};
+
+    #[test]
+    fn every_request_and_response_round_trips() {
+        let requests = [
+            Request::Ping,
+            Request::Append {
+                token: Some("token".to_string()),
+                entry: b"entry".to_vec(),
+            },
+            Request::Acquire {
+                name: "refs/heads/main".to_string(),
+                holder: "alice".to_string(),
+                ttl: 30,
+            },
+            Request::Renew {
+                token: "token".to_string(),
+                ttl: 60,
+            },
+            Request::Release {
+                token: "token".to_string(),
+            },
+            Request::Holders,
+            Request::Dirty {
+                since: 7,
+                root: b"tree".to_vec(),
+            },
+            Request::Watching {
+                root: b"tree".to_vec(),
+            },
+            Request::Record {
+                stamps: b"stamps".to_vec(),
+                watcher: Some((12, 34)),
+            },
+            Request::Shutdown,
+        ];
+        for request in requests {
+            let bytes = request.encode().expect("encode");
+            assert_eq!(Request::decode(&bytes).expect("decode"), request);
+        }
+
+        let responses = [
+            Response::Pong,
+            Response::Appended,
+            Response::Granted {
+                token: "token".to_string(),
+                ttl: 30,
+            },
+            Response::Renewed { ttl: 60 },
+            Response::Released,
+            Response::Holders(vec![Holder {
+                name: "refs/heads/main".to_string(),
+                holder: "alice".to_string(),
+                remaining: 12,
+            }]),
+            Response::Bye,
+            Response::Recorded,
+            Response::Watching {
+                started: 1,
+                version: 2,
+            },
+            Response::Dirty {
+                started: 1,
+                version: 2,
+                overflow: false,
+                paths: vec![b"src/lib.rs".to_vec(), b"src/main.rs".to_vec()],
+            },
+            Response::Error("nope".to_string()),
+        ];
+        for response in responses {
+            let bytes = response.encode().expect("encode");
+            assert_eq!(Response::decode(&bytes).expect("decode"), response);
+        }
+    }
+
+    #[test]
+    fn another_protocol_version_is_refused() {
+        let mut block = HeaderBlock::new();
+        block.push("protocol", "2").expect("push");
+        block.push("request", "ping").expect("push");
+        let mut bytes = block.encode();
+        bytes.push(b'\n');
+        assert!(matches!(
+            Request::decode(&bytes),
+            Err(super::Error::UnsupportedVersion(version)) if version == "2"
+        ));
+        assert_eq!(VERSION, "1");
+    }
+
+    #[test]
+    fn an_unknown_request_or_response_is_refused() {
+        let mut block = HeaderBlock::new();
+        block.push("protocol", VERSION).expect("push");
+        block.push("request", "teleport").expect("push");
+        let mut bytes = block.encode();
+        bytes.push(b'\n');
+        assert!(matches!(
+            Request::decode(&bytes),
+            Err(super::Error::Malformed(message)) if message.contains("teleport")
+        ));
+
+        let mut block = HeaderBlock::new();
+        block.push("protocol", VERSION).expect("push");
+        block.push("response", "teleport").expect("push");
+        let mut bytes = block.encode();
+        bytes.push(b'\n');
+        assert!(matches!(
+            Response::decode(&bytes),
+            Err(super::Error::Malformed(message)) if message.contains("teleport")
+        ));
+    }
+}

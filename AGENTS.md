@@ -123,6 +123,10 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   snapshot is taken, and only a stat closes that race. With no trusted file stamps,
   or a directory touched in the scan second, the commit scans instead, because the
   watcher can only add to an index and may not have named a new entry yet.
+- `etymon-transport` owns the wire format: a header block followed by a body, and
+  a decimal-length frame around each message. The daemon re-exports its request
+  and response types, so there is one encoder and one decoder. The wire is never
+  the log: entries are decoded and re-encoded canonically before appending.
 - `etymon-lease` owns the ephemeral lease and claim state. Every mutation carries the
   leader epoch, and `advance` drops every token from the previous term before it
   accepts the new one. Claims are advisory path prefixes and overlap only at path

@@ -8,5 +8,9 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[dependencies]
+etymon-core = { path = "../etymon-core", version = "0.0.0" }
+thiserror = { workspace = true }
+
 [lints]
 workspace = true

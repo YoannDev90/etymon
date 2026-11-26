@@ -392,9 +392,9 @@ covered by a deep-history `fsck` test and by `benches/status.sh`: on 5000 files
 over 100 directories, warm `status` is 46.7 ms and a cold scan is 125.0 ms.
 
 Phase 2 is partly present in the local daemon: one writer, watches, the index
-hand-off, fenced leases and advisory path claims in `etymon-lease` are
-implemented, but replication, transport, remote object storage and authorization
-are not. Phases 3 to 7 remain as described below.
+hand-off, fenced leases and advisory path claims in `etymon-lease`, and the
+framed request/response protocol in `etymon-transport` are implemented, but
+replication, remote object storage and authorization are not. Phases 3 to 7 remain as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the
 `etyemond` daemon. The review screen is implemented, but it is not part of the
