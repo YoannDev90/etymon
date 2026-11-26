@@ -2,6 +2,7 @@
 
 mod cas;
 mod fsck;
+mod gc;
 mod history;
 mod objects;
 mod remote;
@@ -283,6 +284,12 @@ enum Command {
     },
     /// Verify every object, ref and change, and report unreachable objects.
     Fsck,
+    /// Remove objects no ref, reflog, ready branch, change or workspace reaches.
+    Gc {
+        /// Report what would be removed without removing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Serve this repository so other agents can write to it.
     Daemon {
         /// Stop the daemon that is serving this repository.
@@ -398,6 +405,7 @@ fn run() -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev),
         Command::Impact { name, rev } => semantic::impact(&name, &rev),
         Command::Fsck => fsck::run(),
+        Command::Gc { dry_run } => gc::run(dry_run),
         Command::Daemon {
             stop,
             listen,

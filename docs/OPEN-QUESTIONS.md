@@ -90,8 +90,11 @@ are all closed; what remains is design detail to settle as the code lands.
       `409` and `X-Expected-Offset` repairing a lost response. Bearer-token
       scopes now guard `GET`/`HEAD` and `PUT`/`PATCH`/`POST`; the object plane
       still needs TLS termination and a caching policy.
-- [ ] GC: what is a root? How is reachability computed with concurrent writers?
-      What is an epoch, and who advances it?
+- [x] GC roots and concurrent writers. `docs/GC.md` lists the roots, and
+      `.etymon/gc.lock` plus the log writer guard keep collection away from a
+      writer. A missing root is an error.
+- [ ] GC epochs: what is an epoch, who advances it, and where is it persisted?
+      No epoch is persisted yet, so it is not a root today.
 - [ ] Quotas: per agent, per repository, per store.
 - [ ] Backup and restore: what is the unit, and how is a restore verified?
 

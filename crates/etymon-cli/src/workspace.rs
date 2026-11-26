@@ -18,6 +18,7 @@ use crate::{discover, now_seconds};
 
 pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
     let repo = discover()?;
+    let _gc = repo.lock_gc_shared()?;
     let (commit_oid, branch) = resolve(&repo, reference)?;
 
     let Object::Commit(commit) = repo.read_object(commit_oid)? else {

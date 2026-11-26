@@ -4,7 +4,7 @@
 //! object database. The header fixes the format version and the hash algorithm
 //! for the whole repository.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -60,6 +60,9 @@ pub enum Error {
     /// The stats cache is malformed.
     #[error("malformed stats entry: {0}")]
     MalformedStats(String),
+    /// A line of the ready list is malformed.
+    #[error("malformed ready entry {0:?}")]
+    MalformedReady(String),
     /// The object is not a tree.
     #[error("object {0} is not a tree")]
     NotATree(Oid),
@@ -187,6 +190,17 @@ pub struct Ready {
     /// Whether the last attempt to integrate it stopped on a merge conflict, which is
     /// what a reviewer has to look at before anything else.
     pub blocked: bool,
+}
+
+/// A shared or exclusive guard against collection.
+///
+/// Writers hold it shared while they build objects and append the entry that
+/// names them; collection holds it exclusively. This closes the window where a
+/// collector could remove an object that a commit had written but not yet named.
+#[derive(Debug)]
+#[must_use = "the lock is released when the guard is dropped"]
+pub struct GcLock {
+    _file: File,
 }
 
 /// An open repository.
@@ -317,6 +331,18 @@ impl Repo {
     /// file is a note a reviewer left for themselves, and losing the whole list over
     /// one bad line would be worse than losing the line.
     pub fn read_ready(&self) -> Result<Vec<Ready>, Error> {
+        self.read_ready_with(false)
+    }
+
+    /// Reads the ready list, treating a malformed line as an error.
+    ///
+    /// Collection uses this: a line it cannot parse may name a commit that must
+    /// survive, so skipping it would make the collector delete a live root.
+    pub fn read_ready_strict(&self) -> Result<Vec<Ready>, Error> {
+        self.read_ready_with(true)
+    }
+
+    fn read_ready_with(&self, strict: bool) -> Result<Vec<Ready>, Error> {
         let bytes = match fs::read(self.ready_path()) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -325,24 +351,16 @@ impl Repo {
 
         let mut out = Vec::new();
         for line in String::from_utf8_lossy(&bytes).lines() {
-            let Some((oid, rest)) = line.split_once(' ') else {
-                continue;
-            };
-            let Ok(commit) = Oid::from_hex(oid) else {
-                continue;
-            };
-            let (branch, state) = match rest.split_once(' ') {
-                Some((branch, state)) => (branch, state),
-                None => (rest, ""),
-            };
-            if branch.is_empty() {
+            if line.is_empty() {
                 continue;
             }
-            out.push(Ready {
-                commit,
-                branch: branch.to_string(),
-                blocked: state == "blocked",
-            });
+            let Some(ready) = parse_ready_line(line) else {
+                if strict {
+                    return Err(Error::MalformedReady(line.to_string()));
+                }
+                continue;
+            };
+            out.push(ready);
         }
         Ok(out)
     }
@@ -363,6 +381,22 @@ impl Repo {
         Ok(())
     }
 
+    /// Returns the path of the collection guard.
+    #[must_use]
+    pub fn gc_lock_path(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("gc.lock")
+    }
+
+    /// Takes the collection guard shared: collection waits for this writer.
+    pub fn lock_gc_shared(&self) -> Result<GcLock, Error> {
+        GcLock::acquire(self.gc_lock_path(), true)
+    }
+
+    /// Takes the collection guard exclusively: no writer may run during collection.
+    pub fn lock_gc_exclusive(&self) -> Result<GcLock, Error> {
+        GcLock::acquire(self.gc_lock_path(), false)
+    }
+
     /// Returns the object database.
     #[must_use]
     pub fn objects(&self) -> &ObjectDb {
@@ -378,6 +412,43 @@ impl Repo {
     pub fn read_object(&self, oid: Oid) -> Result<Object, Error> {
         Ok(self.objects.read(oid)?)
     }
+}
+
+impl GcLock {
+    fn acquire(path: PathBuf, shared: bool) -> Result<Self, Error> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        if shared {
+            file.lock_shared()?;
+        } else {
+            file.lock()?;
+        }
+        Ok(Self { _file: file })
+    }
+}
+
+fn parse_ready_line(line: &str) -> Option<Ready> {
+    let (oid, rest) = line.split_once(' ')?;
+    let commit = Oid::from_hex(oid).ok()?;
+    let (branch, state) = match rest.split_once(' ') {
+        Some((branch, state)) => (branch, state),
+        None => (rest, ""),
+    };
+    if branch.is_empty() {
+        return None;
+    }
+    Some(Ready {
+        commit,
+        branch: branch.to_string(),
+        blocked: state == "blocked",
+    })
 }
 
 fn now_seconds() -> i64 {

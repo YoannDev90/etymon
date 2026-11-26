@@ -46,6 +46,7 @@ fn projected_state(log: &Log, outbox: &Outbox, offline: bool) -> Result<State> {
 
 fn commit_root(message: &str, branch: Option<&str>, offline: bool) -> Result<()> {
     let repo = discover()?;
+    let _gc = repo.lock_gc_shared()?;
     let mut log = Log::open(repo.log_dir())?;
     let outbox = Outbox::open(repo.outbox_dir())?;
     let state = projected_state(&log, &outbox, offline)?;
@@ -181,6 +182,7 @@ pub fn branch(name: Option<&str>, start: Option<&str>) -> Result<()> {
         return Ok(());
     };
 
+    let _gc = repo.lock_gc_shared()?;
     let ref_name = format!("refs/heads/{name}");
     validate_ref_name(&ref_name)?;
     let target = match start {
@@ -523,6 +525,7 @@ pub fn sync() -> Result<()> {
 
 pub fn integrate(reference: &str, force: bool) -> Result<()> {
     let repo = discover()?;
+    let _gc = repo.lock_gc_shared()?;
     let mut log = Log::open(repo.log_dir())?;
     let workspace = Workspace::find(Path::new("."))?;
 

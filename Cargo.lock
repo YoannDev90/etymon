@@ -415,6 +415,7 @@ dependencies = [
  "etymon-core",
  "etymon-daemon",
  "etymon-diff",
+ "etymon-gc",
  "etymon-log",
  "etymon-refs",
  "etymon-repo",
@@ -478,8 +479,13 @@ dependencies = [
 name = "etymon-gc"
 version = "0.0.0"
 dependencies = [
+ "etymon-client",
  "etymon-core",
+ "etymon-log",
  "etymon-odb",
+ "etymon-refs",
+ "etymon-repo",
+ "etymon-workspace",
  "tempfile",
  "thiserror",
 ]

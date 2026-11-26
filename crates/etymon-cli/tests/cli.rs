@@ -2595,3 +2595,83 @@ fn fsck_reports_head_to_a_missing_ref() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("refs/heads/gone"));
 }
+
+#[test]
+fn gc_dry_run_reports_and_collect_removes_the_same_orphan() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("kept.txt"), b"kept\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    fs::write(root.join("orphan.txt"), b"orphan\n").expect("write");
+    let orphan = stdout(&run(root, &["hash-object", "-w", "orphan.txt"]))
+        .trim()
+        .to_string();
+
+    let dry = run(root, &["gc", "--dry-run"]);
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry = stdout(&dry);
+    assert!(dry.contains(&format!("would remove {orphan}")), "{dry}");
+    assert!(
+        run(root, &["cat-file", "-p", &orphan]).status.success(),
+        "dry run removed the object"
+    );
+
+    let collect = run(root, &["gc"]);
+    assert!(
+        collect.status.success(),
+        "{}",
+        String::from_utf8_lossy(&collect.stderr)
+    );
+    let collect = stdout(&collect);
+    assert!(collect.contains(&format!("removed {orphan}")), "{collect}");
+    assert!(!run(root, &["cat-file", "-p", &orphan]).status.success());
+    assert!(run(root, &["fsck"]).status.success());
+}
+
+#[test]
+fn gc_refuses_while_another_writer_holds_the_log() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"a\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let _writer = etymon_log::Log::open_writer(root.join(".etymon/log")).expect("writer");
+    let refused = run(root, &["gc"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("another writer holds the log"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}
+
+#[test]
+fn gc_refuses_a_missing_root_and_removes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("kept.txt"), b"kept\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    fs::write(root.join("orphan.txt"), b"orphan\n").expect("write");
+    let orphan = stdout(&run(root, &["hash-object", "-w", "orphan.txt"]))
+        .trim()
+        .to_string();
+
+    fs::write(
+        root.join(".etymon/ready"),
+        format!("{} missing\n", Oid::from_bytes([0xab; 32]).to_hex()),
+    )
+    .expect("ready");
+    let refused = run(root, &["gc"]);
+    assert!(!refused.status.success());
+    assert!(
+        run(root, &["cat-file", "-p", &orphan]).status.success(),
+        "a failed collection removed an object"
+    );
+}

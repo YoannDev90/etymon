@@ -37,7 +37,9 @@ pub fn hash_object(stdin: bool, write: bool, path: Option<&Path>) -> Result<()> 
     };
 
     let oid = if write {
-        discover()?.write_object(&Object::Blob(bytes))?
+        let repo = discover()?;
+        let _gc = repo.lock_gc_shared()?;
+        repo.write_object(&Object::Blob(bytes))?
     } else {
         hash_payload(ObjectType::Blob, &bytes)
     };
@@ -76,6 +78,7 @@ pub fn cat_file(raw: &str, type_only: bool, size: bool, pretty: bool) -> Result<
 
 pub fn write_tree(path: &Path) -> Result<()> {
     let repo = discover()?;
+    let _gc = repo.lock_gc_shared()?;
     let root = path.canonicalize()?;
     let changes = diff(&root, None, repo.objects())?;
     let oid = fold(None, &changes, repo.objects())?;
@@ -85,6 +88,7 @@ pub fn write_tree(path: &Path) -> Result<()> {
 
 pub fn commit_tree(raw_tree: &str, raw_parents: &[String], message: &str) -> Result<()> {
     let repo = discover()?;
+    let _gc = repo.lock_gc_shared()?;
     let tree = parse_oid(raw_tree)?;
     let parents = raw_parents
         .iter()

@@ -166,6 +166,11 @@ pub fn run() -> Result<()> {
         }
     }
 
+    // Collection keeps roots fsck's ref/change walk does not name: old reflog
+    // values, workspace overlays and the offline outbox. Use the same policy so
+    // the dangling list and `etymon gc` agree.
+    roots.extend(etymon_gc::roots(&repo, &log)?);
+
     let mut reachable = BTreeSet::new();
     let mut queue: VecDeque<Oid> = roots.into_iter().collect();
     while let Some(oid) = queue.pop_front() {
