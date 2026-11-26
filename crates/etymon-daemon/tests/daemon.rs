@@ -95,6 +95,33 @@ fn concurrent_appends_are_ordered_by_the_daemon() {
 }
 
 #[test]
+fn a_replayed_entry_is_not_written_twice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+
+    let bytes = entry("refs/heads/main", 1).encode().expect("encode");
+    for _ in 0..2 {
+        assert_eq!(
+            call(
+                &socket,
+                &Request::Append {
+                    token: None,
+                    entry: bytes.clone(),
+                },
+            )
+            .expect("append"),
+            Response::Appended
+        );
+    }
+
+    stop(&socket, handle);
+
+    let log = Log::open(Repo::open(dir.path()).expect("open").log_dir()).expect("log");
+    assert_eq!(log.entries().len(), 1);
+    assert_eq!(log.state().sequence, 1);
+}
+
+#[test]
 fn a_lease_keeps_other_holders_out() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (socket, handle) = start(dir.path());

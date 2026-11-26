@@ -394,7 +394,8 @@ over 100 directories, warm `status` is 46.7 ms and a cold scan is 125.0 ms.
 Phase 2 is partly present in the local daemon: one writer, watches, the index
 hand-off, fenced leases and advisory path claims in `etymon-lease`, the framed
 request/response protocol in `etymon-transport`, and mark-and-sweep collection in
-`etymon-gc` are implemented. Leases and claims are reachable from the CLI, but
+`etymon-gc` are implemented. Leases and claims are reachable from the CLI, and
+`etymon-client` has the durable offline buffer with idempotent replay, but
 replication, remote object storage and authorization are not. Phases 3 to 7 remain as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the

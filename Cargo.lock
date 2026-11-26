@@ -396,6 +396,13 @@ dependencies = [
 [[package]]
 name = "etymon-client"
 version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "etymon-log",
+ "etymon-storage",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "etymon-core"

@@ -31,6 +31,11 @@ The sandbox home directory has been reset at least once, which removes
 to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tools
 (`nextest`, `deny`, `audit`, `machete`) compile for several minutes and can wait.
 
+## Open work
+
+Issues track the phase-2 slices that are not done yet: #1 offline commit
+semantics, #2 remote CAS, #3 daemon authorization, #4 `etymon gc` roots.
+
 ## Where the truth lives
 
 - `docs/FORMAT.md` is normative for every byte on disk. Change it before changing

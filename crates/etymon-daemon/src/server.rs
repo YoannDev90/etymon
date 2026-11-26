@@ -4,6 +4,7 @@
 //! log has one writer, so sequences and ref updates are ordered by arrival rather
 //! than by a lock the clients have to get right.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::BufReader;
 use std::os::unix::ffi::OsStrExt;
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use etymon_log::{Entry, Log, Operation};
+use etymon_log::{Entry, EntryId, Log, Operation};
 use etymon_repo::{Index, Repo};
 
 use etymon_lease::{Claims, Leases};
@@ -26,6 +27,7 @@ use crate::watch::{Watcher, Watches};
 #[derive(Debug)]
 pub struct Daemon {
     log: Log,
+    seen: BTreeSet<EntryId>,
     leases: Leases,
     claims: Claims,
     watcher: Option<Watcher>,
@@ -45,8 +47,11 @@ impl Daemon {
                 None
             }
         };
+        let log = Log::open_writer(repo.log_dir())?;
+        let seen = log.entries().iter().map(|entry| entry.id).collect();
         Ok(Self {
-            log: Log::open_writer(repo.log_dir())?,
+            log,
+            seen,
             leases: Leases::new(1),
             claims: Claims::new(1),
             watcher,
@@ -186,6 +191,9 @@ impl Daemon {
             Ok(entry) => entry,
             Err(error) => return Response::Error(error.to_string()),
         };
+        if self.seen.contains(&entry.id) {
+            return Response::Appended;
+        }
 
         for operation in &entry.operations {
             let Operation::RefUpdated { name, .. } = operation else {
@@ -201,8 +209,12 @@ impl Daemon {
         entry.sequence = self.log.state().sequence + 1;
         entry.epoch = entry.epoch.max(self.log.state().epoch.max(1));
 
+        let id = entry.id;
         match self.log.append(entry) {
-            Ok(()) => Response::Appended,
+            Ok(()) => {
+                self.seen.insert(id);
+                Response::Appended
+            }
             Err(error) => Response::Error(error.to_string()),
         }
     }
