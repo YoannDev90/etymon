@@ -433,6 +433,12 @@ dependencies = [
 [[package]]
 name = "etymon-gc"
 version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "etymon-odb",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "etymon-git"

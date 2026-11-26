@@ -123,6 +123,10 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   snapshot is taken, and only a stat closes that race. With no trusted file stamps,
   or a directory touched in the scan second, the commit scans instead, because the
   watcher can only add to an index and may not have named a new entry yet.
+- `etymon-gc` marks from the roots every active epoch can still see and removes
+  what they do not reach. A missing root or child is an error, never a reason to
+  drop an object; `ObjectDb::oids` ignores files that do not have the fanout
+  shape, so a crashed temporary write cannot confuse the sweep.
 - `etymon-transport` owns the wire format: a header block followed by a body, and
   a decimal-length frame around each message. The daemon re-exports its request
   and response types, so there is one encoder and one decoder. The wire is never

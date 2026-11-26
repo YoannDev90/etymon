@@ -97,6 +97,55 @@ impl ObjectDb {
         Ok(oid)
     }
 
+    /// Lists every object in the database, in identifier order.
+    ///
+    /// Files that do not have the two-hex fanout and 62-hex name shape are not
+    /// objects: they are ignored, so a temporary file left by a crash does not
+    /// make the listing fail.
+    pub fn oids(&self) -> Result<Vec<Oid>, Error> {
+        let mut out = Vec::new();
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(error) => return Err(Error::Io(error)),
+        };
+        for fanout in entries {
+            let fanout = fanout?;
+            if !fanout.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(prefix) = fanout.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if prefix.len() != 2 || !prefix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                continue;
+            }
+            for object in fs::read_dir(fanout.path())? {
+                let object = object?;
+                let Some(suffix) = object.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if suffix.len() != 62 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    continue;
+                }
+                if let Ok(oid) = Oid::from_hex(&format!("{prefix}{suffix}")) {
+                    out.push(oid);
+                }
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    /// Removes an object file. Returns false when it was already absent.
+    pub fn remove(&self, oid: Oid) -> Result<bool, Error> {
+        match fs::remove_file(self.path_for(oid)) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(Error::Io(error)),
+        }
+    }
+
     /// Reads an object, verifying it against its identifier.
     pub fn read(&self, oid: Oid) -> Result<Object, Error> {
         let (kind, payload) = self.read_raw(oid)?;
