@@ -380,6 +380,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "etymon-client",
  "etymon-core",
  "etymon-daemon",
  "etymon-diff",
@@ -388,6 +389,7 @@ dependencies = [
  "etymon-repo",
  "etymon-review",
  "etymon-semantic",
+ "etymon-storage",
  "etymon-workspace",
  "libc",
  "tempfile",

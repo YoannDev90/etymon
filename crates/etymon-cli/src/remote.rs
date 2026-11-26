@@ -144,6 +144,9 @@ pub fn record(index: &etymon_repo::Index, watcher: Option<(i64, u64)>) -> Result
 
 /// Appends an entry, through the daemon when one is running.
 pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
+    if log.contains(entry.id) {
+        return Ok(());
+    }
     let Some(socket) = ensure() else {
         // No daemon, so no queue: writers take the segment lock themselves.
         log.append_exclusive(entry)?;

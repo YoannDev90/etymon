@@ -33,8 +33,8 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 
 ## Open work
 
-Issues track the phase-2 slices that are not done yet: #1 offline commit
-semantics, #2 remote CAS, #3 daemon authorization, #4 `etymon gc` roots.
+Issues track the phase-2 slices that are not done yet: #2 remote CAS, #3 daemon
+authorization, #4 `etymon gc` roots. #1 offline commit semantics is implemented.
 
 ## Where the truth lives
 
@@ -124,6 +124,18 @@ semantics, #2 remote CAS, #3 daemon authorization, #4 `etymon gc` roots.
 - Scanning skips anything that is not a regular file or a symlink, so a FIFO cannot
   block a commit, and skips `.etymon` and `.etymon-workspace` at any depth. A
   nested workspace is content of its own, never content of its parent.
+- `etymon-client` holds the offline buffer: one file per entry id, written with
+  `atomic_write` and replayed in UUIDv7 order. The daemon remembers the entry ids
+  it has appended, so replaying a buffered entry is idempotent; a duplicate id
+  returns `Appended` without a second log line.
+- `etymon commit --offline` (or `ETYMON_OFFLINE=1`) writes the objects, syncs the
+  object filesystem, then queues the entry in `.etymon/outbox`; it does not touch
+  the log or the index. `etymon sync` replays the queue through the daemon, or
+  appends locally when there is none, and removes an entry only after it is
+  accepted. A stale ref precondition stops the sync and leaves the entry queued.
+  Online commits refuse while the outbox is non-empty. An offline commit builds
+  on `Outbox::replay`, which skips entries already in the log, so two queued
+  commits chain and a sync that crashed after the append does not duplicate.
 - `etyemond` watches the working tree with inotify and answers `Watching` (its start
   time and version) and `Dirty` (paths touched after a version). The index records
   the pair it was built under; when the pair no longer matches — restarted daemon,

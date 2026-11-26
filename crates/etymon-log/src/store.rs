@@ -141,6 +141,12 @@ impl Log {
         &self.entries
     }
 
+    /// Returns whether an entry with this id is already in the log.
+    #[must_use]
+    pub fn contains(&self, id: crate::EntryId) -> bool {
+        self.entries.iter().any(|entry| entry.id == id)
+    }
+
     /// Returns the state derived from those entries.
     #[must_use]
     pub fn state(&self) -> &State {

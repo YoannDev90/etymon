@@ -3,12 +3,13 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use etymon_client::Outbox;
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_core::tree::EntryMode;
 use etymon_diff::{TextMerge, merge, merge_text};
-use etymon_log::{ChangeId, Entry, EntryId, Log, Operation, validate_ref_name};
+use etymon_log::{ChangeId, Entry, EntryId, Log, Operation, State, validate_ref_name};
 use etymon_refs::Head;
 use etymon_repo::tree_builder::{Change, fold};
 use etymon_repo::worktree::flatten;
@@ -20,16 +21,34 @@ use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
 
 pub(crate) const MAIN: &str = etymon_refs::MAIN;
 
-pub fn commit(message: &str, branch: Option<&str>) -> Result<()> {
+pub fn commit(message: &str, branch: Option<&str>, offline: bool) -> Result<()> {
     match Workspace::find(Path::new("."))? {
-        Some(workspace) => commit_workspace(workspace, message),
-        None => commit_root(message, branch),
+        Some(workspace) => commit_workspace(workspace, message, offline),
+        None => commit_root(message, branch, offline),
     }
 }
 
-fn commit_root(message: &str, branch: Option<&str>) -> Result<()> {
+/// The state an offline commit builds on: the log plus everything still queued.
+///
+/// Online commits refuse to run while the outbox is not empty. Otherwise they
+/// would build on a tip the daemon has not accepted yet and then race the queued
+/// entries, which is exactly the kind of split state the outbox exists to avoid.
+fn projected_state(log: &Log, outbox: &Outbox, offline: bool) -> Result<State> {
+    if offline {
+        return Ok(outbox.replay(log)?);
+    }
+    let queued = outbox.len()?;
+    if queued != 0 {
+        bail!("{queued} offline commit(s) are waiting; run `etymon sync` first");
+    }
+    Ok(log.state().clone())
+}
+
+fn commit_root(message: &str, branch: Option<&str>, offline: bool) -> Result<()> {
     let repo = discover()?;
     let mut log = Log::open(repo.log_dir())?;
+    let outbox = Outbox::open(repo.outbox_dir())?;
+    let state = projected_state(&log, &outbox, offline)?;
 
     let branch = match branch {
         Some(branch) => branch.to_string(),
@@ -40,7 +59,7 @@ fn commit_root(message: &str, branch: Option<&str>) -> Result<()> {
     };
     let ref_name = format!("refs/heads/{branch}");
     validate_ref_name(&ref_name)?;
-    let head = log.state().refs.get(&ref_name).copied();
+    let head = state.refs.get(&ref_name).copied();
     let base_tree = match head {
         Some(commit) => match repo.read_object(commit)? {
             Object::Commit(commit) => Some(commit.tree),
@@ -56,7 +75,11 @@ fn commit_root(message: &str, branch: Option<&str>) -> Result<()> {
 
     // The watcher is asked before the scan, so that anything moving during the
     // scan is reported next time rather than assumed to be in these stamps.
-    let watching = remote::watching(None);
+    let watching = if offline {
+        None
+    } else {
+        remote::watching(None)
+    };
     // A watcher can only add to what the index already knows. With no trusted
     // file stamps there is nothing to add to, and a directory touched in this
     // second may hold a name the watcher has not reported yet: read the tree.
@@ -92,7 +115,9 @@ fn commit_root(message: &str, branch: Option<&str>) -> Result<()> {
     };
 
     if changes.is_empty() {
-        remote::record(&stats, marker)?;
+        if !offline {
+            remote::record(&stats, marker)?;
+        }
         println!("nothing to commit");
         return Ok(());
     }
@@ -115,8 +140,8 @@ fn commit_root(message: &str, branch: Option<&str>) -> Result<()> {
     let entry = Entry {
         id: EntryId::now(),
         actor: actor(),
-        epoch: log.state().epoch.max(1),
-        sequence: log.state().sequence + 1,
+        epoch: state.epoch.max(1),
+        sequence: state.sequence + 1,
         time: now_seconds(),
         operations: vec![
             Operation::ChangeCreated { change, base },
@@ -131,8 +156,14 @@ fn commit_root(message: &str, branch: Option<&str>) -> Result<()> {
             },
         ],
     };
-    remote::append(&mut log, entry)?;
-    remote::record(&stats, marker)?;
+    if offline {
+        etymon_storage::sync_filesystem(repo.objects().root())?;
+        outbox.push(&entry)?;
+        eprintln!("queued {commit_oid}; run `etymon sync`");
+    } else {
+        remote::append(&mut log, entry)?;
+        remote::record(&stats, marker)?;
+    }
     println!("{commit_oid}");
     Ok(())
 }
@@ -292,9 +323,17 @@ fn short(oid: &Oid) -> String {
     }
 }
 
-fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
+fn commit_workspace(mut workspace: Workspace, message: &str, offline: bool) -> Result<()> {
     let root = workspace.root().to_path_buf();
-    let watching = remote::watching(Some(&root));
+    let repo = workspace.repo().clone();
+    let mut log = Log::open(repo.log_dir())?;
+    let outbox = Outbox::open(repo.outbox_dir())?;
+    let state = projected_state(&log, &outbox, offline)?;
+    let watching = if offline {
+        None
+    } else {
+        remote::watching(Some(&root))
+    };
     let dirty = match (watching, workspace.watcher()) {
         (Some((started, _)), Some((known, version))) if started == known => {
             remote::dirty(version, Some(&root)).filter(|(at, _, _)| *at == started)
@@ -308,9 +347,6 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
         }
         None => workspace.prepare_watching(None, watching)?,
     };
-    let repo = workspace.repo().clone();
-    let mut log = Log::open(repo.log_dir())?;
-
     let ref_name = workspace.branch().to_string();
     if ref_name.is_empty() {
         bail!("this workspace is detached; check out a branch first");
@@ -318,12 +354,7 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
     validate_ref_name(&ref_name)?;
 
     let base = workspace.base();
-    let tip = log
-        .state()
-        .refs
-        .get(&ref_name)
-        .copied()
-        .unwrap_or(Oid::ZERO);
+    let tip = state.refs.get(&ref_name).copied().unwrap_or(Oid::ZERO);
 
     let base_tree = match base {
         Oid::ZERO => None,
@@ -423,8 +454,8 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
     let entry = Entry {
         id: EntryId::now(),
         actor: actor(),
-        epoch: log.state().epoch.max(1),
-        sequence: log.state().sequence + 1,
+        epoch: state.epoch.max(1),
+        sequence: state.sequence + 1,
         time: now_seconds(),
         operations: vec![
             Operation::ChangeCreated {
@@ -442,14 +473,51 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
             },
         ],
     };
-    remote::append(&mut log, entry)?;
+    if offline {
+        etymon_storage::sync_filesystem(repo.objects().root())?;
+        outbox.push(&entry)?;
+    } else {
+        remote::append(&mut log, entry)?;
+    }
 
     if moved {
         let previous = base_tree.unwrap_or(fold(None, &PathChanges::new(), repo.objects())?);
         sync_tree(tree, previous, workspace.root(), repo.objects())?;
     }
     workspace.advance(commit_oid)?;
+    if offline {
+        eprintln!("queued {commit_oid}; run `etymon sync`");
+    }
     println!("{commit_oid}");
+    Ok(())
+}
+
+/// Sends queued offline entries to the daemon, removing each one it accepts.
+///
+/// A stale entry stops the sync and stays queued. The daemon's ref precondition is
+/// what decides; the client never guesses that an old tip is close enough.
+pub fn sync() -> Result<()> {
+    let repo = discover()?;
+    let outbox = Outbox::open(repo.outbox_dir())?;
+    if outbox.is_empty()? {
+        println!("nothing to sync");
+        return Ok(());
+    }
+
+    let mut log = Log::open(repo.log_dir())?;
+    let entries = outbox.entries()?;
+    let total = entries.len();
+    let mut synced = 0;
+    for entry in entries {
+        let id = entry.id;
+        remote::append(&mut log, entry).with_context(|| format!("sync entry {id}"))?;
+        outbox.remove(id)?;
+        synced += 1;
+    }
+    println!(
+        "synced {synced} of {total} queued entr{}",
+        if total == 1 { "y" } else { "ies" }
+    );
     Ok(())
 }
 

@@ -122,8 +122,13 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 5. Conflicts and concurrency semantics
 
-- [ ] Can an agent commit offline, and what does "synchronise later" mean
-      precisely?
+- [x] Can an agent commit offline, and what does "synchronise later" mean
+      precisely? Yes: `etymon commit --offline` writes the objects and queues the
+      log entry in `.etymon/outbox`; the local log and refs do not move until
+      `etymon sync` replays the entry. The daemon's ref precondition decides, and
+      a stale entry stays queued and is reported rather than applied or dropped.
+      Online commits refuse while the queue is non-empty, and queued commits
+      build on each other through the projected state.
 - [ ] What is the read consistency model? A snapshot at a log position?
 - [ ] Is there a global "current tip", or only per-branch tips?
 

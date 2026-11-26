@@ -251,6 +251,175 @@ fn branch_creates_and_lists() {
     assert!(String::from_utf8_lossy(&moved.stderr).contains("already exists"));
 }
 
+fn queued_entries(root: &Path) -> usize {
+    fs::read_dir(root.join(".etymon/outbox"))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".entry"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+fn offline_commits_survive_and_sync_in_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let first = run(root, &["commit", "--offline", "-m", "first"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(String::from_utf8_lossy(&first.stderr).contains("queued"));
+    assert_eq!(queued_entries(root), 1);
+
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    let second = run(root, &["commit", "--offline", "-m", "second"]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(queued_entries(root), 2);
+
+    let sync = run(root, &["sync"]);
+    assert!(
+        sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sync.stderr)
+    );
+    assert!(stdout(&sync).contains("synced 2 of 2"));
+    assert_eq!(queued_entries(root), 0);
+
+    let log = run(root, &["log"]);
+    assert!(log.status.success());
+    let text = stdout(&log);
+    assert!(text.contains("first"), "{text}");
+    assert!(text.contains("second"), "{text}");
+}
+
+#[test]
+fn an_online_commit_waits_for_the_outbox() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(
+        run(root, &["commit", "--offline", "-m", "queued"])
+            .status
+            .success()
+    );
+
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    let online = run(root, &["commit", "-m", "online"]);
+    assert!(!online.status.success());
+    assert!(
+        String::from_utf8_lossy(&online.stderr).contains("offline commit"),
+        "{}",
+        String::from_utf8_lossy(&online.stderr)
+    );
+    assert_eq!(queued_entries(root), 1);
+}
+
+#[test]
+fn sync_sends_queued_entries_through_a_daemon() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(
+        run(root, &["commit", "--offline", "-m", "queued"])
+            .status
+            .success()
+    );
+    assert_eq!(queued_entries(root), 1);
+
+    let sync = alone(root, &["sync"]);
+    assert!(
+        sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sync.stderr)
+    );
+    assert!(stdout(&sync).contains("synced 1 of 1"));
+    assert_eq!(queued_entries(root), 0);
+    assert!(stdout(&run(root, &["log"])).contains("queued"));
+}
+
+#[test]
+fn a_workspace_can_commit_offline_twice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"base\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    let work = root.join("work");
+    assert!(run(root, &["checkout", "main", "work"]).status.success());
+
+    fs::write(work.join("a.txt"), b"one\n").expect("write");
+    let first = run(&work, &["commit", "--offline", "-m", "first"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    fs::write(work.join("a.txt"), b"two\n").expect("write");
+    let second = run(&work, &["commit", "--offline", "-m", "second"]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(queued_entries(root), 2);
+
+    let sync = run(&work, &["sync"]);
+    assert!(
+        sync.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sync.stderr)
+    );
+    assert_eq!(queued_entries(root), 0);
+
+    let log = run(root, &["log"]);
+    let text = stdout(&log);
+    assert!(text.contains("first"), "{text}");
+    assert!(text.contains("second"), "{text}");
+    assert!(run(&work, &["status"]).status.success());
+}
+
+#[test]
+fn a_stale_queued_entry_is_reported_and_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(
+        run(root, &["commit", "--offline", "-m", "queued"])
+            .status
+            .success()
+    );
+
+    let tree = stdout(&run(root, &["write-tree"])).trim().to_string();
+    let other = stdout(&run(root, &["commit-tree", &tree, "-m", "other"]))
+        .trim()
+        .to_string();
+    assert!(run(root, &["branch", "main", &other]).status.success());
+
+    let sync = run(root, &["sync"]);
+    assert!(!sync.status.success());
+    let errors = String::from_utf8_lossy(&sync.stderr);
+    assert!(errors.contains("refs/heads/main"), "{errors}");
+    assert_eq!(queued_entries(root), 1);
+
+    let again = run(root, &["sync"]);
+    assert!(!again.status.success());
+    assert_eq!(queued_entries(root), 1);
+}
+
 #[test]
 fn checkout_materialises_a_branch() {
     let dir = tempfile::tempdir().expect("tempdir");

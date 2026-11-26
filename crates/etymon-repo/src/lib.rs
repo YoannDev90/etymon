@@ -289,6 +289,12 @@ impl Repo {
         Self::metadata_dir(&self.root).join("log")
     }
 
+    /// Returns the directory holding entries an offline client queued.
+    #[must_use]
+    pub fn outbox_dir(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("outbox")
+    }
+
     /// Path of the local symbolic `HEAD`.
     #[must_use]
     pub fn head_path(&self) -> PathBuf {

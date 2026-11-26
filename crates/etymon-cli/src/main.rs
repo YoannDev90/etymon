@@ -131,7 +131,12 @@ enum Command {
         /// Branch to advance; defaults to the branch HEAD follows.
         #[arg(short = 'b', long)]
         branch: Option<String>,
+        /// Queue the commit instead of appending it now.
+        #[arg(long)]
+        offline: bool,
     },
+    /// Send queued offline commits to the daemon.
+    Sync,
     /// Create a branch, or list them.
     Branch {
         /// Branch name.
@@ -285,7 +290,16 @@ fn run() -> Result<()> {
             parents,
             message,
         } => objects::commit_tree(&tree, &parents, &message),
-        Command::Commit { message, branch } => history::commit(&message, branch.as_deref()),
+        Command::Commit {
+            message,
+            branch,
+            offline,
+        } => history::commit(
+            &message,
+            branch.as_deref(),
+            offline || std::env::var_os("ETYMON_OFFLINE").is_some(),
+        ),
+        Command::Sync => history::sync(),
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
         Command::Log { oid } => history::log(oid.as_deref()),
         Command::Reflog { reference } => history::reflog(reference.as_deref()),

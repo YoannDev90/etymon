@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use etymon_log::{Entry, EntryId};
+use etymon_log::{Entry, EntryId, Log, State};
 
 /// Errors from the offline buffer.
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +74,26 @@ impl Outbox {
             entries.push(Entry::decode(&fs::read(path)?)?);
         }
         Ok(entries)
+    }
+
+    /// Applies the queued entries the log does not already have.
+    ///
+    /// This is how an offline commit sees the work queued before it: the local log
+    /// still ends at the last entry the daemon accepted, while the outbox carries
+    /// the ref updates that have not reached it yet. An entry that is already in
+    /// the log is skipped, so a sync that crashed between the append and the
+    /// removal does not make the queue replay itself twice.
+    pub fn replay(&self, log: &Log) -> Result<State, Error> {
+        let mut state = log.state().clone();
+        for mut entry in self.entries()? {
+            if log.contains(entry.id) {
+                continue;
+            }
+            entry.sequence = state.sequence + 1;
+            entry.epoch = entry.epoch.max(state.epoch.max(1));
+            state.apply(&entry)?;
+        }
+        Ok(state)
     }
 
     /// Returns the oldest queued entry, if any.
@@ -238,6 +258,69 @@ mod tests {
         let outbox = Outbox::open(dir.path()).expect("open");
         fs::write(dir.path().join(".etymon-tmp-1-2"), b"half").expect("write");
         assert_eq!(outbox.len().expect("len"), 0);
+    }
+
+    #[test]
+    fn replay_projects_queued_ref_updates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outbox = Outbox::open(dir.path().join("outbox")).expect("open");
+        outbox.push(&entry(1, "alice")).expect("push");
+        let mut second = entry(2, "alice");
+        if let Operation::RefUpdated { old, .. } = &mut second.operations[0] {
+            *old = Oid::from_bytes([1; 32]);
+        }
+        outbox.push(&second).expect("push");
+        let log = Log::open(dir.path().join("log")).expect("log");
+
+        let state = outbox.replay(&log).expect("replay");
+        assert_eq!(state.sequence, 2);
+        assert_eq!(
+            state.refs.get("refs/heads/main"),
+            Some(&Oid::from_bytes([2; 32]))
+        );
+    }
+
+    #[test]
+    fn replay_reports_a_stale_ref_precondition() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outbox = Outbox::open(dir.path().join("outbox")).expect("open");
+        outbox.push(&entry(1, "alice")).expect("push");
+        outbox.push(&entry(2, "alice")).expect("push");
+        let mut log = Log::open(dir.path().join("log")).expect("log");
+        let mut applied = entry(9, "bob");
+        applied.sequence = 1;
+        applied.epoch = 1;
+        log.append(applied).expect("append");
+
+        assert!(matches!(
+            outbox.replay(&log),
+            Err(Error::Log(etymon_log::Error::RefMismatch { .. }))
+        ));
+    }
+
+    #[test]
+    fn replay_skips_an_entry_already_in_the_log() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outbox = Outbox::open(dir.path().join("outbox")).expect("open");
+        let first = entry(1, "alice");
+        outbox.push(&first).expect("push");
+        let mut second = entry(2, "alice");
+        if let Operation::RefUpdated { old, .. } = &mut second.operations[0] {
+            *old = Oid::from_bytes([1; 32]);
+        }
+        outbox.push(&second).expect("push");
+        let mut log = Log::open(dir.path().join("log")).expect("log");
+        let mut applied = first.clone();
+        applied.sequence = 1;
+        applied.epoch = 1;
+        log.append(applied).expect("append");
+
+        let state = outbox.replay(&log).expect("replay");
+        assert_eq!(state.sequence, 2);
+        assert_eq!(
+            state.refs.get("refs/heads/main"),
+            Some(&Oid::from_bytes([2; 32]))
+        );
     }
 
     #[test]
