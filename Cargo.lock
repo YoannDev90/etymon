@@ -398,10 +398,6 @@ name = "etymon-client"
 version = "0.0.0"
 
 [[package]]
-name = "etymon-control"
-version = "0.0.0"
-
-[[package]]
 name = "etymon-core"
 version = "0.0.0"
 dependencies = [
@@ -416,6 +412,7 @@ name = "etymon-daemon"
 version = "0.0.0"
 dependencies = [
  "etymon-core",
+ "etymon-lease",
  "etymon-log",
  "etymon-repo",
  "inotify",
@@ -447,6 +444,10 @@ version = "0.0.0"
 [[package]]
 name = "etymon-lease"
 version = "0.0.0"
+dependencies = [
+ "etymon-core",
+ "thiserror",
+]
 
 [[package]]
 name = "etymon-log"

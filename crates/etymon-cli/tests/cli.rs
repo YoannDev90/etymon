@@ -1583,7 +1583,7 @@ fn review_opens_on_what_the_change_reaches() {
     .expect("write");
     assert!(run(root, &["commit", "-m", "two"]).status.success());
 
-    let screen = stdout(&run(root, &["review", "before", "main", "--once"]));
+    let screen = stdout(&run(root, &["review", "before", "--once"]));
     assert!(screen.contains("Impact"), "{screen}");
     assert!(screen.contains("modified function parse"), "{screen}");
     // The caller, one step away, then the test that calls the caller.

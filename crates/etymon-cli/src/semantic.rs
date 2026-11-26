@@ -458,7 +458,7 @@ pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&st
     let mut chosen = view;
     let (mut from, mut to) = match (old, new) {
         (Some(old), Some(new)) => (old.to_string(), new.to_string()),
-        (Some(old), None) => (old.to_string(), MAIN.to_string()),
+        (Some(old), None) => (old.to_string(), "HEAD".to_string()),
         (None, _) => match queue.first() {
             Some(candidate) => (candidate.from.clone(), candidate.to.clone()),
             None => bail!("nothing is waiting to be read"),

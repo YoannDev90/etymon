@@ -17,8 +17,9 @@ use etymon_repo::{Index, Repo};
 
 use crate::Error;
 use crate::frame;
-use crate::lease::Leases;
-use crate::protocol::{Request, Response};
+use etymon_lease::Leases;
+
+use crate::protocol::{Holder, Request, Response};
 use crate::watch::{Watcher, Watches};
 
 /// A repository held by one writer.
@@ -45,7 +46,7 @@ impl Daemon {
         };
         Ok(Self {
             log: Log::open_writer(repo.log_dir())?,
-            leases: Leases::default(),
+            leases: Leases::new(1),
             watcher,
             workspaces: Watches::new(),
             index: repo.index_path(),
@@ -59,23 +60,41 @@ impl Daemon {
             Request::Ping => Response::Pong,
             Request::Append { token, entry } => self.append(token, &entry),
             Request::Acquire { name, holder, ttl } => {
-                match self.leases.acquire(&name, &holder, ttl) {
-                    Some((token, ttl)) => Response::Granted { token, ttl },
-                    None => Response::Error(format!("{name} is already leased")),
+                let epoch = self.leases.epoch();
+                match self.leases.acquire(epoch, &name, &holder, ttl) {
+                    Ok(grant) => Response::Granted {
+                        token: grant.token,
+                        ttl: grant.ttl,
+                    },
+                    Err(error) => Response::Error(error.to_string()),
                 }
             }
-            Request::Renew { token, ttl } => match self.leases.renew(&token, ttl) {
-                Some(ttl) => Response::Renewed { ttl },
-                None => Response::Error("unknown or expired lease".to_string()),
-            },
+            Request::Renew { token, ttl } => {
+                let epoch = self.leases.epoch();
+                match self.leases.renew(epoch, &token, ttl) {
+                    Ok(ttl) => Response::Renewed { ttl },
+                    Err(error) => Response::Error(error.to_string()),
+                }
+            }
             Request::Release { token } => {
-                if self.leases.release(&token) {
-                    Response::Released
-                } else {
-                    Response::Error("unknown or expired lease".to_string())
+                let epoch = self.leases.epoch();
+                match self.leases.release(epoch, &token) {
+                    Ok(true) => Response::Released,
+                    Ok(false) => Response::Error("unknown or expired lease".to_string()),
+                    Err(error) => Response::Error(error.to_string()),
                 }
             }
-            Request::Holders => Response::Holders(self.leases.holders()),
+            Request::Holders => Response::Holders(
+                self.leases
+                    .holders()
+                    .into_iter()
+                    .map(|lease| Holder {
+                        name: lease.name,
+                        holder: lease.holder,
+                        remaining: lease.remaining,
+                    })
+                    .collect(),
+            ),
             Request::Record { stamps, watcher } => match self.record(&stamps, watcher) {
                 Ok(()) => Response::Recorded,
                 Err(error) => Response::Error(error.to_string()),

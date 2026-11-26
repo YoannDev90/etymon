@@ -6,7 +6,7 @@ Repository knowledge for future sessions. Keep it short and current.
 
 `etymon` is a version control system that understands code, built for humans and
 for many parallel agents. Two binaries: `etymon` (CLI, `etymon-cli`) and
-`etymond` (daemon, `etymon-control`). Rust workspace, edition 2024.
+`etyemond` (daemon, `etymon-daemon`). Rust workspace, edition 2024.
 
 ## Build and test
 
@@ -123,6 +123,11 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   snapshot is taken, and only a stat closes that race. With no trusted file stamps,
   or a directory touched in the scan second, the commit scans instead, because the
   watcher can only add to an index and may not have named a new entry yet.
+- `etymon-lease` owns the ephemeral lease and claim state. Every mutation carries the
+  leader epoch, and `advance` drops every token from the previous term before it
+  accepts the new one. Claims are advisory path prefixes and overlap only at path
+  component boundaries. The local daemon runs one fixed epoch until replication
+  gives it a term to advance.
 - The daemon owns `.etymon/index`: clients send stamps with `Record`, and only the
   daemon writes the file, because only it can attest the watcher marker the stamps
   were taken under. Because of that, a commit starts a daemon when it finds none
@@ -145,9 +150,9 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   at a root syncs once, after every ready branch merged.
 - Ref names are checked before they reach the log (`etymon_log::validate_ref_name`)
   and again on decode; a name with a space once wrote a line the next replay could
-  not read. `etymon-control` builds the stub `etymond`; the daemon binary is
-  `etyemond` from `etymon-daemon`. `status` at the root reports the root against
-  the branch `HEAD` follows, because the root has no workspace state.
+  not read. The daemon binary is `etyemond` from `etymon-daemon`. `status` at the
+  root reports the root against the branch `HEAD` follows, because the root has no
+  workspace state.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

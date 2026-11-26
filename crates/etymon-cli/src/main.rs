@@ -173,7 +173,7 @@ enum Command {
     Review {
         /// Older revision; with none, the queue of branches opens.
         old: Option<String>,
-        /// Newer revision, `main` when only one is given.
+        /// Newer revision; `HEAD` when only one is given.
         new: Option<String>,
         /// Draw one frame and print it, instead of taking over the terminal.
         #[arg(long)]
