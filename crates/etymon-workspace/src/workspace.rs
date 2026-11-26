@@ -155,8 +155,32 @@ impl Workspace {
         dirty: Option<&BTreeSet<Vec<u8>>>,
         watcher: Option<(i64, u64)>,
     ) -> Result<Status, Error> {
+        let status = self.prepare_watching(dirty, watcher)?;
+        self.persist()?;
+        Ok(status)
+    }
+
+    /// Computes a record and keeps it in memory, without writing it to disk.
+    ///
+    /// `commit_workspace` uses this before appending the log entry: a commit that
+    /// is refused must leave no overlay behind, or the next attempt would see the
+    /// work as already recorded and commit nothing.
+    pub fn prepare_watching(
+        &mut self,
+        dirty: Option<&BTreeSet<Vec<u8>>>,
+        watcher: Option<(i64, u64)>,
+    ) -> Result<Status, Error> {
         let now = now_seconds();
         let known = self.stamps.trusted_before(now);
+        // A watcher can only add to what the index already knows. With no trusted
+        // file stamps there is nothing to add to, and a directory touched in this
+        // second may hold a name the watcher has not reported yet: read the tree.
+        let recent_dir = self.stamps.dirs().values().any(|stamp| stamp.mtime >= now);
+        let dirty = if recent_dir {
+            None
+        } else {
+            dirty.filter(|_| !known.files().is_empty())
+        };
         let mut paths = BTreeSet::new();
         let dirty = dirty.map(|dirty| {
             paths.clone_from(dirty);
@@ -175,8 +199,12 @@ impl Workspace {
         self.overlay.replace(scanned.entries);
         self.stamps = scanned.stamps;
         self.stamps.set_watcher(watcher);
-        self.persist()?;
         Ok(scanned.status)
+    }
+
+    /// Writes the current overlay and stamps without changing the base.
+    pub fn save(&self) -> Result<(), Error> {
+        self.persist()
     }
 
     /// Returns the watch the stamps were taken under, if any.

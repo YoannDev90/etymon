@@ -93,17 +93,24 @@ fn fold_inner(
         }
     }
 
-    for (name, _) in &direct {
-        if nested.contains_key(*name) {
-            return Err(Error::PathConflict((*name).clone()));
-        }
-    }
-
     for (name, change) in direct {
         match change {
             Change::Put { oid, mode } => {
                 if *mode == EntryMode::Tree {
                     return Err(Error::PathConflict(name.clone()));
+                }
+                // A direct put replaces whatever was at `name`, including a
+                // subtree. Changes under that old subtree are no longer part of
+                // the result; a put under it would make `name` both a file and a
+                // directory in the same change set, which is a conflict.
+                if let Some(sub) = nested.get(name) {
+                    if sub
+                        .values()
+                        .any(|change| matches!(change, Change::Put { .. }))
+                    {
+                        return Err(Error::PathConflict(name.clone()));
+                    }
+                    nested.remove(name);
                 }
                 entries.insert(
                     name.clone(),
@@ -115,6 +122,8 @@ fn fold_inner(
                 );
             }
             Change::Delete => {
+                // A delete plus changes below it is a file (or directory) being
+                // replaced by a directory; the nested fold starts from nothing.
                 entries.remove(name);
             }
         }

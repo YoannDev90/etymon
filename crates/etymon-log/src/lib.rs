@@ -14,6 +14,42 @@ pub use id::{ChangeId, EntryId, Id128};
 pub use state::{ChangeState, State};
 pub use store::Log;
 
+/// Validates a full ref name.
+///
+/// The grammar is deliberately close to Git's: `refs/` followed by path
+/// components that are non-empty, do not start with `.`, do not end with
+/// `.lock`, and contain none of the characters that make a log line or a shell
+/// script ambiguous. A central check keeps a bad name out of the log, where it
+/// would otherwise produce a line no reader can parse.
+pub fn validate_ref_name(name: &str) -> Result<(), Error> {
+    let invalid = || Error::InvalidRefName(name.to_string());
+    if name.is_empty() || name.len() > 1024 || !name.starts_with("refs/") {
+        return Err(invalid());
+    }
+    if name.ends_with('/') || name.contains("//") || name == "@" || name.contains("..") {
+        return Err(invalid());
+    }
+    if name.contains("@{") {
+        return Err(invalid());
+    }
+    for character in name.chars() {
+        if character.is_control()
+            || matches!(
+                character,
+                ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '\u{7f}'
+            )
+        {
+            return Err(invalid());
+        }
+    }
+    for component in name.split('/') {
+        if component.is_empty() || component.starts_with('.') || component.ends_with(".lock") {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 /// Errors from the log.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -67,6 +103,9 @@ pub enum Error {
         /// Current value.
         found: etymon_core::oid::Oid,
     },
+    /// A ref name is not in the canonical grammar.
+    #[error("invalid ref name {0:?}")]
+    InvalidRefName(String),
     /// A header block is malformed.
     #[error(transparent)]
     Core(#[from] etymon_core::Error),

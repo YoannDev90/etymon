@@ -1879,3 +1879,240 @@ fn an_edit_and_an_append_do_not_stop_the_integration() {
         b"fn parse() -> usize {\n    2\n}\n\nfn extra() -> usize {\n    4\n}\n"
     );
 }
+
+#[test]
+fn status_reports_the_repository_root_against_main() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    let modified = stdout(&run(root, &["status"]));
+    assert!(modified.contains("M a.txt"), "{modified}");
+
+    fs::write(root.join("b.txt"), b"new\n").expect("write");
+    let added = stdout(&run(root, &["status"]));
+    assert!(added.contains("A b.txt"), "{added}");
+
+    fs::remove_file(root.join("a.txt")).expect("remove");
+    let deleted = stdout(&run(root, &["status"]));
+    assert!(deleted.contains("D a.txt"), "{deleted}");
+}
+
+#[test]
+fn a_refused_workspace_commit_can_be_retried_with_the_lease() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+    assert!(run(root, &["checkout", "alice", "work"]).status.success());
+    let work = root.join("work");
+
+    let daemon = start_daemon(root);
+    let token = stdout(&run(
+        root,
+        &["lease", "acquire", "refs/heads/alice", "--holder", "alice"],
+    ))
+    .trim()
+    .to_string();
+    assert!(!token.is_empty());
+
+    fs::write(work.join("a.txt"), b"two\n").expect("write");
+    let refused = run(&work, &["commit", "-m", "blocked"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("leased"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    let allowed = run_with_lease(&work, &token, &["commit", "-m", "allowed"]);
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    assert!(
+        !stdout(&allowed).contains("nothing to commit"),
+        "{}",
+        stdout(&allowed)
+    );
+
+    assert!(run(root, &["checkout", "alice", "copy"]).status.success());
+    assert_eq!(
+        fs::read_to_string(root.join("copy/a.txt")).expect("read"),
+        "two\n"
+    );
+
+    drop(daemon);
+}
+
+#[test]
+fn integrate_fast_forwards_at_the_root_and_updates_the_worktree() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+    assert!(run(root, &["checkout", "feature", "work"]).status.success());
+
+    fs::write(root.join("work/a.txt"), b"two\n").expect("write");
+    assert!(
+        run(root.join("work").as_path(), &["commit", "-m", "feature"])
+            .status
+            .success()
+    );
+
+    let integrated = run(root, &["integrate", "feature"]);
+    assert!(
+        integrated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&integrated.stderr)
+    );
+
+    let again = run(root, &["commit", "-m", "nothing should remain"]);
+    assert!(again.status.success());
+    assert!(
+        stdout(&again).contains("nothing to commit"),
+        "{}",
+        stdout(&again)
+    );
+
+    assert!(run(root, &["checkout", "main", "copy"]).status.success());
+    assert_eq!(
+        fs::read_to_string(root.join("copy/a.txt")).expect("read"),
+        "two\n",
+        "the root worktree still held the old file"
+    );
+}
+
+#[test]
+fn integrate_all_refuses_a_workspace_on_another_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+    assert!(run(root, &["branch", "other"]).status.success());
+    assert!(run(root, &["checkout", "feature", "work"]).status.success());
+    assert!(run(root, &["approve", "other"]).status.success());
+
+    let all = run(root.join("work").as_path(), &["integrate", "--all"]);
+    assert!(!all.status.success());
+    assert!(
+        String::from_utf8_lossy(&all.stderr).contains("merges into main"),
+        "{}",
+        String::from_utf8_lossy(&all.stderr)
+    );
+}
+
+#[test]
+fn a_branch_name_with_a_space_is_refused_without_touching_the_log() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+
+    let bad = run(root, &["branch", "foo bar"]);
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("invalid ref name"),
+        "{}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+
+    assert!(run(root, &["log"]).status.success());
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    assert!(run(root, &["commit", "-m", "after"]).status.success());
+}
+
+#[test]
+fn a_file_can_be_replaced_by_a_directory_and_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a"), b"file\n").expect("write");
+    assert!(run(root, &["commit", "-m", "file"]).status.success());
+
+    fs::remove_file(root.join("a")).expect("remove");
+    fs::create_dir(root.join("a")).expect("mkdir");
+    fs::write(root.join("a/b"), b"child\n").expect("write");
+    let as_dir = run(root, &["commit", "-m", "directory"]);
+    assert!(
+        as_dir.status.success(),
+        "{}",
+        String::from_utf8_lossy(&as_dir.stderr)
+    );
+    assert!(
+        run(root, &["checkout", "main", "copy-dir"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("copy-dir/a/b")).expect("read"),
+        "child\n"
+    );
+
+    fs::remove_dir_all(root.join("a")).expect("remove");
+    fs::write(root.join("a"), b"file again\n").expect("write");
+    let as_file = run(root, &["commit", "-m", "file again"]);
+    assert!(
+        as_file.status.success(),
+        "{}",
+        String::from_utf8_lossy(&as_file.stderr)
+    );
+    assert!(
+        run(root, &["checkout", "main", "copy-file"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("copy-file/a")).expect("read"),
+        "file again\n"
+    );
+}
+
+#[test]
+fn a_nested_workspace_is_not_committed_by_its_parent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["checkout", "main", "work"]).status.success());
+
+    let daemon = start_daemon(root);
+    fs::write(root.join("work/secret.txt"), b"private\n").expect("write");
+    fs::write(root.join("b.txt"), b"new\n").expect("write");
+    std::thread::sleep(Duration::from_millis(200));
+
+    let committed = run(root, &["commit", "-m", "parent"]);
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+
+    assert!(run(root, &["checkout", "main", "copy"]).status.success());
+    assert!(root.join("copy/b.txt").is_file());
+    assert!(
+        !root.join("copy/work").exists(),
+        "the parent committed its child workspace"
+    );
+
+    drop(daemon);
+}

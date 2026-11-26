@@ -1,6 +1,6 @@
 //! Workspace behaviour.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, SystemTime};
@@ -282,6 +282,63 @@ fn a_corrupt_stats_file_costs_a_scan_and_nothing_else() {
     assert!(workspace.status().expect("status").is_empty());
     let status = workspace.record().expect("record");
     assert!(status.is_empty());
+}
+
+#[test]
+fn a_new_file_in_a_recent_directory_is_seen_without_a_dirty_path() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+    let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+    workspace.record().expect("record");
+
+    fs::write(work.join("b.txt"), b"new\n").expect("write");
+    // The directory is too recent to trust. The watcher may not have reported
+    // b.txt yet, so the record has to list the directory itself.
+    fs::File::open(&work)
+        .expect("open")
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .expect("set mtime");
+
+    let empty = BTreeSet::new();
+    let status = workspace
+        .record_watching(Some(&empty), Some((1_700_000_000, 1)))
+        .expect("record");
+    assert!(
+        status.added.contains(&b"b.txt".to_vec()),
+        "{:?}",
+        status.added
+    );
+}
+
+#[test]
+fn a_prepared_record_is_not_written_until_it_is_saved() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let commit_tree = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => commit.tree,
+        _ => unreachable!(),
+    };
+    materialize(commit_tree, &work, repo.objects()).expect("materialize");
+    let mut workspace = Workspace::create(&repo, &work, commit, "refs/heads/main").expect("create");
+
+    fs::write(work.join("a.txt"), b"changed\n").expect("write");
+    workspace.prepare_watching(None, None).expect("prepare");
+    assert!(!workspace.changes().is_empty());
+
+    let reloaded = Workspace::find(&work).expect("find").expect("workspace");
+    assert!(
+        reloaded.changes().is_empty(),
+        "a refused commit left its overlay behind"
+    );
+
+    workspace.save().expect("save");
+    let reloaded = Workspace::find(&work).expect("find").expect("workspace");
+    assert!(!reloaded.changes().is_empty());
 }
 
 #[test]

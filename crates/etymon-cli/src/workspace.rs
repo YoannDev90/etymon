@@ -1,5 +1,6 @@
 //! Materialising a commit into a directory, and inspecting a workspace.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -8,9 +9,11 @@ use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_repo::materialize;
-use etymon_workspace::Workspace;
+use etymon_repo::tree_builder::Change;
+use etymon_repo::worktree::{diff_reusing, flatten};
+use etymon_workspace::{Stats, Status, Workspace};
 
-use crate::discover;
+use crate::{discover, now_seconds};
 
 pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
     let repo = discover()?;
@@ -38,10 +41,48 @@ pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
 
 pub fn status() -> Result<()> {
     let Some(workspace) = Workspace::find(Path::new("."))? else {
-        bail!("not inside a workspace");
+        return root_status();
     };
 
     let status = workspace.status()?;
+    print_status(&status);
+    Ok(())
+}
+
+/// Reports the repository's own directory against the main branch.
+fn root_status() -> Result<()> {
+    let repo = discover()?;
+    let log = Log::open(repo.log_dir())?;
+    let base = log.state().refs.get(crate::history::MAIN).copied();
+    let base_tree = match base {
+        Some(commit) => match repo.read_object(commit)? {
+            Object::Commit(commit) => Some(commit.tree),
+            _ => bail!("{commit} is not a commit"),
+        },
+        None => None,
+    };
+
+    let now = now_seconds();
+    let known = Stats::read(&repo.index_path()).trusted_before(now);
+    let (changes, _scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
+    let base_files = match base_tree {
+        Some(tree) => flatten(tree, repo.objects())?,
+        None => BTreeMap::new(),
+    };
+
+    let mut status = Status::default();
+    for (path, change) in changes {
+        match change {
+            Change::Put { .. } if base_files.contains_key(&path) => status.modified.push(path),
+            Change::Put { .. } => status.added.push(path),
+            Change::Delete => status.deleted.push(path),
+        }
+    }
+    print_status(&status);
+    Ok(())
+}
+
+fn print_status(status: &Status) {
     for path in &status.added {
         println!("A {}", String::from_utf8_lossy(path));
     }
@@ -54,7 +95,6 @@ pub fn status() -> Result<()> {
     if status.is_empty() {
         println!("clean");
     }
-    Ok(())
 }
 
 pub fn resolve(repo: &etymon_repo::Repo, reference: &str) -> Result<(Oid, String)> {

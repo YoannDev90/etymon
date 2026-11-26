@@ -182,7 +182,7 @@ pub fn scan_files_reusing(
     known: &Index,
 ) -> Result<Scan, Error> {
     let mut scan = Scan::default();
-    walk(root, &[], store, known, &mut scan, true)?;
+    walk(root, &[], store, known, &mut scan)?;
     Ok(scan)
 }
 
@@ -192,7 +192,6 @@ fn walk(
     store: &dyn ObjectStore,
     known: &Index,
     scan: &mut Scan,
-    top: bool,
 ) -> Result<(), Error> {
     let metadata = fs::symlink_metadata(dir)?;
     let stamp = DirStamp::from_metadata(&metadata);
@@ -206,7 +205,7 @@ fn walk(
     scan.index.insert_dir(relative.to_vec(), stamp);
 
     for name in names {
-        if top && name == b".etymon" {
+        if name == b".etymon" {
             continue;
         }
         // The marker names a workspace; it is metadata, not content.
@@ -221,17 +220,14 @@ fn walk(
             if full.join(MARKER).is_file() {
                 continue;
             }
-            walk(&full, &child, store, known, scan, false)?;
+            walk(&full, &child, store, known, scan)?;
             continue;
         }
 
-        let mode = if metadata.file_type().is_symlink() {
-            EntryMode::Symlink
-        } else if metadata.permissions().mode() & 0o111 != 0 {
-            EntryMode::Executable
-        } else {
-            EntryMode::File
-        };
+        let mode = mode_of(&metadata);
+        if !metadata.file_type().is_symlink() && !metadata.is_file() {
+            continue;
+        }
 
         let oid = match known.files().get(&child) {
             Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
@@ -290,12 +286,18 @@ pub fn scan_files_watching(
         files: known
             .files()
             .iter()
+            .filter(|(path, _)| !ignored(root, path))
             .map(|(path, stamp)| (path.clone(), (stamp.oid, stamp.mode)))
             .collect(),
         index: known.clone(),
         listed: 0,
         read: 0,
     };
+    for path in known.files().keys() {
+        if ignored(root, path) {
+            scan.index.remove_file(path);
+        }
+    }
 
     let mut candidates: BTreeSet<Vec<u8>> = BTreeSet::new();
     for path in dirty {
@@ -309,11 +311,43 @@ pub fn scan_files_watching(
         candidates.extend(under.cloned());
     }
 
+    // The watcher is an optimisation, not a proof: an event that has not reached
+    // the thread yet is not in `dirty`. Stat the files the index knows about, so a
+    // missed change to an existing file is still read. This costs one stat per
+    // known file, never a read.
+    for (path, stamp) in known.files() {
+        if candidates.contains(path) || ignored(root, path) {
+            continue;
+        }
+        let full = root.join(OsStr::from_bytes(path));
+        let changed = match fs::symlink_metadata(&full) {
+            Ok(metadata) => {
+                metadata.is_dir()
+                    || (!metadata.file_type().is_symlink() && !metadata.is_file())
+                    || !stamp.matches(&metadata, mode_of(&metadata))
+            }
+            Err(_) => true,
+        };
+        if changed {
+            candidates.insert(path.clone());
+        }
+    }
+
     for path in candidates {
+        if ignored(root, &path) {
+            scan.files.remove(&path);
+            scan.index.remove_file(&path);
+            continue;
+        }
         let full = root.join(OsStr::from_bytes(&path));
         let metadata = match fs::symlink_metadata(&full) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 scan.files.remove(&path);
                 scan.index.remove_file(&path);
                 continue;
@@ -321,16 +355,17 @@ pub fn scan_files_watching(
             Err(error) => return Err(Error::Io(error)),
         };
         if metadata.is_dir() {
+            scan.files.remove(&path);
+            scan.index.remove_file(&path);
+            continue;
+        }
+        if !metadata.file_type().is_symlink() && !metadata.is_file() {
+            scan.files.remove(&path);
+            scan.index.remove_file(&path);
             continue;
         }
 
-        let mode = if metadata.file_type().is_symlink() {
-            EntryMode::Symlink
-        } else if metadata.permissions().mode() & 0o111 != 0 {
-            EntryMode::Executable
-        } else {
-            EntryMode::File
-        };
+        let mode = mode_of(&metadata);
 
         let oid = match known.files().get(&path) {
             Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
@@ -359,6 +394,41 @@ pub fn scan_files_watching(
         scan.files.insert(path, (oid, mode));
     }
     Ok(scan)
+}
+
+fn mode_of(metadata: &fs::Metadata) -> EntryMode {
+    if metadata.file_type().is_symlink() {
+        EntryMode::Symlink
+    } else if metadata.permissions().mode() & 0o111 != 0 {
+        EntryMode::Executable
+    } else {
+        EntryMode::File
+    }
+}
+
+/// Whether `path` is repository or workspace metadata rather than content.
+///
+/// A watcher path is relative to the tree root. `.etymon` is skipped at any depth
+/// so a nested repository's state is not committed, and every directory carrying a
+/// workspace marker is skipped with its subtree.
+fn ignored(root: &Path, path: &[u8]) -> bool {
+    if path
+        .split(|&byte| byte == b'/')
+        .any(|part| part == b".etymon")
+    {
+        return true;
+    }
+    if path == MARKER.as_bytes() {
+        return true;
+    }
+    let mut full = root.to_path_buf();
+    for part in path.split(|&byte| byte == b'/') {
+        full.push(OsStr::from_bytes(part));
+        if full.join(MARKER).is_file() {
+            return true;
+        }
+    }
+    false
 }
 
 fn entry_path(dir: &[u8], name: &[u8]) -> Vec<u8> {

@@ -125,6 +125,56 @@ fn emptying_a_directory_removes_it() {
 }
 
 #[test]
+fn a_file_can_be_replaced_by_a_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+
+    let old = blob(&repo, b"old\n");
+    let child = blob(&repo, b"child\n");
+    let mut base_changes = PathChanges::new();
+    base_changes.insert(b"a".to_vec(), put(old));
+    let base = fold(None, &base_changes, repo.objects()).expect("fold");
+
+    let mut changes = PathChanges::new();
+    changes.insert(b"a".to_vec(), Change::Delete);
+    changes.insert(b"a/b".to_vec(), put(child));
+    let root = fold(Some(base), &changes, repo.objects()).expect("fold");
+
+    let root_tree = tree_of(&repo, root);
+    let entry = root_tree
+        .entries()
+        .iter()
+        .find(|entry| entry.name == b"a")
+        .expect("a");
+    assert_eq!(entry.mode, EntryMode::Tree);
+    let subtree = tree_of(&repo, entry.oid);
+    assert_eq!(subtree.entries()[0].name, b"b".to_vec());
+}
+
+#[test]
+fn a_directory_can_be_replaced_by_a_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+
+    let child = blob(&repo, b"child\n");
+    let file = blob(&repo, b"file\n");
+    let mut base_changes = PathChanges::new();
+    base_changes.insert(b"a/b".to_vec(), put(child));
+    let base = fold(None, &base_changes, repo.objects()).expect("fold");
+
+    let mut changes = PathChanges::new();
+    changes.insert(b"a/b".to_vec(), Change::Delete);
+    changes.insert(b"a".to_vec(), put(file));
+    let root = fold(Some(base), &changes, repo.objects()).expect("fold");
+
+    let root_tree = tree_of(&repo, root);
+    assert_eq!(root_tree.entries().len(), 1);
+    assert_eq!(root_tree.entries()[0].name, b"a".to_vec());
+    assert_eq!(root_tree.entries()[0].mode, EntryMode::File);
+    assert_eq!(root_tree.entries()[0].oid, file);
+}
+
+#[test]
 fn a_path_cannot_be_a_file_and_a_directory() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repo::init(dir.path()).expect("init");

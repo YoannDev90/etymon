@@ -80,6 +80,7 @@ impl State {
                     state.sealed = Some(*commit);
                 }
                 Operation::RefUpdated { name, old, new } => {
+                    crate::validate_ref_name(name)?;
                     let current = self.refs.get(name).copied().unwrap_or(Oid::ZERO);
                     if current != *old {
                         return Err(Error::RefMismatch {

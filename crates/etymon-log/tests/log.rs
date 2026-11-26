@@ -74,6 +74,15 @@ fn operations_round_trip() {
 }
 
 #[test]
+fn a_ref_name_with_a_space_is_rejected_before_it_can_break_the_log() {
+    let line = "op: ref.updated name=refs/heads/foo bar old=0000000000000000000000000000000000000000000000000000000000000000 new=0101010101010101010101010101010101010101010101010101010101010101";
+    assert!(Operation::parse(line).is_err());
+
+    let invalid = entry(1, vec![ref_update("refs/heads/foo bar", Oid::ZERO, oid(2))]);
+    assert!(matches!(invalid.encode(), Err(Error::InvalidRefName(_))));
+}
+
+#[test]
 fn unknown_operations_are_rejected() {
     let error = Operation::parse("op: change.exploded change=00000000000000000000000000000001")
         .expect_err("must reject");

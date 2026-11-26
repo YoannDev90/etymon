@@ -3,7 +3,7 @@
 use etymon_core::header::HeaderBlock;
 use etymon_core::oid::Oid;
 
-use crate::{ChangeId, EntryId, Error};
+use crate::{ChangeId, EntryId, Error, validate_ref_name};
 
 /// One operation carried by a log entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +34,14 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// Rejects an operation whose values would not survive a round trip.
+    pub fn validate(&self) -> Result<(), Error> {
+        match self {
+            Operation::RefUpdated { name, .. } => validate_ref_name(name),
+            _ => Ok(()),
+        }
+    }
+
     /// Encodes the operation as one line, without the trailing newline.
     #[must_use]
     pub fn encode(&self) -> String {
@@ -78,6 +86,7 @@ impl Operation {
             }
             "ref.updated" => {
                 let values = expect(&fields, &["name", "old", "new"], line)?;
+                validate_ref_name(values[0])?;
                 Ok(Operation::RefUpdated {
                     name: values[0].to_string(),
                     old: Oid::from_hex(values[1])?,
@@ -136,6 +145,7 @@ impl Entry {
         let mut out = block.encode();
         out.push(b'\n');
         for operation in &self.operations {
+            operation.validate()?;
             out.extend_from_slice(operation.encode().as_bytes());
             out.push(b'\n');
         }

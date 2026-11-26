@@ -94,6 +94,27 @@ fn the_repository_state_is_not_the_working_tree() {
 }
 
 #[test]
+fn a_nested_workspace_is_not_reported() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join(".etymon")).expect("mkdir");
+    fs::create_dir(dir.path().join("work")).expect("mkdir");
+    fs::write(dir.path().join("work/.etymon-workspace"), b"marker").expect("write");
+
+    let watcher = Watcher::start(dir.path()).expect("watch");
+    fs::write(dir.path().join("work/secret.txt"), b"private\n").expect("write");
+    fs::write(dir.path().join("a.txt"), b"one\n").expect("write");
+    let snapshot = wait_for(&watcher, b"a.txt");
+
+    assert!(!snapshot.paths.iter().any(|path| path == b"work/secret.txt"));
+    assert!(
+        !snapshot
+            .paths
+            .iter()
+            .any(|path| path.ends_with(b".etymon-workspace"))
+    );
+}
+
+#[test]
 fn only_what_moved_after_the_version_is_reported() {
     let (dir, watcher) = watched();
     fs::write(dir.path().join("a.txt"), b"one\n").expect("write");

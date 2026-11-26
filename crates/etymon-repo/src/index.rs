@@ -7,7 +7,7 @@
 //! be read from here instead of being listed, and one for files, so a file whose
 //! numbers did not move is not read again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use etymon_core::oid::{OID_LEN, Oid};
@@ -101,19 +101,41 @@ impl Index {
     /// trusted, so it is looked at again rather than assumed.
     #[must_use]
     pub fn trusted_before(&self, now: i64) -> Self {
+        let files: BTreeMap<Vec<u8>, Stamp> = self
+            .files
+            .iter()
+            .filter(|(_, stamp)| stamp.mtime < now)
+            .map(|(path, stamp)| (path.clone(), *stamp))
+            .collect();
+        let mut dirs: BTreeMap<Vec<u8>, DirStamp> = self
+            .dirs
+            .iter()
+            .filter(|(_, stamp)| stamp.mtime < now)
+            .map(|(path, stamp)| (path.clone(), *stamp))
+            .collect();
+
+        // `walk` takes a directory's names from the cache when its own stamp is
+        // trusted. If any path below it was dropped, those names would omit the
+        // dropped path, so the directory must be listed instead. Dropping the
+        // ancestors is enough; the dropped path itself is absent from the map.
+        let mut forced: BTreeSet<Vec<u8>> = BTreeSet::new();
+        for path in self.files.keys() {
+            if !files.contains_key(path) {
+                add_ancestors(path, &mut forced);
+            }
+        }
+        for path in self.dirs.keys() {
+            if !dirs.contains_key(path) {
+                add_ancestors(path, &mut forced);
+            }
+        }
+        for path in forced {
+            dirs.remove(&path);
+        }
+
         Self {
-            dirs: self
-                .dirs
-                .iter()
-                .filter(|(_, stamp)| stamp.mtime < now)
-                .map(|(path, stamp)| (path.clone(), *stamp))
-                .collect(),
-            files: self
-                .files
-                .iter()
-                .filter(|(_, stamp)| stamp.mtime < now)
-                .map(|(path, stamp)| (path.clone(), *stamp))
-                .collect(),
+            dirs,
+            files,
             watcher: self.watcher,
         }
     }
@@ -254,6 +276,15 @@ impl Index {
 
 fn malformed(what: &str) -> Error {
     Error::MalformedStats(what.to_string())
+}
+
+fn add_ancestors(path: &[u8], out: &mut BTreeSet<Vec<u8>>) {
+    out.insert(Vec::new());
+    for (index, &byte) in path.iter().enumerate() {
+        if byte == b'/' {
+            out.insert(path[..index].to_vec());
+        }
+    }
 }
 
 fn common_prefix(a: &[u8], b: &[u8]) -> usize {
@@ -467,5 +498,43 @@ mod tests {
         let fresh = index.trusted_before(1_700_000_000);
         assert!(!fresh.dirs().contains_key(&Vec::new()));
         assert!(!fresh.files().contains_key(b"src/a.rs".as_slice()));
+    }
+
+    #[test]
+    fn a_dropped_file_forces_every_ancestor_to_be_listed() {
+        let now = 1_700_000_000;
+        let mut index = Index::default();
+        index.replace(
+            BTreeMap::from([
+                (
+                    Vec::new(),
+                    DirStamp {
+                        mtime: now - 10,
+                        mtime_nanos: 0,
+                    },
+                ),
+                (
+                    b"src".to_vec(),
+                    DirStamp {
+                        mtime: now - 10,
+                        mtime_nanos: 0,
+                    },
+                ),
+            ]),
+            BTreeMap::from([(
+                b"src/a.rs".to_vec(),
+                Stamp {
+                    mtime: now,
+                    ..file_stamp(1)
+                },
+            )]),
+        );
+
+        let trusted = index.trusted_before(now);
+        assert!(trusted.files().is_empty(), "the file is in the scan second");
+        assert!(
+            trusted.dirs().is_empty(),
+            "a cached parent would hide the dropped file"
+        );
     }
 }

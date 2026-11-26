@@ -21,6 +21,9 @@ use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
 
 use crate::Error;
 
+/// The name a workspace writes at its root.
+const MARKER: &str = etymon_repo::worktree::MARKER;
+
 /// Most paths a watcher will remember before it gives up and forces a scan.
 const LIMIT: usize = 100_000;
 
@@ -106,6 +109,9 @@ impl Watcher {
                 // A directory that appeared is watched from now on. Whatever was
                 // written inside before the watch existed is read once, now.
                 for dir in grew {
+                    if dir.join(MARKER).is_file() {
+                        continue;
+                    }
                     if add_tree(&mut inotify, &dir, &mut dirs).is_ok() {
                         mark_tree(&dir, &root, &mut dirty);
                     }
@@ -224,7 +230,10 @@ impl Watches {
 }
 
 fn is_repository_state(relative: &Path) -> bool {
-    relative.components().next().map(|part| part.as_os_str()) == Some(OsStr::new(".etymon"))
+    relative.components().any(|part| {
+        let name = part.as_os_str();
+        name == OsStr::new(".etymon") || name == OsStr::new(MARKER)
+    })
 }
 
 fn now_seconds() -> i64 {
@@ -258,7 +267,11 @@ fn add_tree(
             continue;
         }
         let name = entry.file_name();
-        if name == OsStr::new(".etymon") {
+        if name == OsStr::new(".etymon") || name == OsStr::new(MARKER) {
+            continue;
+        }
+        // A nested workspace has its own watcher and its own commits.
+        if entry.path().join(MARKER).is_file() {
             continue;
         }
         add_tree(inotify, &entry.path(), dirs)?;
@@ -269,10 +282,17 @@ fn add_tree(
 /// Records every path under `dir`, so a directory that appeared with content in it
 /// is not half-known.
 fn mark_tree(dir: &Path, root: &Path, dirty: &mut Vec<Vec<u8>>) {
+    if dir.join(MARKER).is_file() {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == OsStr::new(".etymon") || name == OsStr::new(MARKER) {
+            continue;
+        }
         let path = entry.path();
         let Ok(relative) = path.strip_prefix(root) else {
             continue;

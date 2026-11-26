@@ -91,12 +91,21 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   caches: written without fsync, read leniently, never an error to lose them. The
   format is binary (prefix-shared paths, raw identifiers, varints) and versioned; an
   unknown version is a cache miss, not an error. It holds a stamp per directory as
-  well as per file, so a directory that has not moved is not listed again.
+  well as per file, so a directory that has not moved is not listed again. A stamp
+  in the scan's second is not trusted, and dropping one file drops every ancestor
+  directory's listing: otherwise a cached parent would hide that file.
+- Scanning skips anything that is not a regular file or a symlink, so a FIFO cannot
+  block a commit, and skips `.etymon` and `.etymon-workspace` at any depth. A
+  nested workspace is content of its own, never content of its parent.
 - `etyemond` watches the working tree with inotify and answers `Watching` (its start
   time and version) and `Dirty` (paths touched after a version). The index records
   the pair it was built under; when the pair no longer matches — restarted daemon,
   overflowed watcher, no daemon — the commit scans instead. Both paths must produce
-  the same tree, which is what the tests compare.
+  the same tree, which is what the tests compare. A watched scan also stats every
+  known file before trusting the watcher: an event can still be queued when the
+  snapshot is taken, and only a stat closes that race. With no trusted file stamps,
+  or a directory touched in the scan second, the commit scans instead, because the
+  watcher can only add to an index and may not have named a new entry yet.
 - The daemon owns `.etymon/index`: clients send stamps with `Record`, and only the
   daemon writes the file, because only it can attest the watcher marker the stamps
   were taken under. Because of that, a commit starts a daemon when it finds none
@@ -111,6 +120,17 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   64 trees, least recently asked dropped first. A workspace's stamps and its marker
   live in `.etymon/workspaces/<id>/stats` and are written by the client, because that
   file has one writer by construction; only the shared `.etymon/index` is the daemon's.
+  A workspace commit prepares its overlay in memory and only writes it after the log
+  accepts the append, so a refused commit leaves nothing to retry.
+- `integrate` at the repository root writes the result into the root worktree. It
+  refuses when the root holds work no commit knows about, but allows a root that
+  matches the branch being merged (the usual way to build a branch). `integrate --all`
+  at a root syncs once, after every ready branch merged.
+- Ref names are checked before they reach the log (`etymon_log::validate_ref_name`)
+  and again on decode; a name with a space once wrote a line the next replay could
+  not read. `etymon-control` builds the stub `etymond`; the daemon binary is
+  `etyemond` from `etymon-daemon`. `status` at the root reports the root against
+  `main`, because the root has no workspace state.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

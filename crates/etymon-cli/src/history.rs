@@ -8,7 +8,7 @@ use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_core::tree::EntryMode;
 use etymon_diff::{TextMerge, merge, merge_text};
-use etymon_log::{ChangeId, Entry, EntryId, Log, Operation};
+use etymon_log::{ChangeId, Entry, EntryId, Log, Operation, validate_ref_name};
 use etymon_repo::tree_builder::{Change, fold};
 use etymon_repo::worktree::flatten;
 use etymon_repo::worktree::{diff_reusing, diff_watching};
@@ -31,6 +31,7 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
     let mut log = Log::open(repo.log_dir())?;
 
     let ref_name = format!("refs/heads/{branch}");
+    validate_ref_name(&ref_name)?;
     let head = log.state().refs.get(&ref_name).copied();
     let base_tree = match head {
         Some(commit) => match repo.read_object(commit)? {
@@ -48,11 +49,19 @@ fn commit_root(message: &str, branch: &str) -> Result<()> {
     // The watcher is asked before the scan, so that anything moving during the
     // scan is reported next time rather than assumed to be in these stamps.
     let watching = remote::watching(None);
-    let dirty = match (watching, all.watcher()) {
-        (Some((started, _)), Some((known, version))) if started == known => {
-            remote::dirty(version, None).filter(|(at, _, _)| *at == started)
+    // A watcher can only add to what the index already knows. With no trusted
+    // file stamps there is nothing to add to, and a directory touched in this
+    // second may hold a name the watcher has not reported yet: read the tree.
+    let recent_dir = all.dirs().values().any(|stamp| stamp.mtime >= now);
+    let dirty = if recent_dir || known.files().is_empty() {
+        None
+    } else {
+        match (watching, all.watcher()) {
+            (Some((started, _)), Some((known, version))) if started == known => {
+                remote::dirty(version, None).filter(|(at, _, _)| *at == started)
+            }
+            _ => None,
         }
-        _ => None,
     };
 
     let (changes, stats, marker) = match dirty {
@@ -134,6 +143,7 @@ pub fn branch(name: Option<&str>, start: Option<&str>) -> Result<()> {
     };
 
     let ref_name = format!("refs/heads/{name}");
+    validate_ref_name(&ref_name)?;
     let target = match start {
         Some(raw) => parse_oid(raw)?,
         None => log
@@ -229,13 +239,16 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
         _ => None,
     };
 
-    let status = match dirty {
+    let _ = match dirty {
         Some((started, version, paths)) => {
-            workspace.record_watching(Some(&paths), Some((started, version)))?
+            workspace.prepare_watching(Some(&paths), Some((started, version)))?
         }
-        None => workspace.record_watching(None, watching)?,
+        None => workspace.prepare_watching(None, watching)?,
     };
-    if status.is_empty() {
+    if workspace.changes().is_empty() {
+        // Nothing is pending, but the stamps are still worth keeping: the next
+        // record can then read less.
+        workspace.save()?;
         println!("nothing to commit");
         return Ok(());
     }
@@ -247,6 +260,7 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
     if ref_name.is_empty() {
         bail!("this workspace is detached; check out a branch first");
     }
+    validate_ref_name(&ref_name)?;
 
     let base = workspace.base();
     let tip = log
@@ -270,6 +284,13 @@ fn commit_workspace(mut workspace: Workspace, message: &str) -> Result<()> {
     };
 
     let tree = fold(base_tree, &workspace.changes(), repo.objects())?;
+    if Some(tree) == base_tree {
+        // The worktree went back to its base (or the recorded changes cancel
+        // out). Drop the overlay rather than sealing an empty commit.
+        workspace.advance(base)?;
+        println!("nothing to commit");
+        return Ok(());
+    }
     let identity = identity_from_env()?;
     let parents: Vec<Oid> = if base == Oid::ZERO {
         Vec::new()
@@ -320,7 +341,7 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
 
     let (ref_name, ours) = match &workspace {
         Some(workspace) => {
-            if !workspace.status()?.is_empty() {
+            if !workspace.status()?.is_empty() || !workspace.changes().is_empty() {
                 bail!("commit your changes first: this workspace is not clean");
             }
             let name = workspace.branch().to_string();
@@ -342,15 +363,19 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
                 .get(MAIN)
                 .copied()
                 .ok_or_else(|| anyhow!("{MAIN} does not exist"))?;
+            let theirs = crate::workspace::resolve(&repo, reference)?.0;
+            if !root_matches_any(&repo, &[tip, theirs])? {
+                bail!("commit your changes first: the repository is not clean");
+            }
             (MAIN.to_string(), tip)
         }
     };
 
     let tip = merge_into(&repo, &mut log, &ref_name, ours, reference, force)?;
-    if let Some(workspace) = workspace
-        && tip != ours
-    {
-        catch_up(&repo, workspace, ours, tip)?;
+    match workspace {
+        Some(workspace) if tip != ours => catch_up(&repo, workspace, ours, tip)?,
+        None if tip != ours => sync_root(&repo, ours, tip)?,
+        _ => {}
     }
     Ok(())
 }
@@ -366,6 +391,7 @@ pub fn approve(reference: &str, drop: bool) -> Result<()> {
         .strip_prefix("refs/heads/")
         .unwrap_or(reference)
         .to_string();
+    validate_ref_name(&format!("refs/heads/{branch}"))?;
 
     let mut ready = repo.read_ready()?;
     let entry = ready.iter().position(|entry| entry.branch == branch);
@@ -416,10 +442,16 @@ pub fn integrate_all(force: bool) -> Result<()> {
     let repo = discover()?;
     let mut log = Log::open(repo.log_dir())?;
     let workspace = Workspace::find(Path::new("."))?;
-    if let Some(workspace) = &workspace
-        && !workspace.status()?.is_empty()
-    {
-        bail!("commit your changes first: this workspace is not clean");
+    if let Some(workspace) = &workspace {
+        if workspace.branch() != MAIN {
+            bail!(
+                "integrate --all merges into main; this workspace is on {}",
+                workspace.branch()
+            );
+        }
+        if !workspace.status()?.is_empty() || !workspace.changes().is_empty() {
+            bail!("commit your changes first: this workspace is not clean");
+        }
     }
 
     let mut ready = repo.read_ready()?;
@@ -434,15 +466,30 @@ pub fn integrate_all(force: bool) -> Result<()> {
         .get(MAIN)
         .copied()
         .ok_or_else(|| anyhow!("{MAIN} does not exist"))?;
+    if workspace.is_none() {
+        let mut bases = vec![before];
+        for entry in &ready {
+            let ref_name = format!("refs/heads/{}", entry.branch);
+            if let Some(tip) = log.state().refs.get(&ref_name) {
+                bases.push(*tip);
+            }
+        }
+        if !root_matches_any(&repo, &bases)? {
+            bail!("commit your changes first: the repository is not clean");
+        }
+    }
     let mut ours = before;
     let mut done = 0;
 
     while let Some(entry) = ready.first().cloned() {
-        let tip = log
-            .state()
-            .refs
-            .get(&format!("refs/heads/{}", entry.branch))
-            .copied();
+        let ref_name = format!("refs/heads/{}", entry.branch);
+        if validate_ref_name(&ref_name).is_err() {
+            println!("{} is not a branch name; dropping it", entry.branch);
+            ready.remove(0);
+            repo.write_ready(&ready)?;
+            continue;
+        }
+        let tip = log.state().refs.get(&ref_name).copied();
 
         let Some(tip) = tip else {
             println!("{} is gone; dropping it from the list", entry.branch);
@@ -481,10 +528,10 @@ pub fn integrate_all(force: bool) -> Result<()> {
         }
     }
 
-    if let Some(workspace) = workspace
-        && done > 0
-    {
-        catch_up(&repo, workspace, before, ours)?;
+    match workspace {
+        Some(workspace) if done > 0 => catch_up(&repo, workspace, before, ours)?,
+        None if done > 0 => sync_root(&repo, before, ours)?,
+        _ => {}
     }
     println!("{done} integrated");
     Ok(())
@@ -671,6 +718,7 @@ fn merge_into(
 }
 
 fn append_ref(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {
+    validate_ref_name(&name)?;
     let sequence = log.state().sequence + 1;
     let epoch = log.state().epoch.max(1);
     let entry = Entry {
@@ -690,6 +738,43 @@ fn catch_up(repo: &Repo, mut workspace: Workspace, old: Oid, new: Oid) -> Result
     let new_tree = tree_of(repo, new)?;
     sync_tree(new_tree, old_tree, workspace.root(), repo.objects())?;
     workspace.advance(new)?;
+    Ok(())
+}
+
+/// Whether the repository's own directory matches `base`.
+///
+/// The root has no workspace state, so it is read with the same stat cache as a
+/// workspace scan.
+fn root_matches(repo: &Repo, base: Oid) -> Result<bool> {
+    let base_tree = Some(tree_of(repo, base)?);
+    let now = now_seconds();
+    let known = Stats::read(&repo.index_path()).trusted_before(now);
+    let (changes, _scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
+    Ok(changes.is_empty())
+}
+
+/// Whether the repository's own directory matches any of `bases`.
+///
+/// A root used to prepare branches on is not "dirty" when it matches one of the
+/// commits about to be merged: that content is already saved, so replacing the
+/// root with the merge result loses nothing.
+fn root_matches_any(repo: &Repo, bases: &[Oid]) -> Result<bool> {
+    for base in bases {
+        if root_matches(repo, *base)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Writes a merge result into the repository's own directory.
+fn sync_root(repo: &Repo, old: Oid, new: Oid) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    let old_tree = tree_of(repo, old)?;
+    let new_tree = tree_of(repo, new)?;
+    sync_tree(new_tree, old_tree, repo.root(), repo.objects())?;
     Ok(())
 }
 
