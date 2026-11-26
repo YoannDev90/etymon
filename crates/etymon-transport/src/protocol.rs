@@ -61,6 +61,13 @@ pub enum Request {
     },
     /// List live advisory claims.
     Claims,
+    /// Move to a newer leader epoch, invalidating every lease and claim.
+    Advance {
+        /// The new epoch. It must be greater than the current one.
+        epoch: u64,
+    },
+    /// Ask which leader epoch the daemon is in.
+    Epoch,
     /// Ask which paths moved after a version.
     Dirty {
         /// Version the client's index was written at.
@@ -140,6 +147,16 @@ pub enum Response {
     ClaimReleased,
     /// Live claims.
     Claims(Vec<Claim>),
+    /// The daemon moved to a newer epoch.
+    Advanced {
+        /// The epoch now in force.
+        epoch: u64,
+    },
+    /// The daemon's current epoch.
+    Epoch {
+        /// The epoch now in force.
+        epoch: u64,
+    },
     /// The daemon is stopping.
     Bye,
     /// The stamps were written.
@@ -226,6 +243,15 @@ impl Request {
                 block.push("request", "claims")?;
                 Vec::new()
             }
+            Self::Advance { epoch } => {
+                block.push("request", "advance")?;
+                block.push("epoch", epoch.to_string())?;
+                Vec::new()
+            }
+            Self::Epoch => {
+                block.push("request", "epoch")?;
+                Vec::new()
+            }
             Self::Dirty { since, root } => {
                 block.push("request", "dirty")?;
                 block.push("since", since.to_string())?;
@@ -292,6 +318,10 @@ impl Request {
                 token: required(&block, "token")?,
             },
             "claims" => Self::Claims,
+            "advance" => Self::Advance {
+                epoch: number(&block, "epoch")?,
+            },
+            "epoch" => Self::Epoch,
             "dirty" => Self::Dirty {
                 since: number(&block, "since")?,
                 root: body.to_vec(),
@@ -360,6 +390,15 @@ impl Response {
                             .as_bytes(),
                     );
                 }
+            }
+            Self::Advanced { epoch } | Self::Epoch { epoch } => {
+                let name = if matches!(self, Self::Advanced { .. }) {
+                    "advanced"
+                } else {
+                    "epoch"
+                };
+                block.push("response", name)?;
+                block.push("epoch", epoch.to_string())?;
             }
             Self::Recorded => block.push("response", "recorded")?,
             Self::Watching { started, version } => {
@@ -449,6 +488,12 @@ impl Response {
                 }
                 Self::Claims(claims)
             }
+            "advanced" => Self::Advanced {
+                epoch: number(&block, "epoch")?,
+            },
+            "epoch" => Self::Epoch {
+                epoch: number(&block, "epoch")?,
+            },
             "recorded" => Self::Recorded,
             "watching" => Self::Watching {
                 started: block
@@ -586,6 +631,8 @@ mod tests {
                 token: "claim".to_string(),
             },
             Request::Claims,
+            Request::Advance { epoch: 2 },
+            Request::Epoch,
             Request::Dirty {
                 since: 7,
                 root: b"tree".to_vec(),
@@ -628,6 +675,8 @@ mod tests {
                 holder: "alice".to_string(),
                 remaining: 12,
             }]),
+            Response::Advanced { epoch: 2 },
+            Response::Epoch { epoch: 2 },
             Response::Bye,
             Response::Recorded,
             Response::Watching {

@@ -135,8 +135,9 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
   leader epoch, and `advance` drops every token from the previous term before it
   accepts the new one. Claims are advisory path prefixes and overlap only at path
   component boundaries. The daemon exposes both through `Request::Acquire`/`Claim`;
-  `etymon lease` and `etymon claim` are the client side. The local daemon runs one
-  fixed epoch until replication gives it a term to advance.
+  `etymon lease` and `etymon claim` are the client side. The daemon starts at epoch
+  1 and `Request::Advance` moves it forward, dropping both tables; there is no
+  leader election or CLI for that yet, and authorization is still missing.
 - The daemon owns `.etymon/index`: clients send stamps with `Record`, and only the
   daemon writes the file, because only it can attest the watcher marker the stamps
   were taken under. Because of that, a commit starts a daemon when it finds none

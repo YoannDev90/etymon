@@ -130,6 +130,10 @@ impl Daemon {
                     })
                     .collect(),
             ),
+            Request::Advance { epoch } => self.advance(epoch),
+            Request::Epoch => Response::Epoch {
+                epoch: self.leases.epoch(),
+            },
             Request::Record { stamps, watcher } => match self.record(&stamps, watcher) {
                 Ok(()) => Response::Recorded,
                 Err(error) => Response::Error(error.to_string()),
@@ -161,6 +165,20 @@ impl Daemon {
                 Response::Bye
             }
         }
+    }
+
+    fn advance(&mut self, epoch: u64) -> Response {
+        let current = self.leases.epoch().max(self.claims.epoch());
+        if epoch <= current {
+            return Response::Error(format!("stale leader epoch {epoch}; current is {current}"));
+        }
+        if let Err(error) = self.leases.advance(epoch) {
+            return Response::Error(error.to_string());
+        }
+        if let Err(error) = self.claims.advance(epoch) {
+            return Response::Error(error.to_string());
+        }
+        Response::Advanced { epoch }
     }
 
     fn append(&mut self, token: Option<String>, bytes: &[u8]) -> Response {

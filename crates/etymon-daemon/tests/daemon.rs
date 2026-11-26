@@ -159,6 +159,93 @@ fn a_lease_keeps_other_holders_out() {
 }
 
 #[test]
+fn advancing_the_epoch_invalidates_old_leases_and_claims() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+
+    let Response::Granted { token, .. } = call(
+        &socket,
+        &Request::Acquire {
+            name: "refs/heads/main".to_string(),
+            holder: "alice".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("acquire") else {
+        panic!("expected a lease");
+    };
+    let Response::Claimed { token: claim, .. } = call(
+        &socket,
+        &Request::Claim {
+            prefix: "src".to_string(),
+            holder: "alice".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("claim") else {
+        panic!("expected a claim");
+    };
+
+    assert_eq!(
+        call(&socket, &Request::Epoch).expect("epoch"),
+        Response::Epoch { epoch: 1 }
+    );
+    assert_eq!(
+        call(&socket, &Request::Advance { epoch: 2 }).expect("advance"),
+        Response::Advanced { epoch: 2 }
+    );
+    assert_eq!(
+        call(&socket, &Request::Epoch).expect("epoch"),
+        Response::Epoch { epoch: 2 }
+    );
+
+    let Response::Granted {
+        token: fresh_token, ..
+    } = call(
+        &socket,
+        &Request::Acquire {
+            name: "refs/heads/main".to_string(),
+            holder: "bob".to_string(),
+            ttl: 60,
+        },
+    )
+    .expect("acquire")
+    else {
+        panic!("expected a lease in the new epoch");
+    };
+
+    let stale = call(
+        &socket,
+        &Request::Append {
+            token: Some(token),
+            entry: entry("refs/heads/main", 1).encode().expect("encode"),
+        },
+    )
+    .expect("append");
+    assert!(matches!(stale, Response::Error(_)), "{stale:?}");
+
+    let stale_claim = call(&socket, &Request::ReleaseClaim { token: claim }).expect("release");
+    assert!(matches!(stale_claim, Response::Error(_)), "{stale_claim:?}");
+
+    let backwards = call(&socket, &Request::Advance { epoch: 1 }).expect("advance");
+    assert!(matches!(backwards, Response::Error(_)), "{backwards:?}");
+
+    assert_eq!(
+        call(
+            &socket,
+            &Request::Append {
+                token: Some(fresh_token),
+                entry: entry("refs/heads/main", 2).encode().expect("encode"),
+            },
+        )
+        .expect("append"),
+        Response::Appended
+    );
+
+    stop(&socket, handle);
+}
+
+#[test]
 fn claims_are_advisory_and_visible() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (socket, handle) = start(dir.path());
