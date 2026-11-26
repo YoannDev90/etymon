@@ -46,6 +46,11 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 
 ## Conventions
 
+- `etymon fsck` walks every loose object, rejects bytes that do not re-encode to the
+  canonical payload, checks tree/commit/tag target kinds, treats refs, ready
+  branches and change bases/seals as roots, and reports unreachable objects without
+  deleting them. It is the integrity command the format document promises.
+
 - Encoders are canonical: one logical value, one byte representation. Decoders
   reject anything that is not canonical.
 - Unknown headers are preserved; unknown object types and unknown log operations

@@ -23,11 +23,14 @@ impl HeaderBlock {
             return Err(Error::InvalidHeaderKey(key));
         }
         let value = value.into();
-        if value.is_empty() {
-            return Err(Error::MalformedHeader(format!("{key}: ")));
+        if value.is_empty() || value.starts_with('\n') {
+            return Err(Error::MalformedHeader(format!("{key}: {value}")));
         }
         if value.contains('\r') {
             return Err(Error::CarriageReturn);
+        }
+        if value.split('\n').any(|line| line.ends_with(' ')) {
+            return Err(Error::MalformedHeader(format!("{key}: {value}")));
         }
         self.entries.push((key, value));
         Ok(())

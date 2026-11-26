@@ -212,9 +212,16 @@ fn split_frames(bytes: &[u8]) -> (Vec<&[u8]>, usize) {
         let Ok((length, used)) = varint::read(&bytes[position..]) else {
             break;
         };
+        let Ok(length) = usize::try_from(length) else {
+            break;
+        };
         let start = position + used;
-        let end = start + length as usize;
-        let end_with_checksum = end + CHECKSUM_LEN;
+        let Some(end) = start.checked_add(length) else {
+            break;
+        };
+        let Some(end_with_checksum) = end.checked_add(CHECKSUM_LEN) else {
+            break;
+        };
         if end_with_checksum > bytes.len() {
             break;
         }

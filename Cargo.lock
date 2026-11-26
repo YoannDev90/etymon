@@ -377,7 +377,6 @@ dependencies = [
  "etymon-storage",
  "tempfile",
  "thiserror",
- "uuid",
 ]
 
 [[package]]

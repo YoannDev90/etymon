@@ -13,7 +13,6 @@ blake3 = "1"
 etymon-core = { path = "../etymon-core", version = "0.0.0" }
 etymon-storage = { path = "../etymon-storage", version = "0.0.0" }
 thiserror = { workspace = true }
-uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

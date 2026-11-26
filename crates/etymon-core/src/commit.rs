@@ -27,9 +27,11 @@ impl Identity {
         let email = email.into();
         let tz = tz.into();
         if name.is_empty()
-            || name.contains(['<', '>', '\n'])
+            || name.trim_end() != name
+            || name.contains(['<', '>', '\n', '\r'])
             || email.is_empty()
-            || email.contains(['<', '>', '\n'])
+            || email.trim_end() != email
+            || email.contains(['<', '>', '\n', '\r'])
         {
             return Err(Error::InvalidIdentity(format!("{name} <{email}>")));
         }

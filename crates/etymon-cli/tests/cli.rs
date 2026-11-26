@@ -5,6 +5,11 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use etymon_core::commit::{Commit, Identity};
+use etymon_core::hash::{encode_object, hash_payload};
+use etymon_core::object::ObjectType;
+use etymon_core::oid::Oid;
+
 fn run(dir: &Path, args: &[&str]) -> Output {
     // Tests that want a daemon start one; the rest would leave a process behind for
     // every temporary repository.
@@ -2115,4 +2120,120 @@ fn a_nested_workspace_is_not_committed_by_its_parent() {
     );
 
     drop(daemon);
+}
+
+#[test]
+fn fsck_accepts_a_clean_repository() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+
+    let out = run(root, &["fsck"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = stdout(&out);
+    assert!(text.contains("checked 3 object(s)"), "{text}");
+    assert!(text.contains("0 unreachable"), "{text}");
+}
+
+#[test]
+fn fsck_reports_an_unreachable_object_without_failing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("orphan.txt"), b"orphan\n").expect("write");
+    assert!(
+        run(root, &["hash-object", "-w", "orphan.txt"])
+            .status
+            .success()
+    );
+
+    let out = run(root, &["fsck"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout(&out).contains("1 unreachable"));
+}
+
+#[test]
+fn fsck_reports_a_corrupt_object() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let oid = stdout(&run(root, &["hash-object", "-w", "a.txt"]))
+        .trim()
+        .to_string();
+    let path = root.join(".etymon/objects").join(&oid[..2]).join(&oid[2..]);
+    let mut bytes = fs::read(&path).expect("read object");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    fs::write(&path, bytes).expect("corrupt object");
+
+    let out = run(root, &["fsck"]);
+    assert!(!out.status.success());
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(errors.contains(&oid), "{errors}");
+}
+
+#[test]
+fn fsck_reports_a_ref_to_a_missing_object() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let commit = stdout(&run(root, &["commit", "-m", "base"]))
+        .trim()
+        .to_string();
+    assert!(run(root, &["branch", "other", &commit]).status.success());
+
+    let path = root
+        .join(".etymon/objects")
+        .join(&commit[..2])
+        .join(&commit[2..]);
+    fs::remove_file(path).expect("remove commit object");
+
+    let out = run(root, &["fsck"]);
+    assert!(!out.status.success());
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(errors.contains("refs/heads/other"), "{errors}");
+    assert!(errors.contains(&commit), "{errors}");
+}
+
+#[test]
+fn fsck_reports_a_noncanonical_object() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    let identity = Identity::new("t", "t@example.com", 0, "+0000").expect("identity");
+    let commit = Commit {
+        tree: Oid::ZERO,
+        parents: Vec::new(),
+        author: identity.clone(),
+        committer: identity,
+        extra: Vec::new(),
+        message: Vec::new(),
+    };
+    let mut payload = commit.encode_payload().expect("encode");
+    assert!(payload.ends_with(b"\n\n"));
+    payload.pop();
+    let oid = hash_payload(ObjectType::Commit, &payload);
+    let path = root
+        .join(".etymon/objects")
+        .join(&oid.to_hex()[..2])
+        .join(&oid.to_hex()[2..]);
+    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    fs::write(&path, encode_object(ObjectType::Commit, &payload)).expect("write object");
+
+    let out = run(root, &["fsck"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not canonical"));
 }

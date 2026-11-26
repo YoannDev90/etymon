@@ -249,3 +249,20 @@ fn header_roundtrip_with_continuations() {
     assert!(body.is_empty());
     assert_eq!(parsed, block);
 }
+
+#[test]
+fn identity_rejects_names_that_would_not_round_trip() {
+    assert!(Identity::new("Ada ", "ada@example.com", 0, "+0000").is_err());
+    assert!(Identity::new("Ada", "ada@example.com ", 0, "+0000").is_err());
+    assert!(Identity::new("Ada\r", "ada@example.com", 0, "+0000").is_err());
+    assert!(Identity::new("Ada", "ada@example.com\r", 0, "+0000").is_err());
+}
+
+#[test]
+fn header_rejects_values_that_cannot_round_trip() {
+    let mut block = HeaderBlock::new();
+    assert!(block.push("key", "value ").is_err());
+    assert!(block.push("key", "one\ntwo ").is_err());
+    assert!(block.push("key", "\nvalue").is_err());
+    assert!(block.push("key", "value\r").is_err());
+}

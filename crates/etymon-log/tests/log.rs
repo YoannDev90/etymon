@@ -265,3 +265,16 @@ fn concurrent_writers_do_not_claim_the_same_sequence() {
     assert_eq!(sequences, (1..=41).collect::<Vec<_>>());
     assert_eq!(log.state().changes.len(), 41, "every change is in the log");
 }
+
+#[test]
+fn a_frame_length_that_does_not_fit_does_not_panic() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("00000000000000000001.log");
+    let mut frame = Vec::new();
+    etymon_core::varint::write(&mut frame, u64::MAX);
+    frame.extend_from_slice(b"payload");
+    fs::write(&path, frame).expect("write frame");
+
+    let log = Log::open(dir.path()).expect("open");
+    assert!(log.entries().is_empty());
+}

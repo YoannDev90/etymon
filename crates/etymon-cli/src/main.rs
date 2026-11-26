@@ -1,5 +1,6 @@
 //! The `etymon` command line.
 
+mod fsck;
 mod history;
 mod objects;
 mod remote;
@@ -192,6 +193,8 @@ enum Command {
         #[arg(default_value = "main")]
         rev: String,
     },
+    /// Verify every object, ref and change, and report unreachable objects.
+    Fsck,
     /// Serve this repository so other agents can write to it.
     Daemon {
         /// Stop the daemon that is serving this repository.
@@ -276,6 +279,7 @@ fn run() -> Result<()> {
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref()),
         Command::Callers { name, rev } => semantic::callers(&name, &rev),
         Command::Impact { name, rev } => semantic::impact(&name, &rev),
+        Command::Fsck => fsck::run(),
         Command::Daemon { stop } => remote::daemon(stop),
         Command::Lease { action } => remote::lease(action),
         Command::Checkout {
