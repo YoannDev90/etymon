@@ -69,3 +69,35 @@ fn a_malformed_lock_is_recovered() {
     // A malformed lock has no owner, so it is stale.
     let _lock = LockFile::acquire(&path).expect("malformed lock is recovered");
 }
+
+#[test]
+fn a_range_can_be_cloned_without_a_userspace_copy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("object");
+    let target = dir.path().join("work");
+    fs::write(&source, b"headerPAYLOAD").expect("source");
+
+    let kind = etymon_storage::clone_file_range(&target, &source, 6, 7)
+        .expect("clone")
+        .expect("supported");
+    assert_eq!(fs::read(&target).expect("target"), b"PAYLOAD");
+    assert!(matches!(
+        kind,
+        etymon_storage::CloneKind::Reflink | etymon_storage::CloneKind::CopyFileRange
+    ));
+
+    fs::write(&target, b"changed").expect("mutate");
+    assert_eq!(fs::read(&source).expect("source"), b"headerPAYLOAD");
+}
+
+#[test]
+fn an_empty_range_clones_to_an_empty_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("object");
+    let target = dir.path().join("work");
+    fs::write(&source, b"header").expect("source");
+    etymon_storage::clone_file_range(&target, &source, 6, 0)
+        .expect("clone")
+        .expect("supported");
+    assert!(fs::read(&target).expect("target").is_empty());
+}

@@ -80,6 +80,9 @@ authorization, and `etymon gc` roots.
   older than `ETYMON_WORKSPACE_TTL`. Removal takes the shared collection guard,
   deletes only marker and state, and releases recorded lease/claim tokens.
   `ETYMON_WORKSPACE_MAX` bounds active workspaces per `ETYMON_AGENT`.
+- Materialization clones the object payload with `FICLONERANGE`, then
+  `copy_file_range`, then a plain write. The clone shares the immutable object;
+  mutating the working file is COW. `ObjectStore::clone_blob` is the fallback hook.
 - Log schema: `entry: 1` plus the operation names. A new field needs a new
   operation name or entry version; an older reader refuses what it does not know,
   so readers upgrade before the writer. `docs/FORMAT.md` section 13 is normative.

@@ -38,6 +38,15 @@ Two shapes were measured:
 | Objects | 2.5M | 1.3M |
 | Extract cache | 2.4M | 756K |
 
+## Workspace materialization
+
+The backend is recorded with the number: ext4 has no reflink, so
+`FICLONERANGE` returns `EOPNOTSUPP` and the kernel `copy_file_range` path is used.
+A btrfs or XFS run would report `reflink` instead. The shape to measure is the
+synthetic repository above, checking out into a fresh directory, with cold and
+warm object caches. No number is quoted here yet because no reflink filesystem has
+been measured on this machine.
+
 ## What the numbers say
 
 **The cache pays.** 8.8× on the synthetic repository, 14× on real code. Without it,

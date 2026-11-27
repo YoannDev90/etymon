@@ -150,8 +150,11 @@ are all closed; what remains is design detail to settle as the code lands.
 - [ ] What is the base: a change, a branch tip, pinned or floating?
 - [ ] Rebasing an overlay onto a newer base: automatic or explicit? What happens
       to conflicts during the rebase?
-- [ ] Materialization backend: `btrfs` subvolume, `overlayfs`, FUSE, or `reflink`.
-      Which is the default, and how is it chosen at runtime?
+- [x] Materialization backend: v1 tries `FICLONERANGE` on the object payload,
+      then `copy_file_range`, then a plain write. The choice is made per file at
+      runtime and needs no mount. `btrfs` subvolumes, `overlayfs` and FUSE are
+      deferred; a reflink is shared with the immutable object, so a working file
+      that changes is copied by the filesystem.
 - [ ] Does an agent see a real filesystem path or a virtual mount?
 - [ ] Sandbox: how is the execution environment created, what is mounted, what are
       the network and resource limits?

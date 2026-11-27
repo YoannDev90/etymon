@@ -171,3 +171,17 @@ fn concurrent_writers_do_not_corrupt() {
         .expect("write");
     assert_eq!(db.read(oid).expect("read"), Object::Blob(vec![7u8; 4096]));
 }
+
+#[test]
+fn a_payload_span_points_at_the_bytes_after_the_header() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let oid = db
+        .write_object(&Object::Blob(b"payload".to_vec()))
+        .expect("write");
+    let (kind, path, offset, length) = db.payload_span(oid).expect("span");
+    assert_eq!(kind, ObjectType::Blob);
+    assert_eq!(length, 7);
+    let bytes = std::fs::read(path).expect("read");
+    assert_eq!(&bytes[offset as usize..], b"payload");
+}

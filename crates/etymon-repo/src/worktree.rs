@@ -65,6 +65,11 @@ pub trait ObjectStore {
     fn write_blob(&self, bytes: &[u8]) -> Result<Oid, Error>;
     /// Reads a blob.
     fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, Error>;
+    /// Materialises a blob from the store without a userspace copy, when the
+    /// backend can. Returns the number of bytes written, or `None` to fall back.
+    fn clone_blob(&self, _oid: Oid, _target: &Path) -> Result<Option<u64>, Error> {
+        Ok(None)
+    }
 }
 
 impl ObjectStore for ObjectDb {
@@ -94,6 +99,14 @@ impl ObjectStore for ObjectDb {
             etymon_core::object::Object::Blob(bytes) => Ok(bytes),
             _ => Err(Error::NotABlob(oid)),
         }
+    }
+
+    fn clone_blob(&self, oid: Oid, target: &Path) -> Result<Option<u64>, Error> {
+        let (kind, source, offset, length) = self.payload_span(oid)?;
+        if kind != etymon_core::object::ObjectType::Blob {
+            return Err(Error::NotABlob(oid));
+        }
+        Ok(etymon_storage::clone_file_range(target, &source, offset, length)?.map(|_| length))
     }
 }
 

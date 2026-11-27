@@ -4,13 +4,15 @@
 //! verified against the identifier it was requested by, so a damaged file is an
 //! error and never silent corruption.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use etymon_core::error::Error as CoreError;
 use etymon_core::hash::{decode_object, encode_object, hash_payload};
 use etymon_core::object::{Object, ObjectType};
 use etymon_core::oid::Oid;
+use etymon_core::varint;
 use etymon_storage::atomic_write_relaxed;
 
 /// Errors from the object database.
@@ -68,6 +70,45 @@ impl ObjectDb {
     pub fn path_for(&self, oid: Oid) -> PathBuf {
         let hex = oid.to_hex();
         self.root.join(&hex[..2]).join(&hex[2..])
+    }
+
+    /// Returns the stored type and the byte span of an object's payload.
+    ///
+    /// Only the header is read; callers that clone the payload must still trust
+    /// the store or verify the result. The span is checked against the file size.
+    pub fn payload_span(&self, oid: Oid) -> Result<(ObjectType, PathBuf, u64, u64), Error> {
+        let path = self.path_for(oid);
+        let mut file = File::open(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Error::NotFound(oid)
+            } else {
+                Error::Io(error)
+            }
+        })?;
+        let mut head = [0u8; 11];
+        let read = file.read(&mut head)?;
+        if read < 2 {
+            return Err(Error::Corrupt {
+                oid,
+                source: CoreError::UnexpectedEof(0),
+            });
+        }
+        let kind =
+            ObjectType::from_byte(head[0]).map_err(|source| Error::Corrupt { oid, source })?;
+        let (length, used) =
+            varint::read(&head[1..read]).map_err(|source| Error::Corrupt { oid, source })?;
+        let offset = 1 + used as u64;
+        let actual = file.metadata()?.len().saturating_sub(offset);
+        if actual != length {
+            return Err(Error::Corrupt {
+                oid,
+                source: CoreError::LengthMismatch {
+                    declared: length,
+                    actual: usize::try_from(actual).unwrap_or(usize::MAX),
+                },
+            });
+        }
+        Ok((kind, path, offset, length))
     }
 
     /// Returns true when the object file exists.

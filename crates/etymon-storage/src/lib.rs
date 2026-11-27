@@ -215,3 +215,134 @@ mod tests {
         sync_filesystem(dir.path()).expect("flush");
     }
 }
+
+/// How a file range was materialised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloneKind {
+    /// The filesystem shared the blocks with the source.
+    Reflink,
+    /// The kernel copied the bytes without a userspace buffer.
+    CopyFileRange,
+}
+
+/// Copies `length` bytes from `source` at `offset` into `path` atomically.
+///
+/// Tries `FICLONERANGE` first, then `copy_file_range`, then returns `None` so the
+/// caller can fall back to a plain write. The destination is a temporary file
+/// renamed into place, so a failed attempt leaves no partial file.
+pub fn clone_file_range(
+    path: &Path,
+    source: &Path,
+    offset: u64,
+    length: u64,
+) -> io::Result<Option<CloneKind>> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
+    })?;
+    fs::create_dir_all(parent)?;
+
+    let counter = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".etymon-tmp-{}-{counter}", process::id()));
+    let result = clone_into(&tmp, source, offset, length);
+    match result {
+        Ok(Some(kind)) => {
+            fs::rename(&tmp, path)?;
+            Ok(Some(kind))
+        }
+        Ok(None) => {
+            let _ = fs::remove_file(&tmp);
+            Ok(None)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&tmp);
+            Err(error)
+        }
+    }
+}
+
+fn clone_into(
+    tmp: &Path,
+    source: &Path,
+    offset: u64,
+    length: u64,
+) -> io::Result<Option<CloneKind>> {
+    let source_file = File::open(source)?;
+    let target = File::create(tmp)?;
+    if length == 0 {
+        return Ok(Some(CloneKind::Reflink));
+    }
+
+    #[repr(C)]
+    struct FileCloneRange {
+        src_fd: i64,
+        src_offset: u64,
+        src_length: u64,
+        dest_fd: i64,
+        dest_offset: u64,
+    }
+
+    // SAFETY: both descriptors are open for the duration of the call and the
+    // struct is laid out exactly as the kernel's `file_clone_range`.
+    #[allow(unsafe_code)]
+    let cloned = unsafe {
+        let range = FileCloneRange {
+            src_fd: i64::from(std::os::fd::AsRawFd::as_raw_fd(&source_file)),
+            src_offset: offset,
+            src_length: length,
+            dest_fd: i64::from(std::os::fd::AsRawFd::as_raw_fd(&target)),
+            dest_offset: 0,
+        };
+        libc::ioctl(
+            std::os::fd::AsRawFd::as_raw_fd(&target),
+            libc::FICLONERANGE,
+            &range,
+        )
+    };
+    if cloned == 0 {
+        target.set_len(length)?;
+        return Ok(Some(CloneKind::Reflink));
+    }
+    let error = io::Error::last_os_error();
+    if !unsupported(&error) {
+        return Err(error);
+    }
+
+    let mut copied = 0u64;
+    while copied < length {
+        let mut input = i64::try_from(offset + copied).unwrap_or(i64::MAX);
+        let mut output = i64::try_from(copied).unwrap_or(i64::MAX);
+        // SAFETY: both descriptors are open and the offsets point at valid
+        // positions within each file.
+        #[allow(unsafe_code)]
+        let written = unsafe {
+            libc::copy_file_range(
+                std::os::fd::AsRawFd::as_raw_fd(&source_file),
+                &mut input,
+                std::os::fd::AsRawFd::as_raw_fd(&target),
+                &mut output,
+                (length - copied) as usize,
+                0,
+            )
+        };
+        if written < 0 {
+            let error = io::Error::last_os_error();
+            return if unsupported(&error) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        if written == 0 {
+            return Ok(None);
+        }
+        copied += written as u64;
+    }
+    Ok(Some(CloneKind::CopyFileRange))
+}
+
+fn unsupported(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EOPNOTSUPP | libc::ENOTTY | libc::EXDEV | libc::EINVAL | libc::ENOSYS)
+    )
+}

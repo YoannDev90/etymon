@@ -11,7 +11,7 @@ use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_core::tree::{EntryMode, Tree, TreeEntry};
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::Stamp;
+use etymon_repo::worktree::{ObjectStore, Stamp};
 use etymon_repo::{Repo, create_commit, materialize};
 use etymon_workspace::{Overlay, Stats, Workspace};
 
@@ -370,4 +370,30 @@ fn a_record_can_be_told_what_moved() {
     // A record that was not told anything forgets the watch rather than claiming it.
     workspace.record().expect("record");
     assert_eq!(workspace.watcher(), None);
+}
+
+#[test]
+fn mutating_a_materialized_file_does_not_touch_the_object() {
+    let (_dir, repo, commit) = setup();
+    let work = repo.root().join("work");
+    let (tree, blob) = match repo.read_object(commit).expect("read") {
+        Object::Commit(commit) => {
+            let Object::Tree(tree) = repo.read_object(commit.tree).expect("tree") else {
+                unreachable!()
+            };
+            let entry = tree
+                .entries()
+                .iter()
+                .find(|entry| entry.name == b"a.txt")
+                .expect("a.txt");
+            (commit.tree, entry.oid)
+        }
+        _ => unreachable!(),
+    };
+    materialize(tree, &work, repo.objects()).expect("materialize");
+    fs::write(work.join("a.txt"), b"mutated\n").expect("mutate");
+    assert_eq!(
+        repo.objects().read_blob(blob).expect("blob"),
+        b"one\n".to_vec()
+    );
 }

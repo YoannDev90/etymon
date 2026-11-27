@@ -62,8 +62,14 @@ fn write_tree(
             }
             EntryMode::Gitlink => return Err(Error::UnsupportedMode(EntryMode::Gitlink)),
             mode => {
-                let content = store.read_blob(entry.oid)?;
-                atomic_write_relaxed(&path, &content)?;
+                let written = match store.clone_blob(entry.oid, &path)? {
+                    Some(length) => length,
+                    None => {
+                        let content = store.read_blob(entry.oid)?;
+                        atomic_write_relaxed(&path, &content)?;
+                        content.len() as u64
+                    }
+                };
                 let permissions = if mode == EntryMode::Executable {
                     0o755
                 } else {
@@ -71,7 +77,7 @@ fn write_tree(
                 };
                 fs::set_permissions(&path, fs::Permissions::from_mode(permissions))?;
                 stats.files += 1;
-                stats.bytes += content.len() as u64;
+                stats.bytes += written;
             }
         }
     }
