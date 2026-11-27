@@ -428,7 +428,10 @@ builds the same snapshot through Raft and `etymon snapshot` triggers it.
 The Raft peers now have a real TCP transport, authenticated with a shared
 secret, configured by `ETYMON_RAFT_PEERS`, `ETYMON_RAFT_NODE_ID`,
 `ETYMON_RAFT_LISTEN` and `ETYMON_RAFT_SECRET`. The in-memory network remains the
-default for tests and single-node use. The chaos/failover suite (#8) remains. Phases 3 to 7 remain as described below.
+default for tests and single-node use. The chaos/failover suite is opt-in behind
+the `chaos` feature; it starts real daemons, pauses a quorum, kills a leader and
+checks failover latency, stale epochs and expired leases. Phases 3 to 7 remain as
+described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the
 `etyemond` daemon. The review screen is implemented, but it is not part of the

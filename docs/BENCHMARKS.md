@@ -130,6 +130,35 @@ So the next optimisation was not in the log: it was `record()`, which walked and
 hashed the whole workspace on every commit. That is now a stat cache — see the next
 section.
 
+## Phase 2 failover and chaos
+
+```sh
+cargo test -p etymon-daemon --features chaos --test chaos -- --test-threads=1 --nocapture
+```
+
+The suite starts three real `etyemond` processes over localhost, each with its
+own repository and a shared TCP Raft cluster. It is opt-in: the default test
+suite never pauses or kills a process.
+
+Measured 2026-11-27 on the 4-core sandbox, debug test build, five runs:
+
+| Scenario | Result |
+|---|---|
+| leader killed, first append on a survivor | 320–382 ms, mean 353 ms |
+| two followers paused, append to leader | no commit; `sequence` stays 1 |
+| stale application epoch after failover | rejected before commit |
+| expired lease token from a dead agent | rejected; no entry written |
+| follower killed, append while down, restarted | catches up to the committed state |
+
+The failover number is the whole path: `SIGKILL` the leader, wait until a
+survivor reports a new leader, then append and wait for the response. The
+election timeout is 100–200 ms, so the result is dominated by the first
+election round; the 2 s acceptance limit is not close. The paused-quorum case
+uses `SIGSTOP` on both followers; the leader cannot reach a quorum, and the
+append is checked before and after `SIGCONT`. A network partition has the same
+observable effect on the leader in this harness, but the harness pauses the
+process rather than dropping packets.
+
 ## The daemon is not an optimisation
 
 | 16 agents | Commits/s | p50 | p95 |

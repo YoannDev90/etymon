@@ -670,6 +670,41 @@ fn a_token_from_another_uid_is_rejected() {
 }
 
 #[test]
+fn a_token_whose_lease_expired_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+
+    let Response::Granted { token, .. } = call(
+        &socket,
+        &Request::Acquire {
+            name: "refs/heads/main".to_string(),
+            holder: "agent".to_string(),
+            ttl: 1,
+        },
+    )
+    .expect("acquire") else {
+        panic!("expected a lease");
+    };
+
+    std::thread::sleep(Duration::from_millis(1200));
+
+    let stale = call(
+        &socket,
+        &Request::Append {
+            token: Some(token),
+            entry: entry("refs/heads/main", 1).encode().expect("encode"),
+        },
+    )
+    .expect("append");
+    assert!(matches!(stale, Response::Error(_)), "{stale:?}");
+
+    let log = Log::open(Repo::open(dir.path()).expect("open").log_dir()).expect("log");
+    assert!(log.entries().is_empty());
+
+    stop(&socket, handle);
+}
+
+#[test]
 fn an_expired_token_is_rejected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let authority = Authority::new([13; 32]);

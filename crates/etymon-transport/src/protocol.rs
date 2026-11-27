@@ -68,6 +68,8 @@ pub enum Request {
     },
     /// Ask which leader epoch the daemon is in.
     Epoch,
+    /// Ask which Raft node currently leads.
+    Leader,
     /// Ask which paths moved after a version.
     Dirty {
         /// Version the client's index was written at.
@@ -170,6 +172,11 @@ pub enum Response {
         /// The epoch now in force.
         epoch: u64,
     },
+    /// The Raft leader, when one is known.
+    Leader {
+        /// Leader node id.
+        id: Option<u64>,
+    },
     /// The daemon is stopping.
     Bye,
     /// The stamps were written.
@@ -270,6 +277,10 @@ impl Request {
                 block.push("request", "epoch")?;
                 Vec::new()
             }
+            Self::Leader => {
+                block.push("request", "leader")?;
+                Vec::new()
+            }
             Self::Dirty { since, root } => {
                 block.push("request", "dirty")?;
                 block.push("since", since.to_string())?;
@@ -356,6 +367,7 @@ impl Request {
                 epoch: number(&block, "epoch")?,
             },
             "epoch" => Self::Epoch,
+            "leader" => Self::Leader,
             "dirty" => Self::Dirty {
                 since: number(&block, "since")?,
                 root: body.to_vec(),
@@ -438,6 +450,12 @@ impl Response {
                 };
                 block.push("response", name)?;
                 block.push("epoch", epoch.to_string())?;
+            }
+            Self::Leader { id } => {
+                block.push("response", "leader")?;
+                if let Some(id) = id {
+                    block.push("id", id.to_string())?;
+                }
             }
             Self::Recorded => block.push("response", "recorded")?,
             Self::Snapshot { sequence } => {
@@ -536,6 +554,12 @@ impl Response {
             },
             "epoch" => Self::Epoch {
                 epoch: number(&block, "epoch")?,
+            },
+            "leader" => Self::Leader {
+                id: block
+                    .get("id")
+                    .map(|raw| raw.parse().map_err(|_| Error::Malformed("id".to_string())))
+                    .transpose()?,
             },
             "recorded" => Self::Recorded,
             "snapshot" => Self::Snapshot {
@@ -679,6 +703,7 @@ mod tests {
             Request::Claims,
             Request::Advance { epoch: 2 },
             Request::Epoch,
+            Request::Leader,
             Request::Dirty {
                 since: 7,
                 root: b"tree".to_vec(),

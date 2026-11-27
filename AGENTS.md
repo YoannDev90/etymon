@@ -22,6 +22,12 @@ cargo fmt --all
 cargo deny check
 ```
 
+The opt-in chaos suite starts real daemons and pauses or kills them:
+
+```sh
+cargo test -p etymon-daemon --features chaos --test chaos -- --test-threads=1
+```
+
 `mise` itself lives in `~/.local/bin/mise` and is installed from the GitHub
 release tarball, not from a pipe-to-shell script.
 

@@ -282,6 +282,12 @@ impl RaftNode {
         self.id
     }
 
+    /// Returns the leader this node currently knows, if any.
+    #[must_use]
+    pub fn leader(&self) -> Option<u64> {
+        self.raft.metrics().borrow_watched().current_leader
+    }
+
     /// Returns the current application state.
     #[must_use]
     pub fn state(&self) -> State {
@@ -329,6 +335,14 @@ impl RaftNode {
     /// The entry's sequence is assigned by the state machine when it applies,
     /// so every node derives the same sequence from the same committed prefix.
     pub fn append(&self, entry: Entry) -> Result<(), RaftError> {
+        let state = self.log.lock().expect("application log").state().clone();
+        if entry.epoch < state.epoch {
+            return Err(Error::EpochRegression {
+                previous: state.epoch,
+                found: entry.epoch,
+            }
+            .into());
+        }
         let command = RaftCommand {
             entry: entry.encode()?,
         };
@@ -714,7 +728,6 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
                     let mut log = self.log.lock().expect("application log");
                     if !log.contains(decoded.id) {
                         decoded.sequence = log.state().sequence + 1;
-                        decoded.epoch = decoded.epoch.max(log.state().epoch.max(1));
                         log.append(decoded).map_err(|error| {
                             io::Error::new(io::ErrorKind::InvalidData, error.to_string())
                         })?;

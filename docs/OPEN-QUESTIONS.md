@@ -230,8 +230,10 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 8. Testing and benchmarks
 
-- [ ] Chaos framework: how do we inject partitions, pauses, crashes and clock
-      skew?
+- [x] Chaos framework: real `etyemond` processes, `SIGSTOP`/`SIGCONT` for a
+      paused quorum and `SIGKILL` for leader failover; the suite is behind the
+      `chaos` feature. Packet-level partitions and clock skew remain future
+      injections.
 - [x] Determinism testing: replay a log and compare state hashes; snapshot plus tail.
 - [ ] Fuzzing targets: which decoders and which protocol surfaces?
 - [ ] Corpora: which repositories, which sizes, which baselines.

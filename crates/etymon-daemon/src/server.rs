@@ -284,6 +284,14 @@ impl Daemon {
                     epoch: self.leases.epoch(),
                 }
             }
+            Request::Leader => {
+                if !may_read(principal) {
+                    return denied();
+                }
+                Response::Leader {
+                    id: self.log.leader(),
+                }
+            }
             Request::Snapshot => {
                 if !principal.is_admin() {
                     return denied();
@@ -372,10 +380,13 @@ impl Daemon {
             let Operation::RefUpdated { name, .. } = operation else {
                 continue;
             };
-            if let Some(held) = self.leases.token_of(name)
-                && Some(&held) != token.as_ref()
-            {
-                return Response::Error(format!("{name} is leased"));
+            match (token.as_deref(), self.leases.token_of(name)) {
+                (Some(token), Some(held)) if token == held => {}
+                (Some(_), _) => {
+                    return Response::Error("unknown or expired lease".to_string());
+                }
+                (None, Some(_)) => return Response::Error(format!("{name} is leased")),
+                (None, None) => {}
             }
         }
 

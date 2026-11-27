@@ -20,6 +20,10 @@ libc = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 thiserror = { workspace = true }
 
+[features]
+# The real-process chaos suite is opt-in: it pauses and kills daemons.
+chaos = []
+
 [dev-dependencies]
 rcgen = "0.13"
 tempfile = "3"

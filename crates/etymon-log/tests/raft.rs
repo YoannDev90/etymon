@@ -70,6 +70,27 @@ fn a_direct_log_is_adopted_by_the_replicated_path() {
 }
 
 #[test]
+fn a_stale_epoch_append_is_rejected_before_it_is_committed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let node = RaftNode::open_single(dir.path().join("log"), 1).expect("open");
+    let mut first = entry("refs/heads/main", 1);
+    first.epoch = 5;
+    node.append(first).expect("append");
+    let mut stale = entry("refs/heads/stale", 2);
+    stale.epoch = 4;
+    let error = node.append(stale).expect_err("stale epoch");
+    assert!(matches!(
+        error,
+        etymon_log::RaftError::Log(etymon_log::Error::EpochRegression {
+            previous: 5,
+            found: 4
+        })
+    ));
+    assert_eq!(node.state().sequence, 1);
+    assert!(!node.state().refs.contains_key("refs/heads/stale"));
+}
+
+#[test]
 fn a_snapshot_compacts_the_application_log_and_survives_a_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log_dir = dir.path().join("log");
