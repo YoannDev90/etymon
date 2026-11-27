@@ -4,6 +4,7 @@ mod cas;
 mod fsck;
 mod gc;
 mod history;
+mod json;
 mod objects;
 mod remote;
 mod semantic;
@@ -27,6 +28,9 @@ use etymon_core::oid::Oid;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Emit the versioned JSON result instead of human text.
+    #[arg(long, global = true)]
+    json: bool,
 }
 
 /// What to do with a collection epoch.
@@ -229,6 +233,9 @@ enum Command {
     Log {
         /// Commit to start from.
         oid: Option<String>,
+        /// Maximum number of commits to report; zero means no limit.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
     },
     /// Show how a ref moved, newest first.
     Reflog {
@@ -267,6 +274,9 @@ enum Command {
         old: String,
         /// Newer revision.
         new: String,
+        /// Maximum number of changes to report; zero means no limit.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
     },
     /// Report what two branches did to the same symbols.
     Conflicts {
@@ -308,12 +318,19 @@ enum Command {
         rev: String,
     },
     /// Verify every object, ref and change, and report unreachable objects.
-    Fsck,
+    Fsck {
+        /// Maximum number of dangling objects to report; zero means no limit.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
+    },
     /// Remove objects no ref, reflog, ready branch, change, workspace or epoch reaches.
     Gc {
         /// Report what would be removed without removing it.
         #[arg(long)]
         dry_run: bool,
+        /// Maximum number of objects to report; zero means no limit.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
         /// Manage collection epochs.
         #[command(subcommand)]
         action: Option<GcAction>,
@@ -362,17 +379,101 @@ fn main() -> ExitCode {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 
-    match run() {
+    let args: Vec<String> = std::env::args().collect();
+    let json_requested = args.iter().any(|arg| arg == "--json");
+    let command_name = args
+        .iter()
+        .skip(1)
+        .find(|arg| !arg.starts_with('-'))
+        .map(String::as_str)
+        .unwrap_or("unknown");
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(error) => {
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                let _ = error.print();
+                return ExitCode::SUCCESS;
+            }
+            if json_requested {
+                let _ = json::emit(&json::error(
+                    command_name,
+                    "invalid_arguments",
+                    &error.to_string(),
+                ));
+            } else {
+                let _ = error.print();
+            }
+            return ExitCode::from(2);
+        }
+    };
+
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("etymon: {error:#}");
+            if json_requested {
+                if error.downcast_ref::<json::Reported>().is_none() {
+                    let code = if error.downcast_ref::<json::Unsupported>().is_some() {
+                        "unsupported_json"
+                    } else {
+                        "command_failed"
+                    };
+                    let _ = json::emit(&json::error(command_name, code, &format!("{error:#}")));
+                }
+            } else {
+                eprintln!("etymon: {error:#}");
+            }
             ExitCode::FAILURE
         }
     }
 }
 
-fn run() -> Result<()> {
-    match Cli::parse().command {
+fn run(cli: Cli) -> Result<()> {
+    if cli.json {
+        run_json(cli.command)
+    } else {
+        run_human(cli.command)
+    }
+}
+
+fn run_json(command: Command) -> Result<()> {
+    match command {
+        Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref(), true),
+        Command::Log { oid, limit } => history::log(oid.as_deref(), limit, true),
+        Command::Integrate {
+            reference,
+            all,
+            force,
+        } => match (all, reference) {
+            (true, _) => history::integrate_all(force, true),
+            (false, Some(reference)) => history::integrate(&reference, force),
+            (false, None) => Err(anyhow::anyhow!("name a branch, or pass --all")),
+        },
+        Command::Approve { reference, drop } => history::approve(&reference, drop, true),
+        Command::Status => workspace::status(true),
+        Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, true),
+        Command::Review {
+            old,
+            new,
+            once,
+            view,
+        } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), true),
+        Command::Callers { name, rev } => semantic::callers(&name, &rev, true),
+        Command::Impact { name, rev } => semantic::impact(&name, &rev, true),
+        Command::Fsck { limit } => fsck::run(limit, true),
+        Command::Gc {
+            dry_run,
+            limit,
+            action,
+        } => gc::run(dry_run, action, limit, true),
+        _ => Err(json::unsupported()),
+    }
+}
+
+fn run_human(command: Command) -> Result<()> {
+    match command {
         Command::Init { path } => objects::init(&path),
         Command::HashObject { stdin, write, path } => {
             objects::hash_object(stdin, write, path.as_deref())
@@ -405,22 +506,24 @@ fn run() -> Result<()> {
             scopes,
             ttl,
         } => remote::token(principal, scopes, ttl),
-        Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref()),
-        Command::Log { oid } => history::log(oid.as_deref()),
+        Command::Branch { name, start } => {
+            history::branch(name.as_deref(), start.as_deref(), false)
+        }
+        Command::Log { oid, limit } => history::log(oid.as_deref(), limit, false),
         Command::Reflog { reference } => history::reflog(reference.as_deref()),
         Command::Integrate {
             reference,
             all,
             force,
         } => match (all, reference) {
-            (true, _) => history::integrate_all(force),
+            (true, _) => history::integrate_all(force, false),
             (false, Some(reference)) => history::integrate(&reference, force),
             (false, None) => Err(anyhow::anyhow!("name a branch, or pass --all")),
         },
-        Command::Approve { reference, drop } => history::approve(&reference, drop),
-        Command::Status => workspace::status(),
+        Command::Approve { reference, drop } => history::approve(&reference, drop, false),
+        Command::Status => workspace::status(false),
         Command::Symbols { path } => semantic::symbols(&path),
-        Command::SemanticDiff { old, new } => semantic::diff(&old, &new),
+        Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, false),
         Command::Conflicts { ours, theirs, base } => {
             semantic::conflicts(&ours, &theirs, base.as_deref())
         }
@@ -429,11 +532,15 @@ fn run() -> Result<()> {
             new,
             once,
             view,
-        } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref()),
-        Command::Callers { name, rev } => semantic::callers(&name, &rev),
-        Command::Impact { name, rev } => semantic::impact(&name, &rev),
-        Command::Fsck => fsck::run(),
-        Command::Gc { dry_run, action } => gc::run(dry_run, action),
+        } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), false),
+        Command::Callers { name, rev } => semantic::callers(&name, &rev, false),
+        Command::Impact { name, rev } => semantic::impact(&name, &rev, false),
+        Command::Fsck { limit } => fsck::run(limit, false),
+        Command::Gc {
+            dry_run,
+            limit,
+            action,
+        } => gc::run(dry_run, action, limit, false),
         Command::Daemon {
             stop,
             listen,

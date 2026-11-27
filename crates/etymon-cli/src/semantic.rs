@@ -18,8 +18,10 @@ use etymon_review::{
 use etymon_semantic::{
     Cache, Change, Extract, Rust, SemanticExtractor, Symbol, Symbols, Verdict, body_of,
 };
+use serde_json::{Value, json};
 
 use crate::history::MAIN;
+use crate::json;
 use crate::{discover, parse_oid};
 
 /// A call, with both ends placed in the repository.
@@ -54,22 +56,39 @@ pub fn symbols(path: &Path) -> Result<()> {
 }
 
 /// Reports what changed between two revisions, in symbols.
-pub fn diff(old: &str, new: &str) -> Result<()> {
+pub fn diff(old: &str, new: &str, limit: usize, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
 
     let before = symbols_of(&collect(&repo, &cache, resolve(&repo, old)?)?);
     let after = symbols_of(&collect(&repo, &cache, resolve(&repo, new)?)?);
 
-    for change in etymon_semantic::compare(&before, &after) {
+    let changes = etymon_semantic::compare(&before, &after);
+    if json_output {
+        let total = changes.len();
+        let reported: Vec<Value> = changes
+            .iter()
+            .take(if limit == 0 { total } else { limit })
+            .map(change_json)
+            .collect();
+        json::emit(&json::value(
+            "semantic-diff",
+            json!({"changes": reported, "truncated": total > reported.len()}),
+        ))?;
+        return Ok(());
+    }
+    for change in changes
+        .iter()
+        .take(if limit == 0 { usize::MAX } else { limit })
+    {
         match change {
             Change::Moved { symbol, from, to } => {
-                println!("{:<9} {:<24} {from} → {to}", "moved", label(&symbol));
+                println!("{:<9} {:<24} {from} → {to}", "moved", label(symbol));
             }
             Change::Renamed {
                 symbol, from, to, ..
             } => {
-                println!("{:<9} {:<24} {from} → {to}", "renamed", label(&symbol));
+                println!("{:<9} {:<24} {from} → {to}", "renamed", label(symbol));
             }
             Change::Shifted {
                 symbol,
@@ -83,32 +102,90 @@ pub fn diff(old: &str, new: &str) -> Result<()> {
                     println!(
                         "{:<9} {:<24} {to_path} (was {from_name}) ({percent}% similar)",
                         "renamed",
-                        label(&symbol)
+                        label(symbol)
                     );
                 } else {
                     println!(
                         "{:<9} {:<24} {from_path} → {to_path} ({percent}% similar)",
                         "moved",
-                        label(&symbol)
+                        label(symbol)
                     );
                 }
             }
             Change::Modified { symbol, path } => {
-                println!("{:<9} {:<24} {path}", "modified", label(&symbol));
+                println!("{:<9} {:<24} {path}", "modified", label(symbol));
             }
             Change::Added { symbol, path } => {
-                println!("{:<9} {:<24} {path}", "added", label(&symbol));
+                println!("{:<9} {:<24} {path}", "added", label(symbol));
             }
             Change::Removed { symbol, path } => {
-                println!("{:<9} {:<24} {path}", "removed", label(&symbol));
+                println!("{:<9} {:<24} {path}", "removed", label(symbol));
             }
         }
     }
     Ok(())
 }
 
+fn change_json(change: &Change) -> Value {
+    match change {
+        Change::Moved { symbol, from, to } => json!({
+            "kind": "moved",
+            "symbol": symbol.name,
+            "symbol_kind": symbol.kind.as_str(),
+            "from": from,
+            "to": to,
+        }),
+        Change::Renamed {
+            symbol,
+            path,
+            from,
+            to,
+        } => json!({
+            "kind": "renamed",
+            "symbol": symbol.name,
+            "symbol_kind": symbol.kind.as_str(),
+            "path": path,
+            "from": from,
+            "to": to,
+        }),
+        Change::Shifted {
+            symbol,
+            from_path,
+            from_name,
+            to_path,
+            similarity,
+        } => json!({
+            "kind": "shifted",
+            "symbol": symbol.name,
+            "symbol_kind": symbol.kind.as_str(),
+            "from_path": from_path,
+            "from_name": from_name,
+            "to_path": to_path,
+            "similarity": similarity,
+        }),
+        Change::Modified { symbol, path } => json!({
+            "kind": "modified",
+            "symbol": symbol.name,
+            "symbol_kind": symbol.kind.as_str(),
+            "path": path,
+        }),
+        Change::Added { symbol, path } => json!({
+            "kind": "added",
+            "symbol": symbol.name,
+            "symbol_kind": symbol.kind.as_str(),
+            "path": path,
+        }),
+        Change::Removed { symbol, path } => json!({
+            "kind": "removed",
+            "symbol": symbol.name,
+            "symbol_kind": symbol.kind.as_str(),
+            "path": path,
+        }),
+    }
+}
+
 /// Lists the symbols that call a name.
-pub fn callers(name: &str, rev: &str) -> Result<()> {
+pub fn callers(name: &str, rev: &str, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
     let commit = resolve(&repo, rev)?;
@@ -117,16 +194,28 @@ pub fn callers(name: &str, rev: &str) -> Result<()> {
     let edges = graph(&files, &tests);
 
     let mut seen = BTreeSet::new();
+    let mut callers = Vec::new();
     for edge in &edges {
         if is_named(&edge.to, name) && seen.insert((edge.from.clone(), edge.from_path.clone())) {
-            println!("{:<28} {}:{}", edge.from, edge.from_path, edge.line);
+            if json_output {
+                callers.push(json!({
+                    "symbol": edge.from,
+                    "path": edge.from_path,
+                    "line": edge.line,
+                }));
+            } else {
+                println!("{:<28} {}:{}", edge.from, edge.from_path, edge.line);
+            }
         }
+    }
+    if json_output {
+        json::emit(&json::value("callers", json!({"callers": callers})))?;
     }
     Ok(())
 }
 
 /// Lists every symbol a change to a name could reach, nearest first.
-pub fn impact(name: &str, rev: &str) -> Result<()> {
+pub fn impact(name: &str, rev: &str, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let files = collect(&repo, &cache_for(&repo)?, resolve(&repo, rev)?)?;
     let tests = collect_tests(&repo, &cache_for(&repo)?, resolve(&repo, rev)?)?;
@@ -144,6 +233,7 @@ pub fn impact(name: &str, rev: &str) -> Result<()> {
         .collect();
 
     let mut reached = BTreeSet::new();
+    let mut impacted = Vec::new();
     while !frontier.is_empty() {
         let mut next = BTreeSet::new();
         for edge in &edges {
@@ -153,11 +243,22 @@ pub fn impact(name: &str, rev: &str) -> Result<()> {
             }
             let caller = (edge.from_path.clone(), edge.from.clone());
             if reached.insert(caller.clone()) {
-                println!("{:<28} {}:{}", caller.1, caller.0, edge.line);
+                if json_output {
+                    impacted.push(json!({
+                        "symbol": caller.1,
+                        "path": caller.0,
+                        "line": edge.line,
+                    }));
+                } else {
+                    println!("{:<28} {}:{}", caller.1, caller.0, edge.line);
+                }
                 next.insert(caller);
             }
         }
         frontier = next;
+    }
+    if json_output {
+        json::emit(&json::value("impact", json!({"impact": impacted})))?;
     }
     Ok(())
 }
@@ -449,7 +550,16 @@ fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
 ///
 /// With no revision given, it opens the queue: every branch holding commits that
 /// `main` does not have, oldest first.
-pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&str>) -> Result<()> {
+pub fn review(
+    old: Option<&str>,
+    new: Option<&str>,
+    once: bool,
+    view: Option<&str>,
+    json_output: bool,
+) -> Result<()> {
+    if json_output && !once {
+        bail!("--json requires --once for review");
+    }
     let repo = discover()?;
     let cache = cache_for(&repo)?;
     let mut queue = waiting(&repo, &cache)?;
@@ -483,7 +593,15 @@ pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&st
         if once || !std::io::stdout().is_terminal() {
             // A fixed size keeps the output of `--once` the same everywhere.
             let (width, height) = if once { (100, 24) } else { terminal_size() };
-            print!("{}", render_once(&app, width, height));
+            let frame = render_once(&app, width, height);
+            if json_output {
+                json::emit(&json::value(
+                    "review",
+                    json!({"from": from, "to": to, "view": chosen, "frame": frame}),
+                ))?;
+            } else {
+                print!("{frame}");
+            }
             return Ok(());
         }
 
@@ -508,7 +626,7 @@ pub fn review(old: Option<&str>, new: Option<&str>, once: bool, view: Option<&st
                 to = previous;
             }
             Outcome::Ready { branch, ready } => {
-                crate::history::approve(&branch, !ready)?;
+                crate::history::approve(&branch, !ready, false)?;
                 queue = waiting(&repo, &cache)?;
             }
         }

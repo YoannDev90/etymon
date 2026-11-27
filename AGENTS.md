@@ -75,6 +75,9 @@ authorization, and `etymon gc` roots.
 - Decoder property tests live in `crates/*/tests/property.rs`; `fuzz/` is excluded
   from the workspace and holds the `cargo-fuzz` parser target.
 
+- `--json` is the machine form; `docs/JSON.md` is the schema. Results carry
+  `schema: 1`, `command`, `ok`, and errors carry a stable `code`. `--limit`
+  and `truncated` bound `log`, `semantic-diff`, `fsck` and `gc`.
 - Encoders are canonical: one logical value, one byte representation. Decoders
   reject anything that is not canonical. The v1 compatibility choices live in
   `docs/FORMAT.md` §12: no feature flags, raw-byte tree names, Linux-only,

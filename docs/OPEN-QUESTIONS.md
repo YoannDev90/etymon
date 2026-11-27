@@ -176,7 +176,9 @@ are all closed; what remains is design detail to settle as the code lands.
 - [ ] Where does the semantic index live: CAS artifacts, a separate store, or
       both?
 - [ ] Query surface: subcommands, a query DSL, or something SQL-like?
-- [ ] Output schema: stable JSON, versioned, paginated, token-efficient.
+- [x] Output schema: versioned JSON behind `--json`, documented in
+      `docs/JSON.md`; `--limit` and `truncated` for large results. The human
+      output is unchanged without the flag.
 - [ ] What does a human see by default in `etymon diff`?
 
 ## 7. Product and operations

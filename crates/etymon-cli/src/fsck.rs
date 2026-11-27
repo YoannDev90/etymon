@@ -10,11 +10,13 @@ use etymon_core::tree::EntryMode;
 use etymon_log::Log;
 use etymon_refs::{Head, MAIN};
 use etymon_repo::Repo;
+use serde_json::json;
 
 use crate::discover;
+use crate::json;
 
 /// Checks every object, ref and change, and reports objects no root reaches.
-pub fn run() -> Result<()> {
+pub fn run(limit: usize, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let log = Log::open(repo.log_dir())?;
     let mut errors = Vec::new();
@@ -188,9 +190,44 @@ pub fn run() -> Result<()> {
         .copied()
         .collect();
 
+    let shown = if limit == 0 {
+        unreachable.len()
+    } else {
+        unreachable.len().min(limit)
+    };
+    let truncated = shown < unreachable.len();
+
+    if json_output {
+        let dangling: Vec<String> = unreachable
+            .iter()
+            .take(shown)
+            .map(|oid| oid.to_hex())
+            .collect();
+        let report = json::envelope(
+            "fsck",
+            errors.is_empty(),
+            json!({
+                "checked": objects.len(),
+                "reachable": reachable.len(),
+                "dangling": dangling,
+                "dangling_total": unreachable.len(),
+                "truncated": truncated,
+                "errors": errors,
+            }),
+        );
+        json::emit(&report)?;
+        if !errors.is_empty() {
+            return Err(json::reported());
+        }
+        return Ok(());
+    }
+
     if errors.is_empty() {
-        for oid in &unreachable {
+        for oid in unreachable.iter().take(shown) {
             println!("dangling {oid}");
+        }
+        if truncated {
+            println!("... {} more dangling object(s)", unreachable.len() - shown);
         }
         println!(
             "checked {} object(s): {} reachable, {} unreachable",

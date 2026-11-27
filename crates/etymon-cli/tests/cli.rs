@@ -36,6 +36,10 @@ fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).expect("utf8")
 }
 
+fn json_stdout(output: &Output) -> serde_json::Value {
+    serde_json::from_str(&stdout(output)).expect("JSON stdout")
+}
+
 #[test]
 fn cas_publish_and_fetch_round_trip() {
     let source = tempfile::tempdir().expect("tempdir");
@@ -2726,4 +2730,111 @@ fn gc_refuses_a_missing_root_and_removes_nothing() {
         run(root, &["cat-file", "-p", &orphan]).status.success(),
         "a failed collection removed an object"
     );
+}
+
+#[test]
+fn json_commands_share_the_versioned_envelope() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"a\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let log = run(root, &["log", "--json"]);
+    assert!(
+        log.status.success(),
+        "{}",
+        String::from_utf8_lossy(&log.stderr)
+    );
+    let log = json_stdout(&log);
+    assert_eq!(log["schema"], 1);
+    assert_eq!(log["command"], "log");
+    assert_eq!(log["ok"], true);
+    assert_eq!(log["commits"].as_array().expect("commits").len(), 1);
+    assert_eq!(log["truncated"], false);
+
+    let status = json_stdout(&run(root, &["status", "--json"]));
+    assert_eq!(status["command"], "status");
+    assert_eq!(status["clean"], true);
+
+    let branch = json_stdout(&run(root, &["branch", "--json"]));
+    assert_eq!(branch["command"], "branch");
+    assert!(
+        branch["branches"]
+            .as_array()
+            .expect("branches")
+            .iter()
+            .any(|branch| branch["name"] == "main")
+    );
+
+    let fsck = json_stdout(&run(root, &["fsck", "--json"]));
+    assert_eq!(fsck["command"], "fsck");
+    assert_eq!(fsck["ok"], true);
+    assert!(fsck["checked"].as_u64().expect("checked") > 0);
+
+    let gc = json_stdout(&run(root, &["gc", "--dry-run", "--json"]));
+    assert_eq!(gc["command"], "gc");
+    assert_eq!(gc["dry_run"], true);
+    assert_eq!(gc["would_remove_total"], 0);
+
+    let diff = json_stdout(&run(root, &["semantic-diff", "HEAD", "HEAD", "--json"]));
+    assert_eq!(diff["command"], "semantic-diff");
+    assert_eq!(diff["changes"].as_array().expect("changes").len(), 0);
+
+    let callers = json_stdout(&run(root, &["callers", "main", "--json"]));
+    assert_eq!(callers["command"], "callers");
+    assert!(callers["callers"].is_array());
+
+    let impact = json_stdout(&run(root, &["impact", "main", "--json"]));
+    assert_eq!(impact["command"], "impact");
+    assert!(impact["impact"].is_array());
+
+    let review = json_stdout(&run(root, &["review", "HEAD", "HEAD", "--once", "--json"]));
+    assert_eq!(review["command"], "review");
+    assert!(!review["frame"].as_str().expect("frame").is_empty());
+
+    let approve = json_stdout(&run(root, &["approve", "main", "--json"]));
+    assert_eq!(approve["command"], "approve");
+    assert_eq!(approve["ready"], true);
+
+    let opened = json_stdout(&run(root, &["gc", "epoch", "open", "--json"]));
+    assert_eq!(opened["action"], "epoch-open");
+    let epoch = opened["epoch"].as_str().expect("epoch").to_string();
+    let listed = json_stdout(&run(root, &["gc", "epoch", "list", "--json"]));
+    assert_eq!(listed["action"], "epoch-list");
+    assert_eq!(listed["epochs"].as_array().expect("epochs").len(), 1);
+    let closed = json_stdout(&run(root, &["gc", "epoch", "close", &epoch, "--json"]));
+    assert_eq!(closed["action"], "epoch-close");
+}
+
+#[test]
+fn json_errors_and_limits_are_structured() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    assert!(run(root, &["commit", "-m", "second"]).status.success());
+
+    let log = run(root, &["log", "--json", "--limit", "1"]);
+    assert!(log.status.success());
+    let log = json_stdout(&log);
+    assert_eq!(log["commits"].as_array().expect("commits").len(), 1);
+    assert_eq!(log["truncated"], true);
+
+    let outside = tempfile::tempdir().expect("tempdir");
+    let failed = run(outside.path(), &["status", "--json"]);
+    assert!(!failed.status.success());
+    let failed = json_stdout(&failed);
+    assert_eq!(failed["schema"], 1);
+    assert_eq!(failed["ok"], false);
+    assert_eq!(failed["error"]["code"], "command_failed");
+
+    let unsupported = run(root, &["hash-object", "--json"]);
+    assert!(!unsupported.status.success());
+    let unsupported = json_stdout(&unsupported);
+    assert_eq!(unsupported["ok"], false);
+    assert_eq!(unsupported["error"]["code"], "unsupported_json");
+    assert!(unsupported["error"]["message"].as_str().is_some());
 }

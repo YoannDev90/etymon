@@ -16,7 +16,9 @@ use etymon_repo::worktree::flatten;
 use etymon_repo::worktree::{diff_reusing, diff_watching};
 use etymon_repo::{PathChanges, Ready, Repo, create_commit, merge_base, sync_tree};
 use etymon_workspace::{Stats, Workspace};
+use serde_json::{Value, json};
 
+use crate::json;
 use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
 
 pub(crate) const MAIN: &str = etymon_refs::MAIN;
@@ -169,14 +171,30 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool) -> Result<()>
     Ok(())
 }
 
-pub fn branch(name: Option<&str>, start: Option<&str>) -> Result<()> {
+pub fn branch(name: Option<&str>, start: Option<&str>, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let mut log = Log::open(repo.log_dir())?;
 
     let Some(name) = name else {
-        for (ref_name, oid) in &log.state().refs {
-            if let Some(short) = ref_name.strip_prefix("refs/heads/") {
-                println!("{short}\t{oid}");
+        let branches: Vec<Value> = log
+            .state()
+            .refs
+            .iter()
+            .filter_map(|(ref_name, oid)| {
+                ref_name
+                    .strip_prefix("refs/heads/")
+                    .map(|short| json!({"name": short, "commit": oid.to_hex()}))
+            })
+            .collect();
+        if json_output {
+            json::emit(&json::value("branch", json!({"branches": branches})))?;
+        } else {
+            for branch in &branches {
+                println!(
+                    "{}\t{}",
+                    branch["name"].as_str().unwrap_or(""),
+                    branch["commit"].as_str().unwrap_or("")
+                );
             }
         }
         return Ok(());
@@ -211,7 +229,14 @@ pub fn branch(name: Option<&str>, start: Option<&str>) -> Result<()> {
         .copied()
         .unwrap_or(Oid::ZERO);
     if old == target {
-        println!("{name} is already at {target}");
+        if json_output {
+            json::emit(&json::value(
+                "branch",
+                json!({"branch": name, "commit": target.to_hex(), "changed": false}),
+            ))?;
+        } else {
+            println!("{name} is already at {target}");
+        }
         return Ok(());
     }
     if old != Oid::ZERO {
@@ -231,10 +256,16 @@ pub fn branch(name: Option<&str>, start: Option<&str>) -> Result<()> {
         }],
     };
     remote::append(&mut log, entry)?;
+    if json_output {
+        json::emit(&json::value(
+            "branch",
+            json!({"branch": name, "commit": target.to_hex(), "changed": true}),
+        ))?;
+    }
     Ok(())
 }
 
-pub fn log(raw: Option<&str>) -> Result<()> {
+pub fn log(raw: Option<&str>, limit: usize, json_output: bool) -> Result<()> {
     let repo: Repo = discover()?;
     let start = match raw {
         Some(raw) => parse_oid(raw)?,
@@ -259,25 +290,57 @@ pub fn log(raw: Option<&str>) -> Result<()> {
 
     let mut stack = vec![start];
     let mut seen = HashSet::new();
+    let mut commits = Vec::new();
+    let mut truncated = false;
     while let Some(oid) = stack.pop() {
         if !seen.insert(oid) {
             continue;
         }
+        if limit > 0 && commits.len() == limit {
+            truncated = true;
+            break;
+        }
         let Object::Commit(commit) = repo.read_object(oid)? else {
             bail!("{oid} is not a commit");
         };
-        println!("commit {oid}");
-        println!("Author: {}", commit.author.encode());
-        println!();
-        for line in String::from_utf8_lossy(&commit.message).lines() {
-            println!("    {line}");
+        if json_output {
+            commits.push(json!({
+                "oid": oid.to_hex(),
+                "tree": commit.tree.to_hex(),
+                "parents": commit.parents.iter().map(|oid| oid.to_hex()).collect::<Vec<_>>(),
+                "author": identity_json(&commit.author),
+                "committer": identity_json(&commit.committer),
+                "message": String::from_utf8_lossy(&commit.message),
+            }));
+        } else {
+            println!("commit {oid}");
+            println!("Author: {}", commit.author.encode());
+            println!();
+            for line in String::from_utf8_lossy(&commit.message).lines() {
+                println!("    {line}");
+            }
+            println!();
         }
-        println!();
         for parent in commit.parents.iter().rev() {
             stack.push(*parent);
         }
     }
+    if json_output {
+        json::emit(&json::value(
+            "log",
+            json!({"commits": commits, "truncated": truncated}),
+        ))?;
+    }
     Ok(())
+}
+
+fn identity_json(identity: &etymon_core::commit::Identity) -> Value {
+    json!({
+        "name": identity.name,
+        "email": identity.email,
+        "time": identity.time,
+        "tz": identity.tz,
+    })
 }
 
 /// Shows the ref movements recorded in the log, newest first.
@@ -561,7 +624,7 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
         }
     };
 
-    let tip = merge_into(&repo, &mut log, &ref_name, ours, reference, force)?;
+    let tip = merge_into(&repo, &mut log, &ref_name, ours, reference, force, false)?;
     match workspace {
         Some(workspace) if tip != ours => catch_up(&repo, workspace, ours, tip)?,
         None if tip != ours => sync_root(&repo, ours, tip)?,
@@ -574,7 +637,7 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
 ///
 /// The commit is recorded, not just the name: an approval is about a change, so a
 /// branch that moves afterwards is no longer approved.
-pub fn approve(reference: &str, drop: bool) -> Result<()> {
+pub fn approve(reference: &str, drop: bool, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let (tip, name) = crate::workspace::resolve(&repo, reference)?;
     let branch = name
@@ -588,12 +651,26 @@ pub fn approve(reference: &str, drop: bool) -> Result<()> {
 
     if drop {
         let Some(at) = entry else {
-            println!("{branch} was not marked ready");
+            if json_output {
+                json::emit(&json::value(
+                    "approve",
+                    json!({"branch": branch, "ready": false, "changed": false}),
+                ))?;
+            } else {
+                println!("{branch} was not marked ready");
+            }
             return Ok(());
         };
         ready.remove(at);
         repo.write_ready(&ready)?;
-        println!("no longer ready: {branch}");
+        if json_output {
+            json::emit(&json::value(
+                "approve",
+                json!({"branch": branch, "ready": false, "changed": true}),
+            ))?;
+        } else {
+            println!("no longer ready: {branch}");
+        }
         return Ok(());
     }
 
@@ -606,7 +683,19 @@ pub fn approve(reference: &str, drop: bool) -> Result<()> {
     // marking again is also how a branch a merge stopped on is offered another try.
     match entry {
         Some(at) if ready[at].commit == tip && !ready[at].blocked => {
-            println!("{branch} was already marked ready");
+            if json_output {
+                json::emit(&json::value(
+                    "approve",
+                    json!({
+                        "branch": branch,
+                        "commit": tip.to_hex(),
+                        "ready": true,
+                        "changed": false,
+                    }),
+                ))?;
+            } else {
+                println!("{branch} was already marked ready");
+            }
             return Ok(());
         }
         Some(at) => {
@@ -620,7 +709,19 @@ pub fn approve(reference: &str, drop: bool) -> Result<()> {
         }),
     }
     repo.write_ready(&ready)?;
-    println!("ready: {branch} at {}", &tip.to_hex()[..16]);
+    if json_output {
+        json::emit(&json::value(
+            "approve",
+            json!({
+                "branch": branch,
+                "commit": tip.to_hex(),
+                "ready": true,
+                "changed": true,
+            }),
+        ))?;
+    } else {
+        println!("ready: {branch} at {}", &tip.to_hex()[..16]);
+    }
     Ok(())
 }
 
@@ -628,7 +729,7 @@ pub fn approve(reference: &str, drop: bool) -> Result<()> {
 ///
 /// Stops at the first one that cannot be merged and leaves it, and everything after
 /// it, ready: a failed merge is a question for a person, not something to skip past.
-pub fn integrate_all(force: bool) -> Result<()> {
+pub fn integrate_all(force: bool, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let mut log = Log::open(repo.log_dir())?;
     let workspace = Workspace::find(Path::new("."))?;
@@ -646,7 +747,14 @@ pub fn integrate_all(force: bool) -> Result<()> {
 
     let mut ready = repo.read_ready()?;
     if ready.is_empty() {
-        println!("nothing is marked ready");
+        if json_output {
+            json::emit(&json::value(
+                "integrate",
+                json!({"integrated": 0, "remaining": [], "notes": ["nothing is marked ready"]}),
+            ))?;
+        } else {
+            println!("nothing is marked ready");
+        }
         return Ok(());
     }
 
@@ -670,11 +778,17 @@ pub fn integrate_all(force: bool) -> Result<()> {
     }
     let mut ours = before;
     let mut done = 0;
+    let mut notes = Vec::new();
 
     while let Some(entry) = ready.first().cloned() {
         let ref_name = format!("refs/heads/{}", entry.branch);
         if validate_ref_name(&ref_name).is_err() {
-            println!("{} is not a branch name; dropping it", entry.branch);
+            let note = format!("{} is not a branch name; dropping it", entry.branch);
+            if json_output {
+                notes.push(note);
+            } else {
+                println!("{note}");
+            }
             ready.remove(0);
             repo.write_ready(&ready)?;
             continue;
@@ -682,22 +796,40 @@ pub fn integrate_all(force: bool) -> Result<()> {
         let tip = log.state().refs.get(&ref_name).copied();
 
         let Some(tip) = tip else {
-            println!("{} is gone; dropping it from the list", entry.branch);
+            let note = format!("{} is gone; dropping it from the list", entry.branch);
+            if json_output {
+                notes.push(note);
+            } else {
+                println!("{note}");
+            }
             ready.remove(0);
             repo.write_ready(&ready)?;
             continue;
         };
         if tip != entry.commit {
-            println!(
+            let note = format!(
                 "{} moved since it was approved; approve it again",
                 entry.branch
             );
+            if json_output {
+                notes.push(note);
+            } else {
+                println!("{note}");
+            }
             ready.remove(0);
             repo.write_ready(&ready)?;
             continue;
         }
 
-        match merge_into(&repo, &mut log, MAIN, ours, &entry.branch, force) {
+        match merge_into(
+            &repo,
+            &mut log,
+            MAIN,
+            ours,
+            &entry.branch,
+            force,
+            json_output,
+        ) {
             Ok(merged) => {
                 ours = merged;
                 done += 1;
@@ -723,7 +855,15 @@ pub fn integrate_all(force: bool) -> Result<()> {
         None if done > 0 => sync_root(&repo, before, ours)?,
         _ => {}
     }
-    println!("{done} integrated");
+    if json_output {
+        let remaining: Vec<&str> = ready.iter().map(|entry| entry.branch.as_str()).collect();
+        json::emit(&json::value(
+            "integrate",
+            json!({"integrated": done, "remaining": remaining, "notes": notes}),
+        ))?;
+    } else {
+        println!("{done} integrated");
+    }
     Ok(())
 }
 
@@ -837,6 +977,7 @@ fn merge_into(
     ours: Oid,
     reference: &str,
     force: bool,
+    quiet: bool,
 ) -> Result<Oid> {
     let (theirs, _) = crate::workspace::resolve(repo, reference)?;
     let base = merge_base(repo, ours, theirs)?
@@ -844,11 +985,15 @@ fn merge_into(
 
     if base == ours {
         append_ref(log, ref_name.to_string(), ours, theirs)?;
-        println!("fast-forwarded {ref_name} to {theirs}");
+        if !quiet {
+            println!("fast-forwarded {ref_name} to {theirs}");
+        }
         return Ok(theirs);
     }
     if base == theirs {
-        println!("{ref_name} already contains {reference}");
+        if !quiet {
+            println!("{ref_name} already contains {reference}");
+        }
         return Ok(ours);
     }
 
@@ -863,10 +1008,12 @@ fn merge_into(
         .filter(|found| !found.verdict.text_can_merge())
         .collect();
     if !structural.is_empty() {
-        for conflict in &structural {
-            println!("conflict {} (semantic)", conflict.symbol);
-            println!("  ours    {}", conflict.ours);
-            println!("  theirs  {}", conflict.theirs);
+        if !quiet {
+            for conflict in &structural {
+                println!("conflict {} (semantic)", conflict.symbol);
+                println!("  ours    {}", conflict.ours);
+                println!("  theirs  {}", conflict.theirs);
+            }
         }
         if !force {
             bail!(
@@ -874,16 +1021,20 @@ fn merge_into(
                 structural.len()
             );
         }
-        println!("merging anyway: the tree may not compile");
+        if !quiet {
+            println!("merging anyway: the tree may not compile");
+        }
     }
 
     let plan = plan_merge(repo, base, ours, theirs)?;
-    for block in &plan.blocked {
-        println!(
-            "conflict {} ({})",
-            String::from_utf8_lossy(&block.path),
-            block.said()
-        );
+    if !quiet {
+        for block in &plan.blocked {
+            println!(
+                "conflict {} ({})",
+                String::from_utf8_lossy(&block.path),
+                block.said()
+            );
+        }
     }
     if !plan.blocked.is_empty() {
         bail!(
@@ -919,7 +1070,9 @@ fn merge_into(
     )?;
 
     append_ref(log, ref_name.to_string(), ours, commit_oid)?;
-    println!("{commit_oid}");
+    if !quiet {
+        println!("{commit_oid}");
+    }
     Ok(commit_oid)
 }
 

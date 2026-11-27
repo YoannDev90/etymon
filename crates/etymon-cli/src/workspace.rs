@@ -13,7 +13,9 @@ use etymon_repo::materialize;
 use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{diff_reusing, flatten};
 use etymon_workspace::{Stats, Status, Workspace};
+use serde_json::json;
 
+use crate::json;
 use crate::{discover, now_seconds};
 
 pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
@@ -41,18 +43,18 @@ pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn status() -> Result<()> {
+pub fn status(json_output: bool) -> Result<()> {
     let Some(workspace) = Workspace::find(Path::new("."))? else {
-        return root_status();
+        return root_status(json_output);
     };
 
     let status = workspace.status()?;
-    print_status(&status);
+    print_status(&status, json_output)?;
     Ok(())
 }
 
 /// Reports the repository's own directory against the main branch.
-fn root_status() -> Result<()> {
+fn root_status(json_output: bool) -> Result<()> {
     let repo = discover()?;
     let log = Log::open(repo.log_dir())?;
     let base = Head::read_or_default(&repo.head_path())?.resolve(&log);
@@ -80,11 +82,29 @@ fn root_status() -> Result<()> {
             Change::Delete => status.deleted.push(path),
         }
     }
-    print_status(&status);
+    print_status(&status, json_output)?;
     Ok(())
 }
 
-fn print_status(status: &Status) {
+fn print_status(status: &Status, json_output: bool) -> Result<()> {
+    if json_output {
+        let paths = |paths: &[Vec<u8>]| {
+            paths
+                .iter()
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .collect::<Vec<_>>()
+        };
+        json::emit(&json::value(
+            "status",
+            json!({
+                "clean": status.is_empty(),
+                "added": paths(&status.added),
+                "modified": paths(&status.modified),
+                "deleted": paths(&status.deleted),
+            }),
+        ))?;
+        return Ok(());
+    }
     for path in &status.added {
         println!("A {}", String::from_utf8_lossy(path));
     }
@@ -97,6 +117,7 @@ fn print_status(status: &Status) {
     if status.is_empty() {
         println!("clean");
     }
+    Ok(())
 }
 
 pub fn resolve(repo: &etymon_repo::Repo, reference: &str) -> Result<(Oid, String)> {

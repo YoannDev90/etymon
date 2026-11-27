@@ -424,6 +424,7 @@ dependencies = [
  "etymon-storage",
  "etymon-workspace",
  "libc",
+ "serde_json",
  "tempfile",
 ]
 
