@@ -363,6 +363,38 @@ pub fn clone_file_range_with(
     clone_file_range_from_file(mode, path, &source, offset, length)
 }
 
+/// Copies a range straight into `path`, without a temporary file and rename.
+///
+/// Only for a target that is known to be fresh: a failed attempt can leave a
+/// partial file, so callers that replace an existing file use
+/// [`clone_file_range_from_file`].
+pub fn clone_file_range_from_file_direct(
+    mode: CloneMode,
+    path: &Path,
+    source: &File,
+    offset: u64,
+    length: u64,
+) -> io::Result<Option<CloneKind>> {
+    if mode == CloneMode::Copy {
+        return Ok(None);
+    }
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
+    })?;
+    fs::create_dir_all(parent)?;
+    match clone_into(mode, path, source, offset, length) {
+        Ok(Some(kind)) => Ok(Some(kind)),
+        Ok(None) => {
+            let _ = fs::remove_file(path);
+            Ok(None)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(path);
+            Err(error)
+        }
+    }
+}
+
 /// Copies a range from an already open source file.
 pub fn clone_file_range_from_file(
     mode: CloneMode,

@@ -26,7 +26,7 @@ pub mod worktree;
 pub use commit_builder::create_commit;
 pub use dag::merge_base;
 pub use index::{DirStamp, Index};
-pub use materialize::{Stats, materialize, sync_tree};
+pub use materialize::{Stats, materialize, materialize_fresh, sync_tree};
 pub use tree_builder::{Change, PathChanges, TreeStore, fold};
 pub use worktree::{ObjectStore, diff};
 

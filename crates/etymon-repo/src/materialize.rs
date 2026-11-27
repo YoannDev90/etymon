@@ -38,8 +38,30 @@ pub struct Stats {
     pub copies: u64,
 }
 
-/// Writes the tree `root` into `target`.
+/// Writes the tree `root` into an empty `target`.
+///
+/// The files are written in place, without the temporary file and rename used
+/// when replacing an existing checkout, because `checkout` has already checked
+/// that the target is empty and writes the workspace marker afterwards.
+pub fn materialize_fresh(
+    root: Oid,
+    target: &Path,
+    store: &dyn ObjectStore,
+) -> Result<Stats, Error> {
+    materialize_with(root, target, store, true)
+}
+
+/// Writes the tree `root` into `target`, replacing existing files atomically.
 pub fn materialize(root: Oid, target: &Path, store: &dyn ObjectStore) -> Result<Stats, Error> {
+    materialize_with(root, target, store, false)
+}
+
+fn materialize_with(
+    root: Oid,
+    target: &Path,
+    store: &dyn ObjectStore,
+    direct: bool,
+) -> Result<Stats, Error> {
     fs::create_dir_all(target)?;
     let mode = CloneMode::from_env().unwrap_or_else(|| {
         etymon_storage::filesystem(target).map_or(CloneMode::Auto, CloneMode::for_filesystem)
@@ -61,7 +83,7 @@ pub fn materialize(root: Oid, target: &Path, store: &dyn ObjectStore) -> Result<
         .min(8);
     if workers == 1 || tasks.len() < 16 {
         for task in &tasks {
-            apply(task, store, mode, &mut stats)?;
+            apply(task, store, mode, direct, &mut stats)?;
         }
         return Ok(stats);
     }
@@ -82,7 +104,7 @@ pub fn materialize(root: Oid, target: &Path, store: &dyn ObjectStore) -> Result<
                     let Some(task) = tasks.get(index) else {
                         break;
                     };
-                    if let Err(error) = apply(task, store, mode, &mut local) {
+                    if let Err(error) = apply(task, store, mode, direct, &mut local) {
                         let mut failure = failure.lock().expect("failure lock");
                         if failure.is_none() {
                             *failure = Some(error);
@@ -161,6 +183,7 @@ fn apply(
     task: &Task,
     store: &dyn ObjectStore,
     mode: CloneMode,
+    direct: bool,
     stats: &mut Stats,
 ) -> Result<(), Error> {
     match task {
@@ -177,7 +200,12 @@ fn apply(
             oid,
             executable,
         } => {
-            let written = match store.clone_blob_with(*oid, path, mode)? {
+            let cloned = if direct {
+                store.clone_blob_direct(*oid, path, mode)?
+            } else {
+                store.clone_blob_with(*oid, path, mode)?
+            };
+            let written = match cloned {
                 Some((kind, length)) => {
                     match kind {
                         CloneKind::Reflink => stats.reflinks += 1,
@@ -187,7 +215,11 @@ fn apply(
                 }
                 None => {
                     let content = store.read_blob(*oid)?;
-                    atomic_write_relaxed(path, &content)?;
+                    if direct {
+                        fs::write(path, &content)?;
+                    } else {
+                        atomic_write_relaxed(path, &content)?;
+                    }
                     stats.copies += 1;
                     content.len() as u64
                 }

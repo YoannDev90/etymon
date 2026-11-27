@@ -94,14 +94,38 @@ impl ObjectDb {
         target: &Path,
         oid: Oid,
     ) -> Result<Option<(etymon_storage::CloneKind, u64)>, Error> {
+        self.clone_payload_with(mode, target, oid, false)
+    }
+
+    /// Materialises a blob into a path that does not exist yet.
+    pub fn clone_payload_direct(
+        &self,
+        mode: etymon_storage::CloneMode,
+        target: &Path,
+        oid: Oid,
+    ) -> Result<Option<(etymon_storage::CloneKind, u64)>, Error> {
+        self.clone_payload_with(mode, target, oid, true)
+    }
+
+    fn clone_payload_with(
+        &self,
+        mode: etymon_storage::CloneMode,
+        target: &Path,
+        oid: Oid,
+        direct: bool,
+    ) -> Result<Option<(etymon_storage::CloneKind, u64)>, Error> {
         let (kind, source, offset, length) = self.open_payload(oid)?;
         if kind != ObjectType::Blob {
             return Err(Error::NotABlob(oid));
         }
-        Ok(
+        let cloned = if direct {
+            etymon_storage::clone_file_range_from_file_direct(
+                mode, target, &source, offset, length,
+            )?
+        } else {
             etymon_storage::clone_file_range_from_file(mode, target, &source, offset, length)?
-                .map(|kind| (kind, length)),
-        )
+        };
+        Ok(cloned.map(|kind| (kind, length)))
     }
 
     fn open_payload(&self, oid: Oid) -> Result<(ObjectType, File, u64, u64), Error> {

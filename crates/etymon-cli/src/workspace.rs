@@ -9,7 +9,7 @@ use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_refs::Head;
-use etymon_repo::materialize;
+use etymon_repo::materialize_fresh;
 use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{diff_reusing, flatten};
 use etymon_workspace::{
@@ -97,7 +97,7 @@ pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
     };
 
     ensure_empty(directory)?;
-    let stats = materialize(commit.tree, directory, repo.objects())
+    let stats = materialize_fresh(commit.tree, directory, repo.objects())
         .with_context(|| format!("materialize {}", directory.display()))?;
     Workspace::create(&repo, directory, commit_oid, &branch)
         .with_context(|| format!("create workspace in {}", directory.display()))?;

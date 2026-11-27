@@ -82,6 +82,16 @@ pub trait ObjectStore: Sync {
     ) -> Result<Option<(CloneKind, u64)>, Error> {
         self.clone_blob(oid, target)
     }
+
+    /// Materialises a blob into a path that does not exist yet.
+    fn clone_blob_direct(
+        &self,
+        oid: Oid,
+        target: &Path,
+        mode: CloneMode,
+    ) -> Result<Option<(CloneKind, u64)>, Error> {
+        self.clone_blob_with(oid, target, mode)
+    }
 }
 
 impl ObjectStore for ObjectDb {
@@ -128,6 +138,15 @@ impl ObjectStore for ObjectDb {
         mode: CloneMode,
     ) -> Result<Option<(CloneKind, u64)>, Error> {
         Ok(self.clone_payload(mode, target, oid)?)
+    }
+
+    fn clone_blob_direct(
+        &self,
+        oid: Oid,
+        target: &Path,
+        mode: CloneMode,
+    ) -> Result<Option<(CloneKind, u64)>, Error> {
+        Ok(self.clone_payload_direct(mode, target, oid)?)
     }
 }
 
