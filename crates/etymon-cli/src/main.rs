@@ -81,6 +81,21 @@ pub enum LeaseAction {
     },
 }
 
+/// What to do with a workspace.
+#[derive(Subcommand)]
+pub enum WorkspaceAction {
+    /// List workspaces, marking stale ones.
+    List,
+    /// Remove one workspace's marker and state.
+    Remove {
+        /// Workspace identifier.
+        id: String,
+        /// Remove even when the workspace is still active.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
 /// What to do with an advisory path claim.
 #[derive(Subcommand)]
 pub enum ClaimAction {
@@ -360,6 +375,12 @@ enum Command {
         #[command(subcommand)]
         action: ClaimAction,
     },
+    /// List or remove workspaces.
+    Workspace {
+        /// Operation to perform.
+        #[command(subcommand)]
+        action: WorkspaceAction,
+    },
     /// Write a commit into a directory.
     Checkout {
         /// Branch, tag or commit to check out.
@@ -549,6 +570,7 @@ fn run_human(command: Command) -> Result<()> {
         } => remote::daemon(stop, listen, tls_cert, tls_key),
         Command::Lease { action } => remote::lease(action),
         Command::Claim { action } => remote::claim(action),
+        Command::Workspace { action } => workspace::workspace(action),
         Command::Checkout {
             reference,
             directory,

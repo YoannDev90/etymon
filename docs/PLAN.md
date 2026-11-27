@@ -259,6 +259,16 @@ merge.
 - **Early conflict detection.** At write time, from leases and from the semantic
   graph, not at merge time.
 - **Disposable.** A crashed agent loses only its overlay.
+- **Cleanup.** `etymon workspace list` shows each workspace with its base, branch,
+  agent, last use and whether it is active or stale. A workspace is stale when its
+  marker, state or root is gone, or when its last write is older than
+  `ETYMON_WORKSPACE_TTL` seconds (seven days by default; zero disables the TTL).
+  `etymon workspace remove <id>` deletes only the marker and state, never the files
+  or the objects, and refuses an active workspace unless `--force` is given. The
+  command takes the collection guard shared, so `etymon gc` cannot see a half-removed
+  workspace, and releases the lease and claim tokens the workspace recorded.
+  `ETYMON_WORKSPACE_MAX` bounds active workspaces per `ETYMON_AGENT` (64 by default;
+  zero is unlimited), checked before a checkout materialises anything.
 
 *Exit criteria:* workspace creation under 10 ms; status of an overlay under 50 ms
 regardless of tree size; a hundred concurrent workspaces with no global lock.

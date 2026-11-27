@@ -22,6 +22,8 @@ pub struct Overlay {
     pub workspace: Id128,
     /// Branch this workspace advances, empty when detached.
     pub branch: String,
+    /// Agent that created the workspace, empty for an older one.
+    pub agent: String,
     /// Commit the overlay is relative to; the zero oid means no base.
     pub base: Oid,
     entries: BTreeMap<Vec<u8>, Change>,
@@ -34,6 +36,7 @@ impl Overlay {
         Self {
             workspace,
             branch: branch.into(),
+            agent: String::new(),
             base,
             entries: BTreeMap::new(),
         }
@@ -70,6 +73,9 @@ impl Overlay {
         if !self.branch.is_empty() {
             block.push("branch", self.branch.clone())?;
         }
+        if !self.agent.is_empty() {
+            block.push("agent", self.agent.clone())?;
+        }
         block.push("base", self.base.to_hex())?;
 
         let mut out = block.encode();
@@ -101,6 +107,7 @@ impl Overlay {
                 .ok_or(Error::MissingField("workspace"))?,
         )?;
         let branch = block.get("branch").unwrap_or("").to_string();
+        let agent = block.get("agent").unwrap_or("").to_string();
         let base = Oid::from_hex(block.get("base").ok_or(Error::MissingField("base"))?)?;
 
         let mut entries = BTreeMap::new();
@@ -151,6 +158,7 @@ impl Overlay {
         Ok(Self {
             workspace,
             branch,
+            agent,
             base,
             entries,
         })

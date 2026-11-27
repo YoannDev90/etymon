@@ -22,6 +22,18 @@ fn run(dir: &Path, args: &[&str]) -> Output {
         .expect("run etymon")
 }
 
+fn run_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_etymon"));
+    command
+        .current_dir(dir)
+        .env("ETYMON_NO_DAEMON", "1")
+        .args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("run etymon")
+}
+
 /// Runs `etymon` as a user would, letting it start a daemon if it wants one.
 fn alone(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_etymon"))
@@ -2837,4 +2849,170 @@ fn json_errors_and_limits_are_structured() {
     assert_eq!(unsupported["ok"], false);
     assert_eq!(unsupported["error"]["code"], "unsupported_json");
     assert!(unsupported["error"]["message"].as_str().is_some());
+}
+
+#[test]
+fn workspace_list_refuses_active_removal_and_force_cleans_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"a\n").expect("write");
+    assert!(run(repo, &["commit", "-m", "first"]).status.success());
+
+    let workspace = repo.join("ws1");
+    let checkout = run(repo, &["checkout", "main", workspace.to_str().unwrap()]);
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    fs::write(workspace.join("b.txt"), b"b\n").expect("write");
+    let mut found = etymon_workspace::Workspace::find(&workspace)
+        .expect("find")
+        .expect("workspace");
+    found.record().expect("record");
+    let blob = match found.changes().get(b"b.txt".as_slice()).expect("change") {
+        etymon_repo::tree_builder::Change::Put { oid, .. } => oid.to_hex(),
+        _ => panic!("b.txt should be a put"),
+    };
+
+    let before = json_stdout(&run(repo, &["gc", "--dry-run", "--json"]));
+    assert!(
+        !before["would_remove"]
+            .as_array()
+            .expect("would_remove")
+            .iter()
+            .any(|oid| oid == &blob)
+    );
+
+    let listing = stdout(&run(repo, &["workspace", "list"]));
+    assert!(listing.contains("active"), "{listing}");
+    let id = listing.split_whitespace().next().expect("id").to_string();
+
+    let refused = run(repo, &["workspace", "remove", &id]);
+    assert!(!refused.status.success());
+    assert!(workspace.join(".etymon-workspace").exists());
+
+    let forced = run(repo, &["workspace", "remove", &id, "--force"]);
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert!(!workspace.join(".etymon-workspace").exists());
+    assert!(workspace.join("a.txt").exists());
+    assert!(stdout(&run(repo, &["workspace", "list"])).contains("no workspaces"));
+
+    let after = json_stdout(&run(repo, &["gc", "--dry-run", "--json"]));
+    assert!(
+        after["would_remove"]
+            .as_array()
+            .expect("would_remove")
+            .iter()
+            .any(|oid| oid == &blob)
+    );
+}
+
+#[test]
+fn workspace_ttl_and_per_agent_limit_are_enforced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"a\n").expect("write");
+    assert!(run(repo, &["commit", "-m", "first"]).status.success());
+
+    let workspace = repo.join("old");
+    let checkout = run_env(
+        repo,
+        &["checkout", "main", workspace.to_str().unwrap()],
+        &[("ETYMON_AGENT", "alice"), ("ETYMON_WORKSPACE_MAX", "1")],
+    );
+    assert!(checkout.status.success());
+    let listing = stdout(&run_env(
+        repo,
+        &["workspace", "list"],
+        &[("ETYMON_WORKSPACE_TTL", "1")],
+    ));
+    let id = listing.split_whitespace().next().expect("id").to_string();
+    let state = repo
+        .join(".etymon")
+        .join("workspaces")
+        .join(&id)
+        .join("state");
+    let file = fs::File::options().write(true).open(&state).expect("state");
+    file.set_times(
+        fs::FileTimes::new().set_modified(std::time::SystemTime::now() - Duration::from_secs(10)),
+    )
+    .expect("mtime");
+    let stale = stdout(&run_env(
+        repo,
+        &["workspace", "list"],
+        &[("ETYMON_WORKSPACE_TTL", "1")],
+    ));
+    assert!(stale.contains("stale"), "{stale}");
+    let removed = run_env(
+        repo,
+        &["workspace", "remove", &id],
+        &[("ETYMON_WORKSPACE_TTL", "1")],
+    );
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+
+    let first = run_env(
+        repo,
+        &["checkout", "main", "one"],
+        &[("ETYMON_AGENT", "alice"), ("ETYMON_WORKSPACE_MAX", "1")],
+    );
+    assert!(first.status.success());
+    let second = run_env(
+        repo,
+        &["checkout", "main", "two"],
+        &[("ETYMON_AGENT", "alice"), ("ETYMON_WORKSPACE_MAX", "1")],
+    );
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("already has 1 workspaces"));
+}
+
+#[test]
+fn removing_a_workspace_releases_its_leases_and_claims() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"a\n").expect("write");
+    assert!(run(repo, &["commit", "-m", "first"]).status.success());
+    let workspace = repo.join("ws");
+    assert!(
+        run(repo, &["checkout", "main", workspace.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let daemon = start_daemon(repo);
+
+    let lease = stdout(&run(
+        &workspace,
+        &["lease", "acquire", "refs/heads/main", "--holder", "alice"],
+    ));
+    assert!(!lease.trim().is_empty());
+    let claim = stdout(&run(
+        &workspace,
+        &["claim", "take", "src", "--holder", "alice"],
+    ));
+    assert!(!claim.trim().is_empty());
+
+    let listing = stdout(&run(repo, &["workspace", "list"]));
+    let id = listing.split_whitespace().next().expect("id").to_string();
+    let removed = run(repo, &["workspace", "remove", &id, "--force"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(stdout(&removed).contains("released 2"));
+    assert!(stdout(&run(repo, &["lease", "list"])).contains("no leases"));
+    assert!(stdout(&run(repo, &["claim", "list"])).contains("no claims"));
+    drop(daemon);
 }

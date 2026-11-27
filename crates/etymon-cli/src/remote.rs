@@ -15,6 +15,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use etymon_daemon::{Authority, Policy, Principal, Request, Response, Scope};
 use etymon_log::{Entry, Log};
+use etymon_workspace::Workspace;
 
 use crate::{ClaimAction, LeaseAction, discover};
 
@@ -239,6 +240,7 @@ pub fn daemon(
 pub fn lease(action: LeaseAction) -> Result<()> {
     let socket = socket().ok_or_else(|| anyhow!("no daemon is running for this repository"))?;
 
+    let mut released = None;
     let request = match action {
         LeaseAction::Acquire { name, ttl, holder } => Request::Acquire {
             name,
@@ -246,16 +248,29 @@ pub fn lease(action: LeaseAction) -> Result<()> {
             ttl,
         },
         LeaseAction::List => Request::Holders,
-        LeaseAction::Release { token } => Request::Release { token },
+        LeaseAction::Release { token } => {
+            released = Some(token.clone());
+            Request::Release { token }
+        }
     };
 
     match etymon_daemon::call(&socket, &request)? {
         Response::Granted { token, ttl } => {
+            if let Ok(Some(workspace)) = Workspace::find(Path::new(".")) {
+                workspace.record_token("lease", &token)?;
+            }
             println!("{token}");
             eprintln!("export ETYMON_LEASE={token}   # valid for {ttl}s");
             Ok(())
         }
-        Response::Released => Ok(()),
+        Response::Released => {
+            if let Some(token) = released
+                && let Ok(Some(workspace)) = Workspace::find(Path::new("."))
+            {
+                workspace.forget_token("lease", &token)?;
+            }
+            Ok(())
+        }
         Response::Holders(holders) if holders.is_empty() => {
             println!("no leases");
             Ok(())
@@ -275,6 +290,7 @@ pub fn lease(action: LeaseAction) -> Result<()> {
 pub fn claim(action: ClaimAction) -> Result<()> {
     let socket = socket().ok_or_else(|| anyhow!("no daemon is running for this repository"))?;
 
+    let mut released = None;
     let request = match action {
         ClaimAction::Take {
             prefix,
@@ -286,16 +302,29 @@ pub fn claim(action: ClaimAction) -> Result<()> {
             ttl,
         },
         ClaimAction::List => Request::Claims,
-        ClaimAction::Release { token } => Request::ReleaseClaim { token },
+        ClaimAction::Release { token } => {
+            released = Some(token.clone());
+            Request::ReleaseClaim { token }
+        }
     };
 
     match etymon_daemon::call(&socket, &request)? {
         Response::Claimed { token, ttl } => {
+            if let Ok(Some(workspace)) = Workspace::find(Path::new(".")) {
+                workspace.record_token("claim", &token)?;
+            }
             println!("{token}");
             eprintln!("export ETYMON_CLAIM={token}   # valid for {ttl}s");
             Ok(())
         }
-        Response::ClaimReleased => Ok(()),
+        Response::ClaimReleased => {
+            if let Some(token) = released
+                && let Ok(Some(workspace)) = Workspace::find(Path::new("."))
+            {
+                workspace.forget_token("claim", &token)?;
+            }
+            Ok(())
+        }
         Response::Claims(claims) if claims.is_empty() => {
             println!("no claims");
             Ok(())

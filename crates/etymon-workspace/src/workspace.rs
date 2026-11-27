@@ -1,7 +1,11 @@
 //! A working directory bound to a base commit and a branch.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use etymon_core::id::Id128;
@@ -35,6 +39,57 @@ impl Status {
     }
 }
 
+/// Default lifetime of a workspace before it is considered stale.
+pub const DEFAULT_TTL: u64 = 7 * 24 * 60 * 60;
+
+/// Default maximum number of active workspaces per agent.
+pub const DEFAULT_MAX: usize = 64;
+
+/// One workspace found in the repository state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info {
+    /// Workspace identifier.
+    pub id: Id128,
+    /// Base commit, or the zero oid when the state is unreadable.
+    pub base: Oid,
+    /// Branch, empty when detached or unreadable.
+    pub branch: String,
+    /// Agent that created it, empty for an older workspace.
+    pub agent: String,
+    /// Directory bound to it, when the marker still points back.
+    pub root: Option<PathBuf>,
+    /// Last write to the state or stat cache, in seconds.
+    pub last_used: i64,
+    /// True when the marker, state or TTL says it is no longer live.
+    pub stale: bool,
+}
+
+/// The agent name used for new workspaces.
+#[must_use]
+pub fn agent_from_env() -> String {
+    std::env::var("ETYMON_AGENT")
+        .or_else(|_| std::env::var("ETYMON_HOLDER"))
+        .unwrap_or_else(|_| "local".to_string())
+}
+
+/// The workspace TTL from `ETYMON_WORKSPACE_TTL`, or the default.
+#[must_use]
+pub fn ttl_from_env() -> u64 {
+    std::env::var("ETYMON_WORKSPACE_TTL")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_TTL)
+}
+
+/// The per-agent workspace limit from `ETYMON_WORKSPACE_MAX`, or the default.
+#[must_use]
+pub fn max_from_env() -> usize {
+    std::env::var("ETYMON_WORKSPACE_MAX")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_MAX)
+}
+
 /// A working directory bound to a base commit and a branch.
 #[derive(Debug)]
 pub struct Workspace {
@@ -50,6 +105,7 @@ impl Workspace {
     /// Creates a workspace over an already materialised directory.
     pub fn create(repo: &Repo, root: &Path, base: Oid, branch: &str) -> Result<Self, Error> {
         fs::create_dir_all(root)?;
+        let root = root.canonicalize()?;
 
         let id = Id128::now();
         let directory = repo.workspaces_dir().join(id.to_hex());
@@ -57,18 +113,20 @@ impl Workspace {
 
         let state = directory.join("state");
         let stats = directory.join("stats");
-        let overlay = Overlay::new(id, branch, base);
+        let mut overlay = Overlay::new(id, branch, base);
+        overlay.agent = agent_from_env();
         atomic_write(&state, &overlay.encode()?)?;
+        fs::write(directory.join("root"), root.as_os_str().as_bytes())?;
 
         Marker {
             workspace: id,
             repo: repo.root().canonicalize()?,
         }
-        .write(root)?;
+        .write(&root)?;
 
         Ok(Self {
             repo: repo.clone(),
-            root: root.to_path_buf(),
+            root,
             state,
             stats,
             overlay,
@@ -125,10 +183,53 @@ impl Workspace {
         &self.overlay.branch
     }
 
+    /// Returns the agent that created the workspace.
+    #[must_use]
+    pub fn agent(&self) -> &str {
+        &self.overlay.agent
+    }
+
     /// Returns the recorded changes.
     #[must_use]
     pub fn changes(&self) -> PathChanges {
         self.overlay.changes()
+    }
+
+    /// Records a lease or claim token so that removing the workspace can release it.
+    pub fn record_token(&self, kind: &str, token: &str) -> Result<(), Error> {
+        let path = self
+            .state
+            .parent()
+            .expect("state has a parent")
+            .join(token_file(kind));
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        if existing.lines().any(|line| line == token) {
+            return Ok(());
+        }
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        writeln!(file, "{token}")?;
+        Ok(())
+    }
+
+    /// Forgets a token after the daemon accepted its release.
+    pub fn forget_token(&self, kind: &str, token: &str) -> Result<(), Error> {
+        let path = self
+            .state
+            .parent()
+            .expect("state has a parent")
+            .join(token_file(kind));
+        let existing = match fs::read_to_string(&path) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let kept: String = existing
+            .lines()
+            .filter(|line| *line != token)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        atomic_write(&path, kept.as_bytes())?;
+        Ok(())
     }
 
     /// Compares the working directory with the base, without writing anything.
@@ -286,6 +387,137 @@ impl Workspace {
         atomic_write(&self.state, &self.overlay.encode()?)?;
         Ok(())
     }
+}
+
+/// Lists every workspace in the repository, marking the stale ones.
+pub fn list(repo: &Repo, ttl: u64) -> Result<Vec<Info>, Error> {
+    let directory = repo.workspaces_dir();
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let now = now_seconds();
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(id) = Id128::from_hex(&name) else {
+            continue;
+        };
+        let state_dir = entry.path();
+        let state = state_dir.join("state");
+        let mut info = Info {
+            id,
+            base: Oid::ZERO,
+            branch: String::new(),
+            agent: String::new(),
+            root: None,
+            last_used: modified(&state).max(modified(&state_dir.join("stats"))),
+            stale: true,
+        };
+        if let Ok(bytes) = fs::read(&state)
+            && let Ok(overlay) = Overlay::decode(&bytes)
+        {
+            info.base = overlay.base;
+            info.branch = overlay.branch;
+            info.agent = overlay.agent;
+        }
+        if let Ok(bytes) = fs::read(state_dir.join("root")) {
+            let root = PathBuf::from(OsString::from_vec(bytes));
+            if let Ok(Some(marker)) = Marker::read(&root)
+                && marker.workspace == id
+            {
+                info.root = Some(root);
+                info.stale = false;
+            }
+        }
+        if ttl > 0 && info.last_used < now.saturating_sub(i64::try_from(ttl).unwrap_or(i64::MAX)) {
+            info.stale = true;
+        }
+        found.push(info);
+    }
+    found.sort_by_key(|info| (info.stale, info.last_used, info.id.to_hex()));
+    Ok(found)
+}
+
+/// Removes one workspace's marker and state, leaving its files and objects intact.
+pub fn remove(repo: &Repo, id: Id128, force: bool, ttl: u64) -> Result<Info, Error> {
+    let info = list(repo, ttl)?
+        .into_iter()
+        .find(|info| info.id == id)
+        .ok_or(Error::UnknownWorkspace(id))?;
+    if !info.stale && !force {
+        return Err(Error::ActiveWorkspace(id));
+    }
+    if let Some(root) = &info.root
+        && let Ok(Some(marker)) = Marker::read(root)
+        && marker.workspace == id
+    {
+        let _ = fs::remove_file(root.join(etymon_repo::worktree::MARKER));
+    }
+    match fs::remove_dir_all(repo.workspaces_dir().join(id.to_hex())) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(info)
+}
+
+/// Removes stale workspaces and refuses a new one past the per-agent limit.
+pub fn enforce_limit(repo: &Repo, agent: &str, ttl: u64, max: usize) -> Result<(), Error> {
+    for info in list(repo, ttl)? {
+        if info.stale {
+            remove(repo, info.id, true, ttl)?;
+        }
+    }
+    let active = list(repo, ttl)?
+        .into_iter()
+        .filter(|info| !info.stale && info.agent == agent)
+        .count();
+    if max > 0 && active >= max {
+        return Err(Error::TooManyWorkspaces {
+            agent: agent.to_string(),
+            max,
+        });
+    }
+    Ok(())
+}
+
+/// Tokens recorded for one workspace, as `(kind, token)`.
+pub fn tokens_of(repo: &Repo, id: Id128) -> Result<Vec<(String, String)>, Error> {
+    let directory = repo.workspaces_dir().join(id.to_hex());
+    let mut tokens = Vec::new();
+    for kind in ["lease", "claim"] {
+        let path = directory.join(token_file(kind));
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for token in text.lines().filter(|line| !line.is_empty()) {
+            tokens.push((kind.to_string(), token.to_string()));
+        }
+    }
+    Ok(tokens)
+}
+
+fn token_file(kind: &str) -> &'static str {
+    match kind {
+        "lease" => "leases",
+        "claim" => "claims",
+        _ => "tokens",
+    }
+}
+
+fn modified(path: &Path) -> i64 {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 struct Scanned {

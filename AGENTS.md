@@ -75,6 +75,11 @@ authorization, and `etymon gc` roots.
 - Decoder property tests live in `crates/*/tests/property.rs`; `fuzz/` is excluded
   from the workspace and holds the `cargo-fuzz` parser target.
 
+- Workspaces are listed and removed with `etymon workspace list/remove`; a
+  workspace is stale when its marker, state or root is gone or its last write is
+  older than `ETYMON_WORKSPACE_TTL`. Removal takes the shared collection guard,
+  deletes only marker and state, and releases recorded lease/claim tokens.
+  `ETYMON_WORKSPACE_MAX` bounds active workspaces per `ETYMON_AGENT`.
 - `--json` is the machine form; `docs/JSON.md` is the schema. Results carry
   `schema: 1`, `command`, `ok`, and errors carry a stable `code`. `--limit`
   and `truncated` bound `log`, `semantic-diff`, `fsck` and `gc`.

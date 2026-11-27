@@ -144,7 +144,13 @@ are all closed; what remains is design detail to settle as the code lands.
       the network and resource limits?
 - [ ] Build caches (`cargo` target, `node_modules`): shared by content? How do
       they interact with workspaces and with their own locking?
-- [ ] Cleanup: TTL, maximum workspaces per agent, orphan detection.
+- [x] Cleanup: TTL, maximum workspaces per agent, orphan detection.
+      `workspace list` marks a workspace stale when its marker, state or root is
+      gone or its last write is older than `ETYMON_WORKSPACE_TTL`; `workspace
+      remove` refuses an active one without `--force`, removes only the marker and
+      state under the shared collection guard, and releases recorded lease/claim
+      tokens. `ETYMON_WORKSPACE_MAX` bounds active workspaces per
+      `ETYMON_AGENT`.
 - [ ] Hardlink and reflink safety when one workspace mutates a shared inode.
 - [ ] How does `status` work without a checkout, and how does it stay correct with
       one?

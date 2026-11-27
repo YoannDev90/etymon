@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
@@ -12,15 +12,83 @@ use etymon_refs::Head;
 use etymon_repo::materialize;
 use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{diff_reusing, flatten};
-use etymon_workspace::{Stats, Status, Workspace};
+use etymon_workspace::{
+    Stats, Status, Workspace, agent_from_env, enforce_limit, list as list_workspaces, max_from_env,
+    remove as remove_workspace, tokens_of, ttl_from_env,
+};
 use serde_json::json;
 
 use crate::json;
-use crate::{discover, now_seconds};
+use crate::{WorkspaceAction, discover, now_seconds};
+
+/// Lists or removes workspaces.
+pub fn workspace(action: WorkspaceAction) -> Result<()> {
+    match action {
+        WorkspaceAction::List => list(),
+        WorkspaceAction::Remove { id, force } => remove(&id, force),
+    }
+}
+
+fn list() -> Result<()> {
+    let repo = discover()?;
+    let workspaces = list_workspaces(&repo, ttl_from_env())?;
+    if workspaces.is_empty() {
+        println!("no workspaces");
+        return Ok(());
+    }
+    for info in workspaces {
+        let state = if info.stale { "stale" } else { "active" };
+        let base = &info.base.to_hex()[..16];
+        let root = info
+            .root
+            .as_ref()
+            .map_or_else(|| "-".to_string(), |root| root.display().to_string());
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            info.id, state, base, info.branch, info.last_used, root
+        );
+    }
+    Ok(())
+}
+
+fn remove(raw: &str, force: bool) -> Result<()> {
+    let id = etymon_core::id::Id128::from_hex(raw)
+        .with_context(|| format!("{raw} is not a workspace identifier"))?;
+    let repo = discover()?;
+    let _gc = repo.lock_gc_shared()?;
+    let tokens = tokens_of(&repo, id)?;
+    let info = remove_workspace(&repo, id, force, ttl_from_env())?;
+    let mut released = 0;
+    if let Some(socket) = crate::remote::socket() {
+        for (kind, token) in &tokens {
+            let request = if kind == "lease" {
+                etymon_daemon::Request::Release {
+                    token: token.clone(),
+                }
+            } else {
+                etymon_daemon::Request::ReleaseClaim {
+                    token: token.clone(),
+                }
+            };
+            if let Ok(etymon_daemon::Response::Released | etymon_daemon::Response::ClaimReleased) =
+                etymon_daemon::call(&socket, &request)
+            {
+                released += 1;
+            }
+        }
+    }
+    let state = if info.stale { "stale" } else { "active" };
+    println!(
+        "removed workspace {} ({}), released {} lease/claim token(s)",
+        info.id, state, released
+    );
+    Ok(())
+}
 
 pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
     let repo = discover()?;
     let _gc = repo.lock_gc_shared()?;
+    enforce_limit(&repo, &agent_from_env(), ttl_from_env(), max_from_env())?;
     let (commit_oid, branch) = resolve(&repo, reference)?;
 
     let Object::Commit(commit) = repo.read_object(commit_oid)? else {

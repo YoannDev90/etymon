@@ -99,6 +99,9 @@ should not discover their collision after the fact.
   before the TTL and retry with bounded backoff when renewal fails.
 - A claim covers a path prefix and overlaps another claim only at a path-component
   boundary. An overlapping claim is refused; releasing a claim is explicit.
+- A client running inside a workspace records the lease and claim tokens in that
+  workspace. `etymon workspace remove` releases them before deleting the state, so
+  an abandoned workspace does not leave a lease or claim behind.
 
 Partition behaviour, cross-node clock skew and multi-node session detection are
 not part of the single-daemon v1; they are tracked in #14 and depend on the
