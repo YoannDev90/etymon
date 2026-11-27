@@ -160,6 +160,10 @@ authorization, and `etymon gc` roots.
   the secret still authorizes peers, and the client derives the TLS server name
   from the peer address. A client write that reaches a follower is retried at the
   leader, up to three hops.
+- `etymon-graph` builds a CSR commit DAG from tips, with parent ranges and
+  topological generation numbers; it rejects cycles. `Repo::commit_graph`
+  caches the graph in the handle and rebuilds it when a queried tip is missing;
+  `merge_base` reads through that cache instead of walking objects again.
 - The log has one writer. `etyemond` holds the segment lock for its lifetime;
   clients that find no daemon take the lock per append (`append_exclusive`), and a
   reader only truncates a torn tail when it can take the lock itself.

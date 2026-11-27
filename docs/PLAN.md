@@ -433,8 +433,12 @@ server present a certificate and clients verify peers against the CA, while the
 shared secret keeps authorizing frames. The in-memory network remains the
 default for tests and single-node use. The chaos/failover suite is opt-in behind
 the `chaos` feature; it starts real daemons, pauses a quorum, kills a leader and
-checks failover latency, stale epochs and expired leases. Phases 3 to 7 remain as
-described below.
+checks failover latency, stale epochs and expired leases. Phase 4 has started:
+`etymon-graph` builds a compact CSR commit DAG from a set of tips, assigns
+topological generation numbers, rejects cycles, and answers merge-base and
+ancestry queries. `Repo` caches the graph for the lifetime of a handle and
+rebuilds it when a queried tip is not already present. Phases 3 and 5 to 7 remain
+as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the
 `etyemond` daemon. The review screen is implemented, but it is not part of the

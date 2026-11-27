@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 etymon-core = { path = "../etymon-core", version = "0.0.0" }
+etymon-graph = { path = "../etymon-graph", version = "0.0.0" }
 etymon-odb = { path = "../etymon-odb", version = "0.0.0" }
 etymon-refs = { path = "../etymon-refs", version = "0.0.0" }
 etymon-storage = { path = "../etymon-storage", version = "0.0.0" }

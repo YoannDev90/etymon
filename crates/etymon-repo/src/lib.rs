@@ -6,12 +6,15 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use etymon_core::Error as CoreError;
+use etymon_core::commit::Commit;
 use etymon_core::header::HeaderBlock;
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
+use etymon_graph::{CommitGraph, CommitSource};
 use etymon_odb::{Error as OdbError, ObjectDb};
 use etymon_refs::Head;
 use etymon_storage::{LockFile, atomic_write};
@@ -90,6 +93,9 @@ pub enum Error {
     /// A ref projection or HEAD error.
     #[error(transparent)]
     Refs(#[from] etymon_refs::Error),
+    /// The commit graph could not be built.
+    #[error("commit graph: {0}")]
+    Graph(String),
     /// A filesystem error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -209,6 +215,7 @@ pub struct Repo {
     root: PathBuf,
     header: RepoHeader,
     objects: ObjectDb,
+    graph: Arc<Mutex<Option<CommitGraph>>>,
 }
 
 impl Repo {
@@ -238,6 +245,7 @@ impl Repo {
             root: root.to_path_buf(),
             objects: ObjectDb::open(meta.join("objects")),
             header,
+            graph: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -270,6 +278,7 @@ impl Repo {
             root: root.to_path_buf(),
             header: RepoHeader::decode(&bytes)?,
             objects: ObjectDb::open(meta.join("objects")),
+            graph: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -403,6 +412,24 @@ impl Repo {
         &self.objects
     }
 
+    /// Returns a commit graph that contains every `tip`, reusing the cached one.
+    ///
+    /// The cache is shared by clones of this handle and grows only when a tip
+    /// is not already present. A commit created after the graph was built makes
+    /// the next call rebuild it.
+    pub fn commit_graph(&self, tips: &[Oid]) -> Result<CommitGraph, Error> {
+        let mut cache = self.graph.lock().expect("commit graph cache");
+        if let Some(graph) = cache.as_ref()
+            && tips.iter().all(|tip| graph.contains(*tip))
+        {
+            return Ok(graph.clone());
+        }
+        let graph = CommitGraph::build(self, tips.iter().copied())
+            .map_err(|error| Error::Graph(error.to_string()))?;
+        *cache = Some(graph.clone());
+        Ok(graph)
+    }
+
     /// Writes an object and returns its identifier.
     pub fn write_object(&self, object: &Object) -> Result<Oid, Error> {
         Ok(self.objects.write_object(object)?)
@@ -456,4 +483,15 @@ fn now_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+impl CommitSource for Repo {
+    type Error = Error;
+
+    fn commit(&self, oid: Oid) -> Result<Commit, Error> {
+        match self.read_object(oid)? {
+            Object::Commit(commit) => Ok(commit),
+            _ => Err(Error::NotACommit(oid)),
+        }
+    }
 }

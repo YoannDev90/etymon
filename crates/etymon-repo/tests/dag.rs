@@ -77,3 +77,26 @@ fn unrelated_histories_have_no_base() {
 
     assert_eq!(merge_base(&repo, one, two).expect("base"), None);
 }
+
+#[test]
+fn the_graph_is_cached_and_rebuilt_for_a_new_tip() {
+    let (_dir, repo, identity) = setup();
+    let first = commit(&repo, &identity, &[], "first");
+    let second = commit(&repo, &identity, &[first], "second");
+
+    let graph = repo.commit_graph(&[second]).expect("graph");
+    assert_eq!(graph.len(), 2);
+    assert_eq!(graph.generation(second), Some(1));
+
+    let shared = repo.clone();
+    assert_eq!(
+        shared.commit_graph(&[second]).expect("cached").len(),
+        2,
+        "a clone shares the cache"
+    );
+
+    let third = commit(&repo, &identity, &[second], "third");
+    let graph = repo.commit_graph(&[third]).expect("rebuilt");
+    assert_eq!(graph.len(), 3);
+    assert_eq!(graph.merge_base(third, second), Some(second));
+}

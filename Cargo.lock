@@ -597,6 +597,9 @@ version = "0.0.0"
 [[package]]
 name = "etymon-graph"
 version = "0.0.0"
+dependencies = [
+ "etymon-core",
+]
 
 [[package]]
 name = "etymon-lease"
@@ -653,6 +656,7 @@ name = "etymon-repo"
 version = "0.0.0"
 dependencies = [
  "etymon-core",
+ "etymon-graph",
  "etymon-odb",
  "etymon-refs",
  "etymon-storage",
