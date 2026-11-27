@@ -159,10 +159,12 @@ are all closed; what remains is design detail to settle as the code lands.
       deferred; a reflink is shared with the immutable object, so a working file
       that changes is copied by the filesystem.
 - [ ] #9 follow-up: add the `btrfs` subvolume and `overlayfs` mount backends and
-      measure the 10 ms creation target on a COW filesystem. The current sandbox
-      has no loop device and cannot mount either, so the reflink path is the v1
-      backend and the COW number is deliberately not quoted. On ext4 the measured
-      tree is 11 ms after the parallel, in-place materialiser.
+      measure the 10 ms creation target on a COW filesystem. This sandbox has no
+      loop device and no btrfs module; an overlayfs mount does work with
+      `CAP_SYS_ADMIN` (the sandbox has passwordless `sudo`), but a normal agent
+      process does not, so the reflink path remains the v1 backend and the COW
+      number is deliberately not quoted. On ext4 the measured tree is 11 ms after
+      the parallel, in-place materialiser.
 - [ ] Does an agent see a real filesystem path or a virtual mount?
 - [ ] Sandbox: how is the execution environment created, what is mounted, what are
       the network and resource limits?
