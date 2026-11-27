@@ -240,23 +240,32 @@ impl Log {
     }
 
     fn rewrite_segment(&mut self, entries: &[Entry]) -> Result<(), Error> {
+        let previous = self.segment.clone();
         if entries.is_empty() {
-            let _ = fs::remove_file(&self.segment);
-            self.segment = segment_path(&self.dir, self.state.sequence.saturating_add(1));
-            return Ok(());
+            let next = segment_path(&self.dir, self.state.sequence.saturating_add(1));
+            if next != previous {
+                let _ = fs::remove_file(&previous);
+                self.segment = next;
+            }
+        } else {
+            let first = entries[0].sequence;
+            let path = segment_path(&self.dir, first);
+            let mut bytes = Vec::new();
+            for entry in entries {
+                let payload = entry.encode()?;
+                bytes.extend_from_slice(&encode_frame(&payload));
+            }
+            etymon_storage::atomic_write(&path, &bytes)?;
+            if path != previous {
+                let _ = fs::remove_file(&previous);
+            }
+            self.segment = path;
         }
-        let first = entries[0].sequence;
-        let path = segment_path(&self.dir, first);
-        let mut bytes = Vec::new();
-        for entry in entries {
-            let payload = entry.encode()?;
-            bytes.extend_from_slice(&encode_frame(&payload));
+        if self.writer.is_some() && self.segment != previous {
+            self.writer = None;
+            self.writer =
+                Some(lock_segment(&self.segment, true)?.expect("a blocking lock is always held"));
         }
-        etymon_storage::atomic_write(&path, &bytes)?;
-        if path != self.segment {
-            let _ = fs::remove_file(&self.segment);
-        }
-        self.segment = path;
         Ok(())
     }
 

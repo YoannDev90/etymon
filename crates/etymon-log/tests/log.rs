@@ -503,6 +503,37 @@ fn a_snapshot_plus_its_tail_bootstraps_the_same_state() {
 }
 
 #[test]
+fn a_compacting_writer_keeps_the_segment_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut writer = Log::open_writer(dir.path()).expect("writer");
+    writer
+        .append(entry(
+            1,
+            vec![ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+        ))
+        .expect("append");
+    writer
+        .append(entry(
+            2,
+            vec![ref_update("refs/heads/main", oid(1), oid(2))],
+        ))
+        .expect("append");
+    writer.compact().expect("compact");
+    assert!(Log::open_writer(dir.path()).is_err());
+    writer
+        .append(entry(
+            3,
+            vec![ref_update("refs/heads/main", oid(2), oid(3))],
+        ))
+        .expect("append after compaction");
+    drop(writer);
+
+    let log = Log::open(dir.path()).expect("reopen");
+    assert_eq!(log.state().sequence, 3);
+    assert_eq!(log.state().refs.get("refs/heads/main"), Some(&oid(3)));
+}
+
+#[test]
 fn a_corrupt_snapshot_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::write(dir.path().join("snapshot"), b"not a snapshot").expect("write");
