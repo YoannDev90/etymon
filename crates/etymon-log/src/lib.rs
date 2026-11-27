@@ -5,12 +5,14 @@
 
 mod entry;
 mod id;
+mod raft;
 mod snapshot;
 mod state;
 mod store;
 
 pub use entry::{Entry, Operation};
 pub use id::{ChangeId, EntryId, Id128};
+pub use raft::{MemoryNetwork, RaftCommand, RaftError, RaftNode, RaftResponse};
 pub use snapshot::Snapshot;
 pub use state::{ChangeState, State};
 pub use store::Log;

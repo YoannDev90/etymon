@@ -33,6 +33,9 @@ pub enum Error {
     /// The log refused the entry.
     #[error(transparent)]
     Log(#[from] etymon_log::Error),
+    /// The replicated log refused the entry.
+    #[error(transparent)]
+    Raft(#[from] etymon_log::RaftError),
     /// The repository could not be opened.
     #[error(transparent)]
     Repo(#[from] etymon_repo::Error),

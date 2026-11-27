@@ -101,27 +101,30 @@ be a lie.
 
 Machine: 4 cores, 15 GB. 50 files, 25 commits per agent.
 
+Measured 2026-11-26 after the log moved to the OpenRaft single-node path.
+
 | Agents | Commits/s | p50 | p95 | p99 |
 |---|---|---|---|---|
-| 1 | 59.8 | 16.3 ms | 17.4 ms | 18.8 ms |
-| 4 | 146.2 | 26.4 ms | 30.2 ms | 31.0 ms |
-| 8 | 239.4 | 32.1 ms | 38.2 ms | 44.1 ms |
-| 16 | 330.5 | 46.1 ms | 55.8 ms | 64.7 ms |
-| 32 | 302.8 | 97.4 ms | 141.2 ms | 156.4 ms |
+| 1 | 71.0 | 13.4 ms | 17.0 ms | 18.3 ms |
+| 4 | 137.7 | 27.2 ms | 40.0 ms | 44.5 ms |
+| 8 | 139.6 | 55.2 ms | 77.0 ms | 91.4 ms |
+| 16 | 117.7 | 124.4 ms | 200.2 ms | 253.0 ms |
+| 32 | 103.2 | 272.4 ms | 437.9 ms | 473.0 ms |
 
-Throughput climbs almost linearly to 16 agents and then flattens: the machine has 4
-cores and each client re-hashes its working tree before committing, so past 16 the
-processes queue for CPU, not for the writer. Latency grows the way a queue predicts
-— p50 goes from 16 ms alone to 46 ms with 16 agents — but it stays in the tens of
-milliseconds, which is what matters for an agent waiting on its own commit.
+Throughput peaks at four to eight agents and then settles as the single daemon
+serialises every append through Raft. Each commit now pays for the Raft entry and
+the application entry, both durable before the reply, so the tail grows faster than
+it did when the daemon appended directly: p50 is 13 ms alone and 124 ms with 16
+agents. The machine still has 4 cores, so clients re-hashing their working trees
+compete with that queue as well.
 
 The file count moves the cost, the agent count mostly does not:
 
 | Agents | Files | Commits/s | p50 |
 |---|---|---|---|
-| 16 | 1 | 380.4 | 39.5 ms |
-| 16 | 50 | 330.5 | 46.1 ms |
-| 16 | 200 | 238.1 | 60.2 ms |
+| 16 | 1 | 135.3 | 105.5 ms |
+| 16 | 50 | 117.7 | 124.4 ms |
+| 16 | 200 | 94.9 | 156.7 ms |
 
 So the next optimisation was not in the log: it was `record()`, which walked and
 hashed the whole workspace on every commit. That is now a stat cache — see the next
@@ -131,11 +134,13 @@ section.
 
 | 16 agents | Commits/s | p50 | p95 |
 |---|---|---|---|
-| through `etyemond` | 330.5 | 46.1 ms | 55.8 ms |
-| clients appending themselves | 257.3 | 57.1 ms | 87.2 ms |
+| through `etyemond` (Raft) | 117.7 | 124.4 ms | 200.2 ms |
+| clients appending themselves | 140.2 | 110.4 ms | 153.3 ms |
 
-The daemon is 28% faster and has a much tighter tail, because clients then hash and
-build trees in parallel while one writer appends. That is the small part.
+The direct path is 16% faster on this shape, but it is not a cluster: it has no
+consensus, no leader and no replicated state. The daemon pays that cost so that
+sixteen writers still produce one gapless log, and it remains the only path that
+enforces leases and claims.
 
 The large part is that without it the log was **corrupt**. Sixteen clients each
 computed the next sequence from a state they had read a moment earlier, appended

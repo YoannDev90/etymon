@@ -31,6 +31,26 @@ fn start(dir: &Path) -> (PathBuf, JoinHandle<()>) {
     panic!("the daemon did not start");
 }
 
+fn start_existing(dir: &Path) -> (PathBuf, JoinHandle<()>) {
+    let repo = Repo::open(dir).expect("open");
+    let socket = repo.socket_path();
+    let root = repo.root().to_path_buf();
+
+    let bound = socket.clone();
+    let handle = std::thread::spawn(move || {
+        let repo = Repo::open(&root).expect("open");
+        etymon_daemon::serve(&repo, &bound).expect("serve");
+    });
+
+    for _ in 0..200 {
+        if socket.exists() {
+            return (socket, handle);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the daemon did not restart");
+}
+
 fn start_with_policy(dir: &Path, policy: Policy) -> (PathBuf, JoinHandle<()>) {
     let repo = Repo::init(dir).expect("init");
     let socket = repo.socket_path();
@@ -121,6 +141,49 @@ fn concurrent_appends_are_ordered_by_the_daemon() {
     let sequences: Vec<u64> = log.entries().iter().map(|entry| entry.sequence).collect();
     assert_eq!(sequences, (1..=8).collect::<Vec<_>>());
     assert_eq!(log.state().refs.len(), 8);
+}
+
+#[test]
+fn a_restart_preserves_the_raft_log() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+    assert_eq!(
+        call(
+            &socket,
+            &Request::Append {
+                token: None,
+                entry: entry("refs/heads/first", 1).encode().expect("encode"),
+            },
+        )
+        .expect("append"),
+        Response::Appended
+    );
+    stop(&socket, handle);
+
+    let (socket, handle) = start_existing(dir.path());
+    assert_eq!(
+        call(
+            &socket,
+            &Request::Append {
+                token: None,
+                entry: entry("refs/heads/second", 2).encode().expect("encode"),
+            },
+        )
+        .expect("append"),
+        Response::Appended
+    );
+    stop(&socket, handle);
+
+    let log = Log::open(Repo::open(dir.path()).expect("open").log_dir()).expect("log");
+    assert_eq!(log.entries().len(), 2);
+    assert_eq!(
+        log.entries()
+            .iter()
+            .map(|entry| entry.sequence)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(log.state().refs.len(), 2);
 }
 
 #[test]

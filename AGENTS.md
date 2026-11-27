@@ -148,6 +148,14 @@ authorization, and `etymon gc` roots.
 - The log has one writer. `etyemond` holds the segment lock for its lifetime;
   clients that find no daemon take the lock per append (`append_exclusive`), and a
   reader only truncates a torn tail when it can take the lock itself.
+- `etyemond` appends through `etymon_log::RaftNode`, an OpenRaft single-node
+  cluster by default. The application log stays canonical: the Raft state machine
+  decodes each committed command and appends it with the same encoder, assigning
+  the sequence at apply time so every node derives the same one. OpenRaft metadata
+  lives in `.etymon/log/raft/` and is internal. `RaftNode::open_single` takes the
+  segment lock, so a second daemon is refused. A follower forwards an append to
+  the leader through the in-memory network; the production transport and
+  snapshots are #7/#8.
 - The MSRV is 1.89: `File::lock` and let-chains are used in the log and the
   extractor.
 - Authentication has two paths: local Unix `SO_PEERCRED` (only the daemon's uid,

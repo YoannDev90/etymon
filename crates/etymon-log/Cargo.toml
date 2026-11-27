@@ -13,6 +13,11 @@ blake3 = "1"
 etymon-core = { path = "../etymon-core", version = "0.0.0" }
 etymon-storage = { path = "../etymon-storage", version = "0.0.0" }
 thiserror = { workspace = true }
+futures = "0.3"
+openraft = { version = "0.10.1", default-features = false, features = ["serde", "type-alias", "tokio-rt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 proptest = { workspace = true }

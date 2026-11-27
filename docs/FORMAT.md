@@ -212,6 +212,23 @@ being written, never the log.
 Sequence numbers start at 1 and increase by exactly one per entry. An entry
 carries the leader epoch that produced it; an epoch never decreases.
 
+### 6.5 Raft sidecar
+
+```
+.etymon/log/raft/entries.jsonl
+.etymon/log/raft/meta.json
+.etymon/log/raft/applied.json
+```
+
+The daemon keeps its consensus state in this directory. It is internal: clients
+never read it, and the application log above remains the canonical entry stream.
+`entries.jsonl` holds one serialized OpenRaft entry per line, `meta.json` holds
+the persisted vote, committed log id and last purged log id, and `applied.json`
+holds the last applied log id and membership. The sidecar is written before an
+entry is acknowledged and is replayed on daemon start; it does not change the
+encoding of an application entry. Its layout follows the OpenRaft version pinned
+in `Cargo.lock`, so it is not an interchange format between builds.
+
 ## 7. Repository header
 
 `.etymon/repo` is a header block:
