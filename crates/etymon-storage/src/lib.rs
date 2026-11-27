@@ -378,10 +378,7 @@ pub fn clone_file_range_from_file_direct(
     if mode == CloneMode::Copy {
         return Ok(None);
     }
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
-    })?;
-    fs::create_dir_all(parent)?;
+    // The fresh materialiser has already created every directory in the tree.
     match clone_into(mode, path, source, offset, length) {
         Ok(Some(kind)) => Ok(Some(kind)),
         Ok(None) => {

@@ -51,7 +51,7 @@ used, so a run on another filesystem cannot be mistaken for this one.
 | `checkout`, forced range | `copy_file_range` ×204 | 14 ms | 14 ms |
 | `checkout`, plain | userspace copy ×204 | 14 ms | 15 ms |
 | `status` | — | 6 ms | 6 ms |
-| 100 concurrent `checkout` | `copy_file_range` | — | 607 ms total |
+| 100 concurrent `checkout` | `copy_file_range` | — | 554 ms total |
 
 The ext4 volume has no reflink: detection picks `copy_file_range` directly, and
 `FICLONERANGE` would return `EOPNOTSUPP` if it were tried. `materialize` walks the

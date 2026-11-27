@@ -251,8 +251,9 @@ authorization, and `etymon gc` roots.
 - `materialize` walks the tree first, creates the directories, then copies files
   with up to eight workers; each object is opened once and cloned from that
   descriptor, which is why `ObjectStore` is `Sync`. `materialize_fresh` is for an
-  empty checkout and writes in place; the other path keeps the temporary file and
-  rename so a re-materialised file is never half written.
+  empty checkout and writes in place; it has already created every directory, so
+  the clone path does not create parents again. The other path keeps the temporary
+  file and rename so a re-materialised file is never half written.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`
