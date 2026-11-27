@@ -258,4 +258,6 @@ authorization, and `etymon gc` roots.
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`
   with its two fsyncs is for files that are not backed by the object store and are not
-  in a batch: the repository header, a workspace's state.
+  in a batch: the repository header, a workspace's later state. `Workspace::create`
+  writes the marker durably (it carries the initial branch, base and agent) and the
+  initial state relaxed; if that state is lost, it is reconstructed from the marker.

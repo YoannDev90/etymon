@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use etymon_core::header::HeaderBlock;
 use etymon_core::id::Id128;
+use etymon_core::oid::Oid;
 use etymon_storage::atomic_write;
 
 use crate::Error;
@@ -16,6 +17,12 @@ pub struct Marker {
     pub workspace: Id128,
     /// Repository holding the workspace state.
     pub repo: PathBuf,
+    /// Branch the workspace advances, empty when detached.
+    pub branch: String,
+    /// Agent that created the workspace.
+    pub agent: String,
+    /// Commit the workspace is relative to.
+    pub base: Oid,
 }
 
 impl Marker {
@@ -31,9 +38,16 @@ impl Marker {
                         .ok_or(Error::MissingField("workspace"))?,
                 )?;
                 let repo = block.get("repo").ok_or(Error::MissingField("repo"))?;
+                let base = match block.get("base") {
+                    Some(base) => Oid::from_hex(base)?,
+                    None => Oid::ZERO,
+                };
                 Ok(Some(Self {
                     workspace,
                     repo: PathBuf::from(repo),
+                    branch: block.get("branch").unwrap_or("").to_string(),
+                    agent: block.get("agent").unwrap_or("").to_string(),
+                    base,
                 }))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -46,6 +60,13 @@ impl Marker {
         let mut block = HeaderBlock::new();
         block.push("workspace", self.workspace.to_hex())?;
         block.push("repo", self.repo.to_string_lossy().into_owned())?;
+        block.push("base", self.base.to_hex())?;
+        if !self.branch.is_empty() {
+            block.push("branch", self.branch.clone())?;
+        }
+        if !self.agent.is_empty() {
+            block.push("agent", self.agent.clone())?;
+        }
         atomic_write(
             &directory.join(etymon_repo::worktree::MARKER),
             &block.encode(),

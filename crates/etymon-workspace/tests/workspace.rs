@@ -454,3 +454,25 @@ fn cleanup_does_not_remove_a_workspace_being_created() {
         assert!(Workspace::find(&root).expect("find").is_some());
     }
 }
+
+#[test]
+fn a_workspace_survives_losing_its_initial_state() {
+    let (_dir, repo, commit) = setup();
+    let root = repo.root().join("recoverable");
+    Workspace::create(&repo, &root, commit, "refs/heads/main").expect("create");
+    let id = etymon_workspace::Marker::read(&root)
+        .expect("marker")
+        .expect("marker")
+        .workspace;
+    fs::remove_file(repo.workspaces_dir().join(id.to_hex()).join("state")).expect("remove");
+
+    let found = Workspace::find(&root).expect("find").expect("workspace");
+    assert_eq!(found.base(), commit);
+    assert_eq!(found.branch(), "refs/heads/main");
+
+    let listed = etymon_workspace::list(&repo, 0).expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].base, commit);
+    assert_eq!(listed[0].branch, "refs/heads/main");
+    assert!(!listed[0].stale);
+}

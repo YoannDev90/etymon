@@ -13,7 +13,7 @@ use etymon_core::oid::Oid;
 use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{flatten, scan_files_reusing, scan_files_watching};
 use etymon_repo::{PathChanges, Repo};
-use etymon_storage::atomic_write;
+use etymon_storage::{atomic_write, atomic_write_relaxed};
 
 use crate::Error;
 use crate::marker::Marker;
@@ -124,9 +124,15 @@ impl Workspace {
         Marker {
             workspace: id,
             repo: repo.root().canonicalize()?,
+            branch: overlay.branch.clone(),
+            agent: overlay.agent.clone(),
+            base: overlay.base,
         }
         .write(&root)?;
-        if let Err(error) = atomic_write(&state, &overlay.encode()?) {
+        // The marker is durable and carries the initial overlay fields. The
+        // state file is only a cache of them until the first change, so it can
+        // be written without an fsync and reconstructed if a crash loses it.
+        if let Err(error) = atomic_write_relaxed(&state, &overlay.encode()?) {
             let _ = fs::remove_file(root.join(etymon_repo::worktree::MARKER));
             return Err(error.into());
         }
@@ -152,7 +158,15 @@ impl Workspace {
             let repo = Repo::open(&marker.repo)?;
             let state_dir = repo.workspaces_dir().join(marker.workspace.to_hex());
             let state = state_dir.join("state");
-            let overlay = Overlay::decode(&fs::read(&state)?)?;
+            let overlay = match fs::read(&state) {
+                Ok(bytes) => Overlay::decode(&bytes)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let mut overlay = Overlay::new(marker.workspace, &marker.branch, marker.base);
+                    overlay.agent = marker.agent.clone();
+                    overlay
+                }
+                Err(error) => return Err(error.into()),
+            };
             let stats = state_dir.join("stats");
             let stamps = Index::read(&stats);
             return Ok(Some(Self {
@@ -425,13 +439,6 @@ pub fn list(repo: &Repo, ttl: u64) -> Result<Vec<Info>, Error> {
             last_used: modified(&state).max(modified(&state_dir.join("stats"))),
             stale: true,
         };
-        if let Ok(bytes) = fs::read(&state)
-            && let Ok(overlay) = Overlay::decode(&bytes)
-        {
-            info.base = overlay.base;
-            info.branch = overlay.branch;
-            info.agent = overlay.agent;
-        }
         let mut live = false;
         if let Ok(bytes) = fs::read(state_dir.join("root")) {
             let root = PathBuf::from(OsString::from_vec(bytes));
@@ -439,8 +446,21 @@ pub fn list(repo: &Repo, ttl: u64) -> Result<Vec<Info>, Error> {
                 && marker.workspace == id
             {
                 info.root = Some(root);
-                live = state.exists();
+                info.base = marker.base;
+                info.branch = marker.branch;
+                info.agent = marker.agent;
+                live = true;
+                if !state.exists() {
+                    info.last_used = modified(&state_dir).max(modified(&state_dir.join("stats")));
+                }
             }
+        }
+        if let Ok(bytes) = fs::read(&state)
+            && let Ok(overlay) = Overlay::decode(&bytes)
+        {
+            info.base = overlay.base;
+            info.branch = overlay.branch;
+            info.agent = overlay.agent;
         }
         // A directory whose state is missing is either being created or left by
         // a crash. Keep it for a short grace period, then let cleanup take it.

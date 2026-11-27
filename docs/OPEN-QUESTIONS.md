@@ -159,15 +159,17 @@ are all closed; what remains is design detail to settle as the code lands.
 - [ ] #9 follow-up: add the `btrfs` subvolume and `overlayfs` mount backends and
       measure the 10 ms creation target on a COW filesystem. The current sandbox
       has no loop device and cannot mount either, so the reflink path is the v1
-      backend and the COW number is deliberately not quoted.
+      backend and the COW number is deliberately not quoted. On ext4 the measured
+      tree is 11 ms after the parallel, in-place materialiser.
 - [ ] Does an agent see a real filesystem path or a virtual mount?
 - [ ] Sandbox: how is the execution environment created, what is mounted, what are
       the network and resource limits?
 - [ ] Build caches (`cargo` target, `node_modules`): shared by content? How do
       they interact with workspaces and with their own locking?
 - [x] Cleanup: TTL, maximum workspaces per agent, orphan detection.
-      `workspace list` marks a workspace stale when its marker, state or root is
-      gone or its last write is older than `ETYMON_WORKSPACE_TTL`; `workspace
+      `workspace list` marks a workspace stale when its marker or root is gone or
+      its last write is older than `ETYMON_WORKSPACE_TTL`; an initial state file
+      that a crash lost is reconstructed from the marker. `workspace
       remove` refuses an active one without `--force`, removes only the marker and
       state under the shared collection guard, and releases recorded lease/claim
       tokens. `ETYMON_WORKSPACE_MAX` bounds active workspaces per
