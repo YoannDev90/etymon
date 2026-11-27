@@ -145,6 +145,13 @@ authorization, and `etymon gc` roots.
   an answer that depends on a file it has not read.
 - Golden vectors are checked in. An encoding change must update them in the same
   commit, and the diff is the review.
+- Raft peers speak TCP. `ETYMON_RAFT_PEERS` (`id@host:port,...`),
+  `ETYMON_RAFT_NODE_ID`, `ETYMON_RAFT_LISTEN` and `ETYMON_RAFT_SECRET` configure a
+  cluster; `ETYMON_RAFT_BOOTSTRAP=1` on node 1 initializes the membership, and
+  without `ETYMON_RAFT_PEERS` the single-node in-memory path is used.
+  Frames are length-prefixed JSON with a keyed BLAKE3 tag; the secret
+  authenticates but does not encrypt. A client write that reaches a follower is
+  retried at the leader, up to three hops.
 - The log has one writer. `etyemond` holds the segment lock for its lifetime;
   clients that find no daemon take the lock per append (`append_exclusive`), and a
   reader only truncates a torn tail when it can take the lock itself.

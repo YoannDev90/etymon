@@ -1,0 +1,153 @@
+//! The replicated log over a real TCP transport.
+
+use std::collections::BTreeMap;
+use std::net::{SocketAddr, TcpListener};
+use std::time::{Duration, Instant};
+
+use etymon_core::oid::Oid;
+use etymon_log::{Entry, EntryId, Operation, RaftNode};
+use openraft::async_runtime::WatchReceiver;
+use openraft::{BasicNode, ServerState};
+
+fn entry(name: &str, value: u8) -> Entry {
+    Entry {
+        id: EntryId::now(),
+        actor: "test".to_string(),
+        epoch: 1,
+        sequence: 0,
+        time: 0,
+        operations: vec![Operation::RefUpdated {
+            name: name.to_string(),
+            old: Oid::ZERO,
+            new: Oid::from_bytes([value; 32]),
+        }],
+    }
+}
+
+fn free_addr() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.local_addr().expect("addr")
+}
+
+fn members(addrs: &[SocketAddr]) -> BTreeMap<u64, BasicNode> {
+    addrs
+        .iter()
+        .enumerate()
+        .map(|(index, addr)| ((index + 1) as u64, BasicNode::new(addr.to_string())))
+        .collect()
+}
+
+#[test]
+fn three_tcp_nodes_elect_a_leader_and_replicate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let addrs: Vec<SocketAddr> = (0..3).map(|_| free_addr()).collect();
+    let members = members(&addrs);
+    let secret = b"cluster-secret";
+
+    let mut nodes = Vec::new();
+    for (index, addr) in addrs.iter().enumerate() {
+        nodes.push(
+            RaftNode::open_cluster(
+                dir.path().join(format!("node-{}", index + 1)),
+                (index + 1) as u64,
+                members.clone(),
+                *addr,
+                Some(secret),
+            )
+            .expect("open"),
+        );
+    }
+
+    nodes[0].initialize(members.clone()).expect("initialize");
+    for node in &nodes {
+        node.wait_for_leader(Duration::from_secs(5))
+            .expect("leader");
+    }
+
+    let leader = nodes
+        .iter()
+        .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
+        .expect("a leader");
+    leader.append(entry("refs/heads/main", 1)).expect("append");
+
+    let follower = nodes
+        .iter()
+        .find(|node| node.raft().metrics().borrow_watched().state != ServerState::Leader)
+        .expect("a follower");
+    follower
+        .append(entry("refs/heads/forwarded", 2))
+        .expect("forward to leader");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline
+        && nodes.iter().any(|node| {
+            !node.state().refs.contains_key("refs/heads/main")
+                || !node.state().refs.contains_key("refs/heads/forwarded")
+        })
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let states: Vec<_> = nodes.iter().map(RaftNode::state).collect();
+    assert!(states[0].refs.contains_key("refs/heads/main"));
+    assert!(states[0].refs.contains_key("refs/heads/forwarded"));
+    assert_eq!(states[0], states[1]);
+    assert_eq!(states[0], states[2]);
+}
+
+#[test]
+fn a_tcp_node_restart_preserves_committed_entries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let addrs: Vec<SocketAddr> = (0..3).map(|_| free_addr()).collect();
+    let members = members(&addrs);
+    let secret = b"restart-secret";
+
+    let mut nodes = Vec::new();
+    for (index, addr) in addrs.iter().enumerate() {
+        nodes.push(
+            RaftNode::open_cluster(
+                dir.path().join(format!("node-{}", index + 1)),
+                (index + 1) as u64,
+                members.clone(),
+                *addr,
+                Some(secret),
+            )
+            .expect("open"),
+        );
+    }
+    nodes[0].initialize(members.clone()).expect("initialize");
+    for node in &nodes {
+        node.wait_for_leader(Duration::from_secs(5))
+            .expect("leader");
+    }
+    nodes[0]
+        .append(entry("refs/heads/main", 3))
+        .expect("append");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline
+        && nodes
+            .iter()
+            .any(|node| !node.state().refs.contains_key("refs/heads/main"))
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let restarted = nodes.pop().expect("last node");
+    let id = restarted.id();
+    let addr = addrs[(id - 1) as usize];
+    drop(restarted);
+
+    let restarted = RaftNode::open_cluster(
+        dir.path().join(format!("node-{id}")),
+        id,
+        members,
+        addr,
+        Some(secret),
+    )
+    .expect("reopen");
+    restarted
+        .wait_for_leader(Duration::from_secs(5))
+        .expect("leader after restart");
+    assert!(restarted.state().refs.contains_key("refs/heads/main"));
+}

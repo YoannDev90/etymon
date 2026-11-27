@@ -214,6 +214,10 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 7. Product and operations
 
+- [x] Raft peer transport: TCP frames with a keyed BLAKE3 tag, configured by
+      `ETYMON_RAFT_PEERS`, `ETYMON_RAFT_NODE_ID`, `ETYMON_RAFT_LISTEN` and
+      `ETYMON_RAFT_SECRET`. The secret authenticates; TLS between peers remains a
+      deployment choice.
 - [ ] Deployment: one daemon per machine, per team, or per repository? How do
       agents on a laptop reach a shared daemon?
 - [ ] Multi-tenancy: how many repositories per daemon?

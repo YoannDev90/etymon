@@ -4,8 +4,10 @@
 //! log has one writer, so sequences and ref updates are ordered by arrival rather
 //! than by a lock the clients have to get right.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufReader, Read, Write};
+use std::net::SocketAddr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use etymon_auth::{Policy, Principal, Scope};
-use etymon_log::{Entry, Operation, RaftNode};
+use etymon_log::{BasicNode, Entry, Operation, RaftNode};
 use etymon_repo::{Index, Repo};
 
 use etymon_lease::{Claims, Leases};
@@ -36,6 +38,78 @@ pub struct Daemon {
     stopping: bool,
 }
 
+/// Opens the replicated log, single-node unless the environment names a cluster.
+///
+/// `ETYMON_RAFT_PEERS` is `id@host:port,id@host:port`. `ETYMON_RAFT_NODE_ID`
+/// selects this node (default 1), `ETYMON_RAFT_LISTEN` overrides its listen
+/// address, and `ETYMON_RAFT_SECRET` keys the peer frames.
+fn open_raft(repo: &Repo) -> Result<RaftNode, Error> {
+    let Some(peers) = std::env::var("ETYMON_RAFT_PEERS").ok() else {
+        return Ok(RaftNode::open_single(repo.log_dir(), 1)?);
+    };
+    let id = match std::env::var("ETYMON_RAFT_NODE_ID") {
+        Ok(raw) => raw.parse().map_err(|_| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("raft node id {raw:?} is not a number"),
+            ))
+        })?,
+        Err(_) => 1,
+    };
+    let mut members = BTreeMap::new();
+    for part in peers.split(',').filter(|part| !part.is_empty()) {
+        let Some((node, address)) = part.split_once('@') else {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("raft peer {part:?} is not id@host:port"),
+            )));
+        };
+        let node = node.parse().map_err(|_| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("raft peer id {node:?} is not a number"),
+            ))
+        })?;
+        members.insert(node, BasicNode::new(address));
+    }
+    if !members.contains_key(&id) {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("raft node {id} is not in ETYMON_RAFT_PEERS"),
+        )));
+    }
+    let listen = std::env::var("ETYMON_RAFT_LISTEN")
+        .ok()
+        .or_else(|| members.get(&id).map(|node| node.addr.clone()))
+        .ok_or_else(|| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("raft node {id} has no listen address"),
+            ))
+        })?;
+    let listen: SocketAddr = listen.parse().map_err(|_| {
+        Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("raft listen address {listen:?} is not host:port"),
+        ))
+    })?;
+    let secret = std::env::var("ETYMON_RAFT_SECRET").ok();
+    let node = RaftNode::open_cluster(
+        repo.log_dir(),
+        id,
+        members.clone(),
+        listen,
+        secret.as_deref().map(str::as_bytes),
+    )?;
+    if id == 1
+        && std::env::var_os("ETYMON_RAFT_BOOTSTRAP").is_some()
+        && let Err(error) = node.initialize(members)
+    {
+        eprintln!("etymon: raft bootstrap: {error}");
+    }
+    Ok(node)
+}
+
 impl Daemon {
     /// Opens the repository's log with the authentication policy from the environment.
     pub fn open(repo: &Repo) -> Result<Self, Error> {
@@ -52,7 +126,7 @@ impl Daemon {
                 None
             }
         };
-        let log = RaftNode::open_single(repo.log_dir(), 1)?;
+        let log = open_raft(repo)?;
         Ok(Self {
             log,
             leases: Leases::new(1),

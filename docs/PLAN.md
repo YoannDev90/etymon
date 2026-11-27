@@ -423,8 +423,12 @@ now runs through an embedded OpenRaft single-node cluster, and an in-memory
 three-node test covers election, replication, follower forwarding and restart.
 Snapshots and compaction are implemented: the log writes a durable snapshot,
 retains the tail and truncates only after the snapshot is durable; the daemon
-builds the same snapshot through Raft and `etymon snapshot` triggers it. The
-production inter-node transport and the chaos/failover suite (#8) remain. Phases 3 to 7 remain as described below.
+builds the same snapshot through Raft and `etymon snapshot` triggers it.
+
+The Raft peers now have a real TCP transport, authenticated with a shared
+secret, configured by `ETYMON_RAFT_PEERS`, `ETYMON_RAFT_NODE_ID`,
+`ETYMON_RAFT_LISTEN` and `ETYMON_RAFT_SECRET`. The in-memory network remains the
+default for tests and single-node use. The chaos/failover suite (#8) remains. Phases 3 to 7 remain as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the
 `etyemond` daemon. The review screen is implemented, but it is not part of the

@@ -247,6 +247,23 @@ entry is acknowledged and is replayed on daemon start; it does not change the
 encoding of an application entry. Its layout follows the OpenRaft version pinned
 in `Cargo.lock`, so it is not an interchange format between builds.
 
+### 6.7 Raft peer transport
+
+Raft peers speak over TCP. A frame is a 4-byte big-endian payload length, a
+32-byte authentication tag, then the JSON payload. The tag is
+`blake3::keyed_hash(blake3(secret), payload)` when `ETYMON_RAFT_SECRET` is set;
+without it the tag is zero and the transport is unauthenticated. The secret
+authenticates peers but does not encrypt the stream, so a cluster belongs on a
+trusted network or behind a tunnel.
+
+The daemon reads `ETYMON_RAFT_PEERS` as `id@host:port,id@host:port` and
+`ETYMON_RAFT_NODE_ID` as this node's id (default 1). `ETYMON_RAFT_LISTEN`
+overrides the listen address; by default it is this node's peer address. With no
+`ETYMON_RAFT_PEERS`, the daemon keeps the single-node in-memory path. Requests
+carried over the transport are `AppendEntries`, `Vote`, `FullSnapshot` and a
+forwarded `ClientWrite`; a client write that reaches a follower is retried at
+the leader it names, up to three hops.
+
 ## 7. Repository header
 
 `.etymon/repo` is a header block:

@@ -9,12 +9,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::ops::RangeBounds;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use futures::Stream;
+use openraft::raft::{AppendEntriesRequest, StreamAppendError, VoteRequest, VoteResponse};
 use openraft::storage::{
     EntryResponder, IOFlushed, LogState, RaftLogReader, RaftLogStorage, RaftSnapshotBuilder,
     RaftStateMachine,
@@ -28,6 +32,8 @@ use openraft::{
     StoredMembership,
 };
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::{Entry, Error, State};
 
@@ -106,6 +112,8 @@ pub struct RaftNode {
     raft: Peer,
     log: Arc<Mutex<crate::Log>>,
     network: MemoryNetwork,
+    tcp: Option<TcpNetwork>,
+    _server: Option<TcpServer>,
     id: u64,
 }
 
@@ -131,6 +139,73 @@ impl RaftNode {
         let log = crate::Log::open_writer(log_dir)?;
         let members = BTreeMap::from([(id, BasicNode::new("local"))]);
         Self::start(log_dir, id, members, MemoryNetwork::default(), log)
+    }
+
+    /// Opens a node that speaks the Raft protocol over TCP.
+    ///
+    /// `members` carries every node's `BasicNode` address. `listen` is this
+    /// node's address; `secret`, when set, keys the frame authentication. A
+    /// single member is initialized and waits for leadership, exactly as
+    /// `open_single` does.
+    pub fn open_cluster(
+        log_dir: impl AsRef<Path>,
+        id: u64,
+        members: BTreeMap<u64, BasicNode>,
+        listen: SocketAddr,
+        secret: Option<&[u8]>,
+    ) -> Result<Self, RaftError> {
+        let log_dir = log_dir.as_ref();
+        let log = crate::Log::open_writer(log_dir)?;
+        let network = TcpNetwork::new(&members, secret);
+        let key = network.key;
+
+        let log = Arc::new(Mutex::new(log));
+        let store = Arc::new(LogStore::open(log_dir.join("raft"))?);
+        let state_machine = Arc::new(StateMachine::open(log_dir, Arc::clone(&log))?);
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let config = Config {
+            snapshot_policy: snapshot_policy(),
+            election_timeout_min: 100,
+            election_timeout_max: 200,
+            ..Default::default()
+        }
+        .validate()
+        .map_err(|error| RaftError::Raft(error.to_string()))?;
+
+        let raft = runtime
+            .block_on(Raft::new(
+                id,
+                Arc::new(config),
+                network.clone(),
+                store,
+                Arc::clone(&state_machine),
+            ))
+            .map_err(|error| RaftError::Raft(error.to_string()))?;
+        let raft = Arc::new(raft);
+        let server = TcpServer::start(listen, Arc::clone(&raft), key)?;
+
+        if members.len() == 1 {
+            let _ = runtime.block_on(raft.initialize(members.clone()));
+            runtime
+                .block_on(
+                    raft.wait(Some(Duration::from_secs(5)))
+                        .state(ServerState::Leader, "single node leader"),
+                )
+                .map_err(|error| RaftError::Raft(error.to_string()))?;
+        }
+
+        Ok(Self {
+            runtime,
+            raft,
+            log,
+            network: MemoryNetwork::default(),
+            tcp: Some(network),
+            _server: Some(server),
+            id,
+        })
     }
 
     /// Opens a node using a shared in-memory network.
@@ -195,6 +270,8 @@ impl RaftNode {
             raft,
             log,
             network,
+            tcp: None,
+            _server: None,
             id,
         })
     }
@@ -263,20 +340,38 @@ impl RaftNode {
             Err(openraft::errors::RaftError::APIError(
                 openraft::errors::ClientWriteError::ForwardToLeader(forward),
             )) => {
-                let Some(leader) = forward.leader_id else {
+                let Some(mut leader) = forward.leader_id else {
                     return Err(RaftError::NotLeader { leader: None });
                 };
-                let peer = self
-                    .network
-                    .peer(leader)
-                    .map_err(|error| RaftError::Raft(error.to_string()))?;
-                self.runtime
-                    .block_on(peer.client_write(command))
-                    .map(|_| ())
-                    .map_err(|error| RaftError::Raft(error.to_string()))
+                for _ in 0..3 {
+                    match self.forward(leader, command.clone()) {
+                        Ok(()) => return Ok(()),
+                        Err(RaftError::NotLeader { leader: Some(next) }) if next != leader => {
+                            leader = next
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(RaftError::NotLeader {
+                    leader: Some(leader),
+                })
             }
             Err(error) => Err(RaftError::Raft(error.to_string())),
         }
+    }
+
+    fn forward(&self, leader: u64, command: RaftCommand) -> Result<(), RaftError> {
+        if let Some(tcp) = &self.tcp {
+            return self.runtime.block_on(tcp.client_write(leader, command));
+        }
+        let peer = self
+            .network
+            .peer(leader)
+            .map_err(|error| RaftError::Raft(error.to_string()))?;
+        self.runtime
+            .block_on(peer.client_write(command))
+            .map(|_| ())
+            .map_err(|error| RaftError::Raft(error.to_string()))
     }
 
     /// Waits until this node knows a leader.
@@ -791,4 +886,372 @@ impl RaftNetworkV2<TypeConfig> for MemoryClient {
                 )
             })
     }
+}
+
+/// A Raft request on the TCP wire.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum WireRequest {
+    AppendEntries(AppendEntriesRequest<TypeConfig>),
+    Vote(VoteRequest<TypeConfig>),
+    FullSnapshot {
+        vote: VoteOf<TypeConfig>,
+        meta: SnapshotMetaOf<TypeConfig>,
+        data: Vec<u8>,
+    },
+    ClientWrite(RaftCommand),
+}
+
+/// A Raft response on the TCP wire.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum WireResponse {
+    Append(Result<Option<LogIdOf<TypeConfig>>, StreamAppendError<TypeConfig>>),
+    Vote(VoteResponse<TypeConfig>),
+    FullSnapshot(openraft::raft::SnapshotResponse<TypeConfig>),
+    ClientWrite(Result<(), WireWriteError>),
+    Error(String),
+}
+
+/// A failed forwarded client write.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum WireWriteError {
+    NotLeader { leader: Option<u64> },
+    Error(String),
+}
+
+const RAFT_FRAME_LIMIT: usize = 64 * 1024 * 1024;
+
+fn auth_key(secret: Option<&[u8]>) -> Option<[u8; 32]> {
+    secret.map(|secret| *blake3::hash(secret).as_bytes())
+}
+
+fn auth_for(payload: &[u8], key: Option<&[u8; 32]>) -> [u8; 32] {
+    key.map_or([0; 32], |key| *blake3::keyed_hash(key, payload).as_bytes())
+}
+
+async fn write_wire(
+    stream: &mut TcpStream,
+    payload: &[u8],
+    key: Option<&[u8; 32]>,
+) -> io::Result<()> {
+    if payload.len() > RAFT_FRAME_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "raft frame is too large",
+        ));
+    }
+    let length = (payload.len() as u32).to_be_bytes();
+    let auth = auth_for(payload, key);
+    stream.write_all(&length).await?;
+    stream.write_all(&auth).await?;
+    stream.write_all(payload).await?;
+    stream.flush().await
+}
+
+async fn read_wire(stream: &mut TcpStream, key: Option<&[u8; 32]>) -> io::Result<Vec<u8>> {
+    let mut length = [0u8; 4];
+    stream.read_exact(&mut length).await?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length > RAFT_FRAME_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "raft frame is too large",
+        ));
+    }
+    let mut auth = [0u8; 32];
+    stream.read_exact(&mut auth).await?;
+    let mut payload = vec![0u8; length];
+    stream.read_exact(&mut payload).await?;
+    if key.is_some() && auth != auth_for(&payload, key) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "raft frame authentication failed",
+        ));
+    }
+    Ok(payload)
+}
+
+fn unreachable(message: impl ToString) -> openraft::errors::RPCError<TypeConfig> {
+    openraft::errors::RPCError::Unreachable(openraft::errors::Unreachable::from_string(
+        message.to_string(),
+    ))
+}
+
+/// A Raft network over TCP.
+#[derive(Clone, Default)]
+pub struct TcpNetwork {
+    peers: Arc<HashMap<u64, String>>,
+    key: Option<[u8; 32]>,
+}
+
+impl TcpNetwork {
+    /// Builds a network from the cluster's member addresses.
+    #[must_use]
+    pub fn new(members: &BTreeMap<u64, BasicNode>, secret: Option<&[u8]>) -> Self {
+        Self {
+            peers: Arc::new(
+                members
+                    .iter()
+                    .map(|(id, node)| (*id, node.addr.clone()))
+                    .collect(),
+            ),
+            key: auth_key(secret),
+        }
+    }
+
+    fn address(&self, target: u64) -> Result<String, openraft::errors::RPCError<TypeConfig>> {
+        self.peers
+            .get(&target)
+            .cloned()
+            .ok_or_else(|| unreachable(format!("peer {target} is not in the cluster")))
+    }
+
+    async fn send(
+        &self,
+        target: u64,
+        request: &WireRequest,
+    ) -> Result<WireResponse, openraft::errors::RPCError<TypeConfig>> {
+        let address = self.address(target)?;
+        let payload = serde_json::to_vec(request).map_err(unreachable)?;
+        let mut stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&address))
+            .await
+            .map_err(|_| unreachable(format!("connecting to {address} timed out")))?
+            .map_err(unreachable)?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            write_wire(&mut stream, &payload, self.key.as_ref()),
+        )
+        .await
+        .map_err(|_| unreachable("writing a raft frame timed out"))?
+        .map_err(unreachable)?;
+        let response = tokio::time::timeout(
+            Duration::from_secs(10),
+            read_wire(&mut stream, self.key.as_ref()),
+        )
+        .await
+        .map_err(|_| unreachable("reading a raft frame timed out"))?
+        .map_err(unreachable)?;
+        serde_json::from_slice(&response).map_err(unreachable)
+    }
+
+    /// Sends a client write to `target`, which must be the leader.
+    pub async fn client_write(&self, target: u64, command: RaftCommand) -> Result<(), RaftError> {
+        match self.send(target, &WireRequest::ClientWrite(command)).await {
+            Ok(WireResponse::ClientWrite(Ok(()))) => Ok(()),
+            Ok(WireResponse::ClientWrite(Err(WireWriteError::NotLeader { leader }))) => {
+                Err(RaftError::NotLeader { leader })
+            }
+            Ok(WireResponse::ClientWrite(Err(WireWriteError::Error(error)))) => {
+                Err(RaftError::Raft(error))
+            }
+            Ok(WireResponse::Error(error)) => Err(RaftError::Raft(error)),
+            Ok(other) => Err(RaftError::Raft(format!(
+                "unexpected raft response: {other:?}"
+            ))),
+            Err(error) => Err(RaftError::Raft(error.to_string())),
+        }
+    }
+}
+
+impl RaftNetworkFactory<TypeConfig> for TcpNetwork {
+    type Network = TcpClient;
+
+    async fn new_client(&mut self, target: u64, _node: &BasicNode) -> Self::Network {
+        TcpClient {
+            target,
+            network: self.clone(),
+        }
+    }
+}
+
+/// One TCP Raft connection.
+pub struct TcpClient {
+    target: u64,
+    network: TcpNetwork,
+}
+
+impl RaftNetworkV2<TypeConfig> for TcpClient {
+    type SnapshotData = Vec<u8>;
+
+    async fn append_entries(
+        &mut self,
+        rpc: AppendEntriesRequest<TypeConfig>,
+        _option: openraft::network::RPCOption,
+    ) -> Result<openraft::raft::AppendResult<TypeConfig>, openraft::errors::RPCError<TypeConfig>>
+    {
+        match self
+            .network
+            .send(self.target, &WireRequest::AppendEntries(rpc))
+            .await?
+        {
+            WireResponse::Append(result) => Ok(result.map_err(Into::into)),
+            WireResponse::Error(error) => Err(unreachable(error)),
+            other => Err(unreachable(format!("unexpected raft response: {other:?}"))),
+        }
+    }
+
+    async fn vote(
+        &mut self,
+        rpc: VoteRequest<TypeConfig>,
+        _option: openraft::network::RPCOption,
+    ) -> Result<VoteResponse<TypeConfig>, openraft::errors::RPCError<TypeConfig>> {
+        match self
+            .network
+            .send(self.target, &WireRequest::Vote(rpc))
+            .await?
+        {
+            WireResponse::Vote(response) => Ok(response),
+            WireResponse::Error(error) => Err(unreachable(error)),
+            other => Err(unreachable(format!("unexpected raft response: {other:?}"))),
+        }
+    }
+
+    async fn full_snapshot(
+        &mut self,
+        vote: VoteOf<TypeConfig>,
+        snapshot: SnapshotOf<TypeConfig, Self::SnapshotData>,
+        _cancel: impl std::future::Future<Output = openraft::errors::ReplicationClosed> + Send + 'static,
+        _option: openraft::network::RPCOption,
+    ) -> Result<
+        openraft::raft::SnapshotResponse<TypeConfig>,
+        openraft::errors::StreamingError<TypeConfig>,
+    > {
+        let request = WireRequest::FullSnapshot {
+            vote,
+            meta: snapshot.meta,
+            data: snapshot.snapshot,
+        };
+        match self.network.send(self.target, &request).await {
+            Ok(WireResponse::FullSnapshot(response)) => Ok(response),
+            Ok(WireResponse::Error(error)) => Err(openraft::errors::StreamingError::Unreachable(
+                openraft::errors::Unreachable::from_string(error),
+            )),
+            Ok(other) => Err(openraft::errors::StreamingError::Unreachable(
+                openraft::errors::Unreachable::from_string(format!(
+                    "unexpected raft response: {other:?}"
+                )),
+            )),
+            Err(error) => Err(openraft::errors::StreamingError::Unreachable(
+                openraft::errors::Unreachable::from_string(error.to_string()),
+            )),
+        }
+    }
+}
+
+/// The TCP listener that answers Raft RPCs for one node.
+pub struct TcpServer {
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl TcpServer {
+    fn start(
+        address: SocketAddr,
+        raft: Arc<Raft<TypeConfig, Arc<StateMachine>>>,
+        key: Option<[u8; 32]>,
+    ) -> io::Result<Self> {
+        let listener = StdTcpListener::bind(address)?;
+        listener.set_nonblocking(true)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("etymon: raft listener runtime: {error}");
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let listener = match TcpListener::from_std(listener) {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        eprintln!("etymon: raft listener: {error}");
+                        return;
+                    }
+                };
+                while !thread_stop.load(Ordering::Relaxed) {
+                    match tokio::time::timeout(Duration::from_millis(50), listener.accept()).await {
+                        Ok(Ok((stream, _))) => {
+                            if let Err(error) = handle_wire(stream, Arc::clone(&raft), key).await {
+                                eprintln!("etymon: raft peer connection: {error}");
+                            }
+                        }
+                        Ok(Err(error)) => {
+                            eprintln!("etymon: raft listener accept: {error}");
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        Err(_) => {}
+                    }
+                }
+            });
+        });
+        Ok(Self {
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for TcpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+async fn handle_wire(
+    mut stream: TcpStream,
+    raft: Arc<Raft<TypeConfig, Arc<StateMachine>>>,
+    key: Option<[u8; 32]>,
+) -> io::Result<()> {
+    let payload = tokio::time::timeout(
+        Duration::from_secs(10),
+        read_wire(&mut stream, key.as_ref()),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "raft frame read timed out"))??;
+    let request: WireRequest = serde_json::from_slice(&payload)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let response = match request {
+        WireRequest::AppendEntries(rpc) => match raft.append_entries(rpc).await {
+            Ok(result) => WireResponse::Append(result.map_err(StreamAppendError::from)),
+            Err(error) => WireResponse::Error(error.to_string()),
+        },
+        WireRequest::Vote(rpc) => match raft.vote(rpc).await {
+            Ok(response) => WireResponse::Vote(response),
+            Err(error) => WireResponse::Error(error.to_string()),
+        },
+        WireRequest::FullSnapshot { vote, meta, data } => {
+            let snapshot = SnapshotOf::<TypeConfig, Vec<u8>> {
+                meta,
+                snapshot: data,
+            };
+            match raft.install_full_snapshot(vote, snapshot).await {
+                Ok(response) => WireResponse::FullSnapshot(response),
+                Err(error) => WireResponse::Error(error.to_string()),
+            }
+        }
+        WireRequest::ClientWrite(command) => match raft.client_write(command).await {
+            Ok(_) => WireResponse::ClientWrite(Ok(())),
+            Err(openraft::errors::RaftError::APIError(
+                openraft::errors::ClientWriteError::ForwardToLeader(forward),
+            )) => WireResponse::ClientWrite(Err(WireWriteError::NotLeader {
+                leader: forward.leader_id,
+            })),
+            Err(error) => WireResponse::ClientWrite(Err(WireWriteError::Error(error.to_string()))),
+        },
+    };
+    let payload = serde_json::to_vec(&response)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        write_wire(&mut stream, &payload, key.as_ref()),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "raft frame write timed out"))?
 }
