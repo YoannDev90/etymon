@@ -9,14 +9,161 @@ use std::fs;
 use std::path::PathBuf;
 
 use etymon_client::Outbox;
+use etymon_core::commit::Identity;
+use etymon_core::header::HeaderBlock;
+use etymon_core::id::Id128;
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
+use etymon_core::tree::{EntryMode, Tree, TreeEntry};
 use etymon_log::{Entry, Log, Operation};
 use etymon_odb::{Error as OdbError, ObjectDb};
 use etymon_refs::{Head, reflog};
-use etymon_repo::Repo;
 use etymon_repo::tree_builder::Change;
+use etymon_repo::{Repo, create_commit};
 use etymon_workspace::Overlay;
+
+/// Prefix of the refs that name active collection epochs.
+pub const EPOCH_REF_PREFIX: &str = "refs/etymon/gc/";
+
+/// A collection epoch: a durable snapshot of the roots it protects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Epoch {
+    /// Identifier of the epoch.
+    pub id: Id128,
+    /// Commit whose tree carries the root set.
+    pub commit: Oid,
+    /// Creation time, in seconds since the Unix epoch.
+    pub created: i64,
+    /// Roots this epoch keeps alive.
+    pub roots: BTreeSet<Oid>,
+}
+
+/// Returns the ref that names an epoch.
+#[must_use]
+pub fn epoch_ref(id: Id128) -> String {
+    format!("{EPOCH_REF_PREFIX}{}", id.to_hex())
+}
+
+/// Writes the root set of an epoch and returns the commit that carries it.
+///
+/// The root set is a blob, named by a file in a commit, so it is itself an
+/// ordinary object graph. The epoch becomes active when the caller appends the
+/// ref update that points at this commit.
+pub fn write_epoch(
+    repo: &Repo,
+    id: Id128,
+    created: i64,
+    roots: &BTreeSet<Oid>,
+) -> Result<Oid, Error> {
+    let mut block = HeaderBlock::new();
+    block.push("roots", "1")?;
+    block.push("epoch", id.to_hex())?;
+    block.push("created", created.to_string())?;
+    let mut bytes = block.encode();
+    bytes.push(b'\n');
+    for oid in roots {
+        bytes.extend_from_slice(oid.to_hex().as_bytes());
+        bytes.push(b'\n');
+    }
+
+    let blob = repo.write_object(&Object::Blob(bytes))?;
+    let tree = Tree::new(vec![TreeEntry::new(EntryMode::File, b"roots", blob)?])?;
+    let tree = repo.write_object(&Object::Tree(tree))?;
+    let identity = Identity::new("etymon-gc", "etymon-gc@localhost", created, "+0000")?;
+    let message = format!("gc epoch {}\n", id.to_hex());
+    Ok(create_commit(
+        repo,
+        tree,
+        &[],
+        &identity,
+        &identity,
+        message.as_bytes(),
+        Vec::new(),
+    )?)
+}
+
+/// Reads the root set carried by an epoch commit.
+pub fn read_epoch(repo: &Repo, commit: Oid) -> Result<Epoch, Error> {
+    let Object::Commit(commit_object) = repo.read_object(commit)? else {
+        return Err(Error::NotAnEpoch(commit));
+    };
+    let Object::Tree(tree) = repo.read_object(commit_object.tree)? else {
+        return Err(Error::NotAnEpoch(commit));
+    };
+    let Some(entry) = tree.entries().iter().find(|entry| entry.name == b"roots") else {
+        return Err(Error::MalformedEpoch(format!("{commit} has no roots file")));
+    };
+    if entry.mode != EntryMode::File {
+        return Err(Error::MalformedEpoch(format!(
+            "{commit} has a roots file with mode {:?}",
+            entry.mode
+        )));
+    }
+    let Object::Blob(bytes) = repo.read_object(entry.oid)? else {
+        return Err(Error::MalformedEpoch(format!(
+            "{commit} has a roots file that is not a blob"
+        )));
+    };
+    let (block, body) = HeaderBlock::parse(&bytes)?;
+    if block.get("roots") != Some("1") {
+        return Err(Error::MalformedEpoch(format!(
+            "{commit} has an unsupported roots version"
+        )));
+    }
+    let id = Id128::from_hex(
+        block
+            .get("epoch")
+            .ok_or_else(|| Error::MalformedEpoch(format!("{commit} has no epoch")))?,
+    )?;
+    let created = block
+        .get("created")
+        .ok_or_else(|| Error::MalformedEpoch(format!("{commit} has no created time")))?
+        .parse::<i64>()
+        .map_err(|_| Error::MalformedEpoch(format!("{commit} has an invalid created time")))?;
+
+    let mut roots = BTreeSet::new();
+    for line in body.split(|&byte| byte == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let text = std::str::from_utf8(line)
+            .map_err(|_| Error::MalformedEpoch(format!("{commit} has a non-UTF-8 root")))?;
+        let oid = Oid::from_hex(text)?;
+        if oid == Oid::ZERO || !roots.insert(oid) {
+            return Err(Error::MalformedEpoch(format!(
+                "{commit} has a zero or duplicate root"
+            )));
+        }
+    }
+
+    Ok(Epoch {
+        id,
+        commit,
+        created,
+        roots,
+    })
+}
+
+/// Lists the active epochs, sorted by identifier.
+pub fn active_epochs(repo: &Repo, log: &Log) -> Result<Vec<Epoch>, Error> {
+    let mut epochs = Vec::new();
+    for (name, commit) in &log.state().refs {
+        let Some(suffix) = name.strip_prefix(EPOCH_REF_PREFIX) else {
+            continue;
+        };
+        let id = Id128::from_hex(suffix)?;
+        let epoch = read_epoch(repo, *commit)?;
+        if epoch.id != id {
+            return Err(Error::MalformedEpoch(format!(
+                "ref {name} names epoch {}, not {id}",
+                epoch.id
+            )));
+        }
+        epochs.push(epoch);
+    }
+    epochs.sort_by_key(|epoch| epoch.id);
+    Ok(epochs)
+}
 
 /// Errors from marking or sweeping the object graph.
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +192,15 @@ pub enum Error {
     /// A workspace overlay error.
     #[error(transparent)]
     Workspace(#[from] etymon_workspace::Error),
+    /// A commit that is not a collection epoch.
+    #[error("object {0} is not a GC epoch")]
+    NotAnEpoch(Oid),
+    /// An epoch root set is malformed.
+    #[error("malformed GC epoch: {0}")]
+    MalformedEpoch(String),
+    /// A core encoding error.
+    #[error(transparent)]
+    Core(#[from] etymon_core::Error),
     /// A filesystem error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -132,14 +288,12 @@ pub fn collect(db: &ObjectDb, roots: &[Oid]) -> Result<Report, Error> {
     })
 }
 
-/// Collects every root the repository still needs.
+/// Collects every root the repository itself needs, without epoch roots.
 ///
-/// The roots are the current refs and `HEAD`, every old value in the reflog,
-/// branches marked ready, change bases and sealed commits, each workspace's
-/// base commit and overlay blobs, and entries still queued in the offline
-/// outbox. A root that cannot be read is an error: a collection that guessed
-/// would delete something a writer still needs.
-pub fn roots(repo: &Repo, log: &Log) -> Result<BTreeSet<Oid>, Error> {
+/// This is what an epoch snapshots. Epochs are kept apart so that closing an
+/// old epoch can release a root the repository no longer names, even while a
+/// newer epoch is active.
+pub fn base_roots(repo: &Repo, log: &Log) -> Result<BTreeSet<Oid>, Error> {
     let mut roots = BTreeSet::new();
 
     for oid in log.state().refs.values() {
@@ -196,6 +350,16 @@ pub fn roots(repo: &Repo, log: &Log) -> Result<BTreeSet<Oid>, Error> {
 
     roots.extend(workspace_roots(repo)?);
     roots.extend(outbox_roots(repo)?);
+    Ok(roots)
+}
+
+/// Collects every root the repository still needs, including active epochs.
+pub fn roots(repo: &Repo, log: &Log) -> Result<BTreeSet<Oid>, Error> {
+    let mut roots = base_roots(repo, log)?;
+    for epoch in active_epochs(repo, log)? {
+        insert(&mut roots, epoch.commit);
+        roots.extend(epoch.roots);
+    }
     Ok(roots)
 }
 
@@ -360,8 +524,11 @@ mod tests {
 mod roots_tests {
     use std::fs;
 
+    use std::collections::BTreeSet;
+
     use etymon_client::Outbox;
     use etymon_core::commit::Identity;
+    use etymon_core::id::Id128;
     use etymon_core::object::Object;
     use etymon_core::oid::Oid;
     use etymon_core::tree::Tree;
@@ -370,7 +537,9 @@ mod roots_tests {
     use etymon_repo::{Ready, Repo, create_commit};
     use etymon_workspace::Workspace;
 
-    use super::{collect, plan, roots};
+    use super::{
+        active_epochs, base_roots, collect, epoch_ref, plan, read_epoch, roots, write_epoch,
+    };
 
     fn identity() -> Identity {
         Identity::new("tester", "tester@example.com", 1, "+0000").expect("identity")
@@ -548,6 +717,73 @@ mod roots_tests {
         ] {
             assert!(repo.objects().contains(oid), "root {oid} was removed");
         }
+    }
+
+    #[test]
+    fn an_active_epoch_keeps_its_roots_until_it_is_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = Repo::init(dir.path()).expect("init");
+        let orphan = repo
+            .write_object(&Object::Blob(b"epoch-only root".to_vec()))
+            .expect("orphan");
+        let id = Id128::now();
+        let mut epoch_roots = BTreeSet::new();
+        epoch_roots.insert(orphan);
+        let commit = write_epoch(&repo, id, 1, &epoch_roots).expect("write epoch");
+        let epoch = read_epoch(&repo, commit).expect("read epoch");
+        assert_eq!(epoch.id, id);
+        assert_eq!(epoch.roots, epoch_roots);
+
+        let mut log = Log::open(repo.log_dir()).expect("log");
+        append(
+            &mut log,
+            vec![Operation::RefUpdated {
+                name: epoch_ref(id),
+                old: Oid::ZERO,
+                new: commit,
+            }],
+        );
+        assert_eq!(active_epochs(&repo, &log).expect("active"), vec![epoch]);
+
+        // A newer epoch snapshots the repository roots, not the old epoch's
+        // extra roots. Closing the old one must then release the orphan.
+        let newer = Id128::now();
+        let newer_roots = base_roots(&repo, &log).expect("base roots");
+        let newer_commit = write_epoch(&repo, newer, 2, &newer_roots).expect("write newer");
+        append(
+            &mut log,
+            vec![Operation::RefUpdated {
+                name: epoch_ref(newer),
+                old: Oid::ZERO,
+                new: newer_commit,
+            }],
+        );
+
+        let current = roots(&repo, &log).expect("roots");
+        assert!(current.contains(&orphan), "the active epoch lost its root");
+        let planned =
+            plan(repo.objects(), &current.iter().copied().collect::<Vec<_>>()).expect("plan");
+        assert!(!planned.unreachable.contains(&orphan));
+
+        append(
+            &mut log,
+            vec![Operation::RefUpdated {
+                name: epoch_ref(id),
+                old: commit,
+                new: Oid::ZERO,
+            }],
+        );
+        let active = active_epochs(&repo, &log).expect("active");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, newer);
+        let current = roots(&repo, &log).expect("roots");
+        assert!(
+            !current.contains(&orphan),
+            "a closed epoch still pins its root"
+        );
+        let planned =
+            plan(repo.objects(), &current.iter().copied().collect::<Vec<_>>()).expect("plan");
+        assert!(planned.unreachable.contains(&orphan));
     }
 
     #[test]

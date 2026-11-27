@@ -29,6 +29,31 @@ struct Cli {
     command: Command,
 }
 
+/// What to do with a collection epoch.
+#[derive(Subcommand)]
+pub enum EpochAction {
+    /// Snapshot the current roots into a new active epoch.
+    Open,
+    /// List active collection epochs.
+    List,
+    /// Close an epoch and stop pinning its roots.
+    Close {
+        /// Epoch identifier.
+        id: String,
+    },
+}
+
+/// What to do with collection.
+#[derive(Subcommand)]
+pub enum GcAction {
+    /// Manage collection epochs.
+    Epoch {
+        /// Epoch operation.
+        #[command(subcommand)]
+        action: EpochAction,
+    },
+}
+
 /// What to do with a lease.
 #[derive(Subcommand)]
 pub enum LeaseAction {
@@ -284,11 +309,14 @@ enum Command {
     },
     /// Verify every object, ref and change, and report unreachable objects.
     Fsck,
-    /// Remove objects no ref, reflog, ready branch, change or workspace reaches.
+    /// Remove objects no ref, reflog, ready branch, change, workspace or epoch reaches.
     Gc {
         /// Report what would be removed without removing it.
         #[arg(long)]
         dry_run: bool,
+        /// Manage collection epochs.
+        #[command(subcommand)]
+        action: Option<GcAction>,
     },
     /// Serve this repository so other agents can write to it.
     Daemon {
@@ -405,7 +433,7 @@ fn run() -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev),
         Command::Impact { name, rev } => semantic::impact(&name, &rev),
         Command::Fsck => fsck::run(),
-        Command::Gc { dry_run } => gc::run(dry_run),
+        Command::Gc { dry_run, action } => gc::run(dry_run, action),
         Command::Daemon {
             stop,
             listen,

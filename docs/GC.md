@@ -15,12 +15,42 @@ The collector keeps everything reachable from:
 - every change base and sealed commit in the log;
 - every workspace base commit and every blob in a workspace overlay;
 - every object named by an entry still queued in the offline outbox;
-- every active GC epoch, once epochs are persisted. The leader epoch in the log
-  is not a GC root; no GC epoch is persisted yet.
+- every root recorded in an active GC epoch. The leader epoch in the log is not
+  a GC root; a collection epoch is a separate, durable root snapshot.
 
 A commit reaches its tree and parents, a tree reaches its entries, and a tag
 reaches its target. A missing root or a missing child is an error. Collection
 never treats an unreadable root as a reason to drop more objects.
+
+## Epochs
+
+A collection epoch is a durable snapshot of the roots that must survive. It is
+stored without a new object type or log operation:
+
+- the epoch ref is `refs/etymon/gc/<32-hex-id>`;
+- it points to a commit with one file, `roots`, containing a blob;
+- the blob is a header block (`roots: 1`, `epoch`, `created`) followed by one
+  object id per line, in sorted order;
+- the commit and its tree make the root-set blob itself reachable, so the epoch
+  is an ordinary object graph.
+
+`etymon gc epoch open` takes the shared collection guard, snapshots the
+repository roots, writes the root-set blob, tree and commit, and appends the
+ref update that activates the epoch. It deliberately does not copy another
+epoch's extra roots: active epochs are a union, so closing an old epoch releases
+what only that epoch pinned. It prints the epoch id, its commit and the number
+of roots.
+
+`etymon gc epoch list` lists active epochs with their commit and root count.
+`etymon gc epoch close <id>` appends a `ref.updated` that removes the epoch ref.
+The update carries the old value, so a stale close is refused. Closing an epoch
+stops it from pinning its extra roots, but the epoch commit itself remains
+reachable from the reflog until the log is compacted.
+
+An active epoch's roots are added to the collection roots. A malformed epoch,
+an epoch whose ref id does not match its blob, or a missing epoch root is an
+error; collection never guesses. `etymon gc` reports the number of active epochs
+before its plan.
 
 ## Writer guard
 

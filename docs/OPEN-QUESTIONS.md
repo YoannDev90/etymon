@@ -98,8 +98,10 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] GC roots and concurrent writers. `docs/GC.md` lists the roots, and
       `.etymon/gc.lock` plus the log writer guard keep collection away from a
       writer. A missing root is an error.
-- [ ] GC epochs: what is an epoch, who advances it, and where is it persisted?
-      No epoch is persisted yet, so it is not a root today.
+- [x] GC epochs: a durable root snapshot, activated by
+      `refs/etymon/gc/<id>` and opened or closed by `etymon gc epoch`. The root
+      set is a blob carried by a commit, so it needs no new object type or log
+      operation. See `docs/GC.md`.
 - [ ] Quotas: per agent, per repository, per store.
 - [ ] Backup and restore: what is the unit, and how is a restore verified?
 

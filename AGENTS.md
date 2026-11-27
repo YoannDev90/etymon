@@ -97,6 +97,10 @@ authorization, and `etymon gc` roots.
   side is an addition. A conflict needs both sides to have written something different.
   Git conflicts on an edit plus an append to a file that ends with the edited line's
   closing brace; this does not, and there is a test for it in `tests/text.rs`.
+- GC epochs are refs under `refs/etymon/gc/<id>`, pointing at a commit whose
+  `roots` blob lists the pinned object ids. `etymon gc epoch open/list/close`
+  manage them; `etymon_gc::roots` includes their roots. They need no new object
+  type or log operation.
 - `.etymon/ready` holds the branches a reviewer marked ready, as
   `<commit hex> <branch> [blocked]` per line: the commit is recorded so a branch that
   moves afterwards stops being approved, and `blocked` records that a merge stopped on

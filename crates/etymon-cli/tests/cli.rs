@@ -2634,6 +2634,58 @@ fn gc_dry_run_reports_and_collect_removes_the_same_orphan() {
 }
 
 #[test]
+fn gc_epoch_open_list_and_close() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"a\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let opened = run(root, &["gc", "epoch", "open"]);
+    assert!(
+        opened.status.success(),
+        "{}",
+        String::from_utf8_lossy(&opened.stderr)
+    );
+    let opened = stdout(&opened);
+    let id = opened
+        .split_whitespace()
+        .nth(3)
+        .expect("epoch id")
+        .to_string();
+    assert_eq!(id.len(), 32, "{opened}");
+
+    let listed = run(root, &["gc", "epoch", "list"]);
+    assert!(listed.status.success());
+    assert!(stdout(&listed).contains(&id));
+
+    let closed = run(root, &["gc", "epoch", "close", &id]);
+    assert!(
+        closed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    let listed = run(root, &["gc", "epoch", "list"]);
+    assert!(listed.status.success());
+    assert!(stdout(&listed).contains("no active GC epochs"));
+
+    let stale = run(root, &["gc", "epoch", "close", &id]);
+    assert!(!stale.status.success());
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("no active GC epoch"),
+        "{}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+
+    let collected = run(root, &["gc"]);
+    assert!(
+        collected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&collected.stderr)
+    );
+}
+
+#[test]
 fn gc_refuses_while_another_writer_holds_the_log() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
