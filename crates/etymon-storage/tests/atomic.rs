@@ -147,3 +147,24 @@ fn the_filesystem_is_named() {
     let kind = etymon_storage::filesystem(dir.path()).expect("filesystem");
     assert!(!kind.as_str().is_empty());
 }
+
+#[test]
+fn a_filesystem_picks_the_path_it_can_use() {
+    use etymon_storage::{CloneMode, Filesystem};
+    assert_eq!(
+        CloneMode::for_filesystem(Filesystem::Ext4),
+        CloneMode::CopyFileRange
+    );
+    assert_eq!(
+        CloneMode::for_filesystem(Filesystem::Tmpfs),
+        CloneMode::Copy
+    );
+    assert_eq!(
+        CloneMode::for_filesystem(Filesystem::Btrfs),
+        CloneMode::Auto
+    );
+    assert_eq!(
+        CloneMode::for_filesystem(Filesystem::Other(42)),
+        CloneMode::Auto
+    );
+}

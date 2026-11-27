@@ -422,3 +422,35 @@ fn concurrent_creations_do_not_remove_each_others_state() {
         assert_eq!(workspace.base(), commit);
     }
 }
+
+#[test]
+fn cleanup_does_not_remove_a_workspace_being_created() {
+    let (_dir, repo, commit) = setup();
+    let cleaner = {
+        let repo = repo.clone();
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                let _ = etymon_workspace::enforce_limit(&repo, "local", 1, 0);
+            }
+        })
+    };
+    let mut handles = Vec::new();
+    for index in 0..32 {
+        let repo = repo.clone();
+        handles.push(std::thread::spawn(move || {
+            let root = repo.root().join(format!("racing-{index}"));
+            Workspace::create(&repo, &root, commit, "refs/heads/main").expect("create");
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("join");
+    }
+    cleaner.join().expect("cleaner");
+
+    let found = etymon_workspace::list(&repo, 0).expect("list");
+    assert_eq!(found.len(), 32);
+    for info in found {
+        let root = info.root.expect("root");
+        assert!(Workspace::find(&root).expect("find").is_some());
+    }
+}

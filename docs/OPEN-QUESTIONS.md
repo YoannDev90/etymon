@@ -156,6 +156,10 @@ are all closed; what remains is design detail to settle as the code lands.
       runtime and needs no mount. `btrfs` subvolumes, `overlayfs` and FUSE are
       deferred; a reflink is shared with the immutable object, so a working file
       that changes is copied by the filesystem.
+- [ ] #9 follow-up: add the `btrfs` subvolume and `overlayfs` mount backends and
+      measure the 10 ms creation target on a COW filesystem. The current sandbox
+      has no loop device and cannot mount either, so the reflink path is the v1
+      backend and the COW number is deliberately not quoted.
 - [ ] Does an agent see a real filesystem path or a virtual mount?
 - [ ] Sandbox: how is the execution environment created, what is mounted, what are
       the network and resource limits?
