@@ -231,6 +231,30 @@ fn replay_is_deterministic() {
 
     assert_eq!(log.state(), &batch);
     assert_eq!(Log::open(dir.path()).expect("reopen").state(), &batch);
+    assert_eq!(log.state().hash(), batch.hash());
+}
+
+#[test]
+fn the_state_hash_tracks_refs_and_sealed_changes() {
+    let mut first = State::default();
+    first
+        .apply(&entry(
+            1,
+            vec![created(1), ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+        ))
+        .expect("apply");
+
+    let mut second = first.clone();
+    second.apply(&entry(2, vec![sealed(1, 2)])).expect("apply");
+    assert_ne!(first.hash(), second.hash());
+
+    let mut same = State::default();
+    same.apply(&entry(
+        1,
+        vec![created(1), ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+    ))
+    .expect("apply");
+    assert_eq!(first.hash(), same.hash());
 }
 
 #[test]

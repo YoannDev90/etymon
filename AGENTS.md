@@ -76,7 +76,13 @@ authorization, and `etymon gc` roots.
   from the workspace and holds the `cargo-fuzz` parser target.
 
 - Encoders are canonical: one logical value, one byte representation. Decoders
-  reject anything that is not canonical.
+  reject anything that is not canonical. The v1 compatibility choices live in
+  `docs/FORMAT.md` §12: no feature flags, raw-byte tree names, Linux-only,
+  no packing, compression or chunking.
+- `State::hash` hashes the replayed log state canonically; deterministic replay
+  tests compare it. It is a state name, not an object id.
+- Lease and session rules for the single daemon are written in `docs/DAEMON.md`;
+  partition and multi-node semantics stay open until the replicated log.
 - Unknown headers are preserved; unknown object types and unknown log operations
   are rejected. Never guess.
 - `unsafe` is denied workspace-wide. The places it is allowed are spelled out

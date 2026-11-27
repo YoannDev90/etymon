@@ -80,6 +80,30 @@ A client presents the token with `ETYMON_LEASE`. Without it, a commit to a lease
 branch fails with `refs/heads/main is leased`, which is the point: two agents
 should not discover their collision after the fact.
 
+### Lease semantics in v1
+
+- A TTL is clamped to `1..=86400` seconds. Acquiring a name you already hold
+  returns the same token and extends it; renewing resets the expiry from the
+  daemon's current monotonic instant.
+- A connection carries one request. There is no persistent session: a dead agent
+  is detected by the connection closing and by its lease expiring, not by a
+  server-side heartbeat.
+- TTLs are evaluated with the daemon's monotonic `Instant`. Wall-clock time is
+  only the timestamp written to the log, never the expiry source.
+- The leader epoch fences tokens. Advancing the epoch clears every lease and
+  claim, and a token from the previous term is refused even if its TTL has not
+  elapsed.
+- Attribution is the authenticated principal. The daemon records that principal
+  in the log; it never trusts a client-supplied actor or holder.
+- v1 has no automatic renewal loop. A client that needs a longer lease must renew
+  before the TTL and retry with bounded backoff when renewal fails.
+- A claim covers a path prefix and overlaps another claim only at a path-component
+  boundary. An overlapping claim is refused; releasing a claim is explicit.
+
+Partition behaviour, cross-node clock skew and multi-node session detection are
+not part of the single-daemon v1; they are tracked in #14 and depend on the
+replicated log in #6.
+
 ## Authentication and scopes
 
 Local clients are authenticated by `SO_PEERCRED`: the daemon accepts only the uid

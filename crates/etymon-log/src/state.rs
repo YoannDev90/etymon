@@ -32,6 +32,43 @@ pub struct State {
 }
 
 impl State {
+    /// Hashes the state canonically, for deterministic replay checks.
+    ///
+    /// The hash covers the sequence, the leader epoch, every ref and every
+    /// change, in their sorted map order. It is not an object id: it names a
+    /// state, not a stored object.
+    #[must_use]
+    pub fn hash(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"etymon.state.v1");
+        hasher.update(&self.sequence.to_le_bytes());
+        hasher.update(&self.epoch.to_le_bytes());
+
+        hasher.update(&(self.refs.len() as u64).to_le_bytes());
+        for (name, oid) in &self.refs {
+            hasher.update(&(name.len() as u64).to_le_bytes());
+            hasher.update(name.as_bytes());
+            hasher.update(oid.as_bytes());
+        }
+
+        hasher.update(&(self.changes.len() as u64).to_le_bytes());
+        for (change, state) in &self.changes {
+            hasher.update(change.as_bytes());
+            hasher.update(state.base.as_bytes());
+            match state.sealed {
+                Some(commit) => {
+                    hasher.update(&[1]);
+                    hasher.update(commit.as_bytes());
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+        }
+
+        hasher.finalize().into()
+    }
+
     /// Applies an entry, leaving the state untouched if any operation is invalid.
     pub fn apply(&mut self, entry: &Entry) -> Result<(), Error> {
         let mut next = self.clone();

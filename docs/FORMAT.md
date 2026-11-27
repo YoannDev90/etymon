@@ -283,3 +283,28 @@ parents, a commit carrying an unknown header, a signed commit with a multi-line
   headers or unknown operations. Headers survive; operations do not.
 - Unknown log operations make an entry unreadable by design, which is why a new
   operation may only be written once every node understands it.
+
+## 12. v1 scope
+
+`etymon: 1` is the major format version. There are no minor versions or feature
+flag bits in v1. A reader refuses a newer major version; it never guesses what a
+newer object means.
+
+Unknown header keys are preserved and re-emitted in their original order. Unknown
+object types, tree modes and log operations are rejected. An encoder must be
+updated together with this document and the golden vectors.
+
+The format makes these v1 scope choices:
+
+- Tree entries sort by unsigned byte order, not by Git's trailing-slash rule.
+- Tree entry names are raw bytes; header text is UTF-8.
+- Regular files, executables, symlinks, gitlinks and subtrees are encoded.
+  Gitlinks are preserved but not materialised. Empty directories are not
+  represented. Submodules are not supported.
+- One object holds one whole payload, up to 1 GiB. v1 does not chunk objects or
+  offload them to external storage. The object plane accepts 64 MiB per request
+  and uses `PATCH` for larger uploads.
+- Case-insensitive filesystems are not supported in v1. A checkout on such a
+  filesystem is unsupported; it is not a compatibility target.
+- The snapshot format is not part of v1 yet; it is defined by the snapshot work
+  tracked separately.

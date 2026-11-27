@@ -57,31 +57,36 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 1. Identity and format
 
-- [ ] Tree ordering: plain byte order, or Git's rule where tree names sort as if
-      they end with `/`? We are not Git-compatible, so the only requirement is to
-      pick one, document it, and test it.
-- [ ] Format versioning: magic bytes, version, feature-flag bits. What does an old
-      daemon do when it reads a newer object?
-- [ ] Path encoding: UTF-8 only, or arbitrary bytes? How do we handle
-      case-insensitive filesystems on macOS and Windows?
-- [ ] File modes, symlinks, empty directories, submodules: what is in scope?
-- [ ] Large files: streaming hash, chunking, external storage, maximum object
-      size. The object plane caps an object at 1 GiB and chunks uploads at 64 MiB
-      per request; storage still holds one whole object.
+- [x] Tree ordering: plain unsigned byte order, not Git's trailing-slash rule.
+      The rule is documented in `docs/FORMAT.md` and tested.
+- [x] Format versioning: `etymon: 1` is a major version. Unknown header keys are
+      preserved; unknown object types, tree modes and log operations are rejected.
+      There are no feature-flag bits in v1; a newer major is refused rather than
+      guessed. A future feature flag needs a format version change.
+- [x] Path encoding: tree entry names are raw bytes, header text is UTF-8. v1 is
+      Linux-only; case-insensitive filesystems are not supported and must be
+      rejected before checkout.
+- [x] File modes: regular, executable, symlink, gitlink and subtree are encoded.
+      Gitlinks are preserved but not materialised; empty directories are not
+      represented; submodules are not supported in v1.
+- [x] Large files: one object holds the whole payload, capped at 1 GiB. v1 does
+      not chunk or offload to external storage; the object plane accepts 64 MiB
+      per request and uses `PATCH` for larger uploads.
 
 ## 2. Storage
 
-- [ ] CAS layout: sharding scheme, loose versus packed objects, when to pack, pack
-      format.
+- [x] CAS layout: loose objects under a two-hex fanout (`objects/ab/abcdef...`).
+      v1 has no packing; packing and its format are deferred until measurements
+      show a reason to add them.
 - [x] Is the CAS global (shared across repositories and agents) or per repository?
       What is the root key, and how is a repository identified? The store is a
       root directory, not a global namespace: a repository uses `.etymon`, and a
       shared store is just another root. The object id is the only key; there is
       no repository identity in the path.
-- [ ] Compression policy: level per object size, dictionary training and
-      distribution, when to skip compression.
-- [ ] Chunking: FastCDC parameters (min, average, max), inline threshold, manifest
-      format.
+- [x] Compression policy: none in v1. Objects are stored exactly as hashed, so
+      a stored file can be verified with one hash. Compression is deferred.
+- [x] Chunking: none in v1. One object is one payload. The object plane chunks
+      uploads for resumability, not storage; FastCDC and manifests are deferred.
 - [x] Remote CAS: protocol, integrity, resumability, authentication, caching.
       HTTP/1.1 `GET`/`HEAD`/`PUT`/`PATCH` on `/objects/{oid}`. The id is the
       `ETag`; every put is decoded, hashed and canonicalised before it is
@@ -102,14 +107,22 @@ are all closed; what remains is design detail to settle as the code lands.
 
 - [ ] Log granularity: one global log, or per-branch shards? What ordering
       guarantee does a client get?
-- [ ] Determinism: how do we prove that replay is deterministic? Versioned
-      operation schemas are the obvious answer, but what is the migration story?
+- [x] Determinism proof: `State::hash` hashes the replayed state canonically and
+      tests compare it after replay. Versioned operation schemas and the migration
+      story are tracked in #13.
+- [ ] Log schema migration: how an existing entry gains a field and how an old
+      reader treats a newer operation. Tracked in #13.
 - [ ] Compaction: snapshot format, when to compact, how a new node bootstraps from
       a snapshot plus a log tail.
-- [ ] Lease TTL, renewal, backoff, and behaviour under partition.
-- [ ] Session model: persistent connection? What detects a dead agent, and how
-      fast?
-- [ ] Clock: monotonic only? How are TTLs evaluated across nodes with skew?
+- [x] Lease TTL, renewal and backoff for a single daemon: TTLs are clamped to
+      `1..=MAX_TTL`, renewal extends from the daemon's monotonic `Instant`, and
+      an old leader epoch drops every token. Partition and multi-node behaviour
+      is tracked in #14.
+- [x] Session model for v1: one request per connection, no persistent session;
+      a dead agent is detected by connection close and lease expiry. Multi-node
+      session detection is tracked in #14.
+- [x] Clock for v1: lease TTLs use the daemon's monotonic clock; wall-clock time
+      is only the log timestamp. Cross-node skew is tracked in #14.
 - [ ] Membership: static configuration or dynamic join? Quorum size?
 - [ ] Authorization: scope model and policy language.
 - [ ] Rate limits and quotas per agent.

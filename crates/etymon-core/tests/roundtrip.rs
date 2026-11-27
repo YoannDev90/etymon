@@ -81,6 +81,18 @@ fn tree_sorts_and_roundtrips() {
 }
 
 #[test]
+fn tree_orders_names_as_unsigned_bytes() {
+    let tree = Tree::new(vec![
+        TreeEntry::new(EntryMode::File, b"foo.bar", oid(1)).expect("entry"),
+        TreeEntry::new(EntryMode::File, b"foo", oid(2)).expect("entry"),
+    ])
+    .expect("tree");
+
+    let names: Vec<&[u8]> = tree.entries().iter().map(|e| e.name.as_slice()).collect();
+    assert_eq!(names, vec![b"foo".as_slice(), b"foo.bar".as_slice()]);
+}
+
+#[test]
 fn tree_rejects_duplicate_names() {
     let entries = vec![
         TreeEntry::new(EntryMode::File, b"same", oid(1)).expect("entry"),
