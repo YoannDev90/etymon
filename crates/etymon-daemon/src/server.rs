@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use etymon_auth::{Policy, Principal, Scope};
-use etymon_log::{BasicNode, Entry, Operation, RaftNode};
+use etymon_log::{BasicNode, Entry, Operation, RaftNode, RaftTls};
 use etymon_repo::{Index, Repo};
 
 use etymon_lease::{Claims, Leases};
@@ -42,7 +42,9 @@ pub struct Daemon {
 ///
 /// `ETYMON_RAFT_PEERS` is `id@host:port,id@host:port`. `ETYMON_RAFT_NODE_ID`
 /// selects this node (default 1), `ETYMON_RAFT_LISTEN` overrides its listen
-/// address, and `ETYMON_RAFT_SECRET` keys the peer frames.
+/// address, and `ETYMON_RAFT_SECRET` keys the peer frames. Setting
+/// `ETYMON_RAFT_TLS_CERT`, `ETYMON_RAFT_TLS_KEY` and `ETYMON_RAFT_TLS_CA`
+/// together wraps peer connections in server-authenticated TLS.
 fn open_raft(repo: &Repo) -> Result<RaftNode, Error> {
     let Some(peers) = std::env::var("ETYMON_RAFT_PEERS").ok() else {
         return Ok(RaftNode::open_single(repo.log_dir(), 1)?);
@@ -94,13 +96,40 @@ fn open_raft(repo: &Repo) -> Result<RaftNode, Error> {
         ))
     })?;
     let secret = std::env::var("ETYMON_RAFT_SECRET").ok();
-    let node = RaftNode::open_cluster(
-        repo.log_dir(),
-        id,
-        members.clone(),
-        listen,
-        secret.as_deref().map(str::as_bytes),
-    )?;
+    let certificate = std::env::var_os("ETYMON_RAFT_TLS_CERT");
+    let key = std::env::var_os("ETYMON_RAFT_TLS_KEY");
+    let ca = std::env::var_os("ETYMON_RAFT_TLS_CA");
+    let tls = match (certificate, key, ca) {
+        (None, None, None) => None,
+        (Some(certificate), Some(key), Some(ca)) => Some(RaftTls::from_pem(
+            Path::new(&certificate),
+            Path::new(&key),
+            Path::new(&ca),
+        )?),
+        _ => {
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "ETYMON_RAFT_TLS_CERT, ETYMON_RAFT_TLS_KEY and ETYMON_RAFT_TLS_CA must be set together",
+            )));
+        }
+    };
+    let node = match tls {
+        Some(tls) => RaftNode::open_cluster_tls(
+            repo.log_dir(),
+            id,
+            members.clone(),
+            listen,
+            secret.as_deref().map(str::as_bytes),
+            tls,
+        )?,
+        None => RaftNode::open_cluster(
+            repo.log_dir(),
+            id,
+            members.clone(),
+            listen,
+            secret.as_deref().map(str::as_bytes),
+        )?,
+    };
     if id == 1
         && std::env::var_os("ETYMON_RAFT_BOOTSTRAP").is_some()
         && let Err(error) = node.initialize(members)

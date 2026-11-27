@@ -43,17 +43,45 @@ impl Drop for Node {
     }
 }
 
-#[test]
-fn three_daemons_elect_a_leader_and_replicate_an_append() {
+struct TlsFiles {
+    certificate: PathBuf,
+    key: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+fn certificate() -> TlsFiles {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let generated =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("certificate");
+    let certificate = dir.path().join("cert.pem");
+    let key = dir.path().join("key.pem");
+    std::fs::write(&certificate, generated.cert.pem()).expect("certificate");
+    std::fs::write(&key, generated.key_pair.serialize_pem()).expect("key");
+    TlsFiles {
+        certificate,
+        key,
+        _dir: dir,
+    }
+}
+
+fn replicate(tls: bool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let addrs: Vec<SocketAddr> = (0..3).map(|_| free_addr()).collect();
     let peers = addrs
         .iter()
         .enumerate()
-        .map(|(index, addr)| format!("{}@{addr}", index + 1))
+        .map(|(index, addr)| {
+            let host = if tls {
+                format!("localhost:{}", addr.port())
+            } else {
+                addr.to_string()
+            };
+            format!("{}@{host}", index + 1)
+        })
         .collect::<Vec<_>>()
         .join(",");
     let secret = "daemon-cluster-secret";
+    let certificates = tls.then(certificate);
 
     let mut nodes = Vec::new();
     for (index, addr) in addrs.iter().enumerate() {
@@ -71,6 +99,12 @@ fn three_daemons_elect_a_leader_and_replicate_an_append() {
             .env("ETYMON_RAFT_SECRET", secret)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(certificates) = &certificates {
+            command
+                .env("ETYMON_RAFT_TLS_CERT", &certificates.certificate)
+                .env("ETYMON_RAFT_TLS_KEY", &certificates.key)
+                .env("ETYMON_RAFT_TLS_CA", &certificates.certificate);
+        }
         if index == 0 {
             command.env("ETYMON_RAFT_BOOTSTRAP", "1");
         }
@@ -141,4 +175,14 @@ fn three_daemons_elect_a_leader_and_replicate_an_append() {
         let _ = call(&node.socket, &Request::Shutdown);
         let _ = node.child.wait();
     }
+}
+
+#[test]
+fn three_daemons_elect_a_leader_and_replicate_an_append() {
+    replicate(false);
+}
+
+#[test]
+fn three_daemons_replicate_an_append_over_tls() {
+    replicate(true);
 }

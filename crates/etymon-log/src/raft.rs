@@ -31,9 +31,13 @@ use openraft::{
     BasicNode, Config, EntryPayload, Raft, RaftNetworkFactory, RaftNetworkV2, ServerState,
     StoredMembership,
 };
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::{Entry, Error, State};
 
@@ -83,6 +87,9 @@ pub enum RaftError {
     /// Raft rejected the write.
     #[error("raft: {0}")]
     Raft(String),
+    /// TLS could not be configured.
+    #[error("raft TLS: {0}")]
+    Tls(String),
     /// The runtime could not be started.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -104,6 +111,53 @@ fn snapshot_policy() -> openraft::SnapshotPolicy {
     } else {
         openraft::SnapshotPolicy::LogsSinceLast(entries)
     }
+}
+
+/// TLS material for Raft peers.
+///
+/// The server presents `certificate` and `key`; clients verify peers against
+/// `ca`. The shared secret still authenticates every frame, so TLS protects the
+/// bytes on the wire and the secret keeps a peer that reaches the port from
+/// writing Raft messages.
+#[derive(Clone)]
+pub struct RaftTls {
+    client: Arc<ClientConfig>,
+    server: Arc<ServerConfig>,
+}
+
+impl RaftTls {
+    /// Builds the client and server configurations from PEM files.
+    pub fn from_pem(certificate: &Path, key: &Path, ca: &Path) -> Result<Self, RaftError> {
+        let certificates = read_certificates(certificate)?;
+        let key =
+            PrivateKeyDer::from_pem_file(key).map_err(|error| RaftError::Tls(error.to_string()))?;
+        let server = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certificates, key)
+            .map_err(|error| RaftError::Tls(error.to_string()))?;
+
+        let mut roots = RootCertStore::empty();
+        for certificate in read_certificates(ca)? {
+            roots
+                .add(certificate)
+                .map_err(|_| RaftError::Tls("the CA certificate is not usable".to_string()))?;
+        }
+        let client = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+
+        Ok(Self {
+            client: Arc::new(client),
+            server: Arc::new(server),
+        })
+    }
+}
+
+fn read_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, RaftError> {
+    CertificateDer::pem_file_iter(path)
+        .map_err(|error| RaftError::Tls(error.to_string()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| RaftError::Tls(error.to_string()))
 }
 
 /// A Raft node and its local application log.
@@ -154,9 +208,39 @@ impl RaftNode {
         listen: SocketAddr,
         secret: Option<&[u8]>,
     ) -> Result<Self, RaftError> {
+        Self::open_cluster_with(log_dir, id, members, listen, secret, None)
+    }
+
+    /// Opens a node whose peer connections are protected by TLS.
+    ///
+    /// The server presents the certificate from `tls`; clients verify peers
+    /// against its CA. The shared secret still authenticates every frame.
+    pub fn open_cluster_tls(
+        log_dir: impl AsRef<Path>,
+        id: u64,
+        members: BTreeMap<u64, BasicNode>,
+        listen: SocketAddr,
+        secret: Option<&[u8]>,
+        tls: RaftTls,
+    ) -> Result<Self, RaftError> {
+        Self::open_cluster_with(log_dir, id, members, listen, secret, Some(tls))
+    }
+
+    fn open_cluster_with(
+        log_dir: impl AsRef<Path>,
+        id: u64,
+        members: BTreeMap<u64, BasicNode>,
+        listen: SocketAddr,
+        secret: Option<&[u8]>,
+        tls: Option<RaftTls>,
+    ) -> Result<Self, RaftError> {
         let log_dir = log_dir.as_ref();
         let log = crate::Log::open_writer(log_dir)?;
-        let network = TcpNetwork::new(&members, secret);
+        let network = TcpNetwork::new_with_tls(
+            &members,
+            secret,
+            tls.as_ref().map(|tls| Arc::clone(&tls.client)),
+        );
         let key = network.key;
 
         let log = Arc::new(Mutex::new(log));
@@ -185,7 +269,12 @@ impl RaftNode {
             ))
             .map_err(|error| RaftError::Raft(error.to_string()))?;
         let raft = Arc::new(raft);
-        let server = TcpServer::start(listen, Arc::clone(&raft), key)?;
+        let server = TcpServer::start_with_tls(
+            listen,
+            Arc::clone(&raft),
+            key,
+            tls.map(|tls| Arc::clone(&tls.server)),
+        )?;
 
         if members.len() == 1 {
             let _ = runtime.block_on(raft.initialize(members.clone()));
@@ -941,11 +1030,10 @@ fn auth_for(payload: &[u8], key: Option<&[u8; 32]>) -> [u8; 32] {
     key.map_or([0; 32], |key| *blake3::keyed_hash(key, payload).as_bytes())
 }
 
-async fn write_wire(
-    stream: &mut TcpStream,
-    payload: &[u8],
-    key: Option<&[u8; 32]>,
-) -> io::Result<()> {
+async fn write_wire<S>(stream: &mut S, payload: &[u8], key: Option<&[u8; 32]>) -> io::Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
     if payload.len() > RAFT_FRAME_LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -960,7 +1048,10 @@ async fn write_wire(
     stream.flush().await
 }
 
-async fn read_wire(stream: &mut TcpStream, key: Option<&[u8; 32]>) -> io::Result<Vec<u8>> {
+async fn read_wire<S>(stream: &mut S, key: Option<&[u8; 32]>) -> io::Result<Vec<u8>>
+where
+    S: AsyncRead + Unpin,
+{
     let mut length = [0u8; 4];
     stream.read_exact(&mut length).await?;
     let length = u32::from_be_bytes(length) as usize;
@@ -989,17 +1080,34 @@ fn unreachable(message: impl ToString) -> openraft::errors::RPCError<TypeConfig>
     ))
 }
 
+fn peer_server_name(
+    address: &str,
+) -> Result<ServerName<'static>, openraft::errors::RPCError<TypeConfig>> {
+    let host = address
+        .rsplit_once(':')
+        .map_or(address, |(host, _)| host)
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    ServerName::try_from(host.to_string())
+        .map_err(|_| unreachable(format!("{host:?} is not a TLS server name")))
+}
+
 /// A Raft network over TCP.
 #[derive(Clone, Default)]
 pub struct TcpNetwork {
     peers: Arc<HashMap<u64, String>>,
     key: Option<[u8; 32]>,
+    tls: Option<Arc<ClientConfig>>,
 }
 
 impl TcpNetwork {
-    /// Builds a network from the cluster's member addresses.
+    /// Builds a network that verifies peers against `tls`.
     #[must_use]
-    pub fn new(members: &BTreeMap<u64, BasicNode>, secret: Option<&[u8]>) -> Self {
+    fn new_with_tls(
+        members: &BTreeMap<u64, BasicNode>,
+        secret: Option<&[u8]>,
+        tls: Option<Arc<ClientConfig>>,
+    ) -> Self {
         Self {
             peers: Arc::new(
                 members
@@ -1008,6 +1116,7 @@ impl TcpNetwork {
                     .collect(),
             ),
             key: auth_key(secret),
+            tls,
         }
     }
 
@@ -1024,11 +1133,34 @@ impl TcpNetwork {
         request: &WireRequest,
     ) -> Result<WireResponse, openraft::errors::RPCError<TypeConfig>> {
         let address = self.address(target)?;
-        let payload = serde_json::to_vec(request).map_err(unreachable)?;
-        let mut stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&address))
+        let stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&address))
             .await
             .map_err(|_| unreachable(format!("connecting to {address} timed out")))?
             .map_err(unreachable)?;
+        if let Some(config) = &self.tls {
+            let name = peer_server_name(&address)?;
+            let stream = tokio::time::timeout(
+                Duration::from_secs(5),
+                TlsConnector::from(Arc::clone(config)).connect(name, stream),
+            )
+            .await
+            .map_err(|_| unreachable(format!("TLS handshake with {address} timed out")))?
+            .map_err(unreachable)?;
+            self.exchange(stream, request).await
+        } else {
+            self.exchange(stream, request).await
+        }
+    }
+
+    async fn exchange<S>(
+        &self,
+        mut stream: S,
+        request: &WireRequest,
+    ) -> Result<WireResponse, openraft::errors::RPCError<TypeConfig>>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let payload = serde_json::to_vec(request).map_err(unreachable)?;
         tokio::time::timeout(
             Duration::from_secs(5),
             write_wire(&mut stream, &payload, self.key.as_ref()),
@@ -1157,15 +1289,17 @@ pub struct TcpServer {
 }
 
 impl TcpServer {
-    fn start(
+    fn start_with_tls(
         address: SocketAddr,
         raft: Arc<Raft<TypeConfig, Arc<StateMachine>>>,
         key: Option<[u8; 32]>,
+        tls: Option<Arc<ServerConfig>>,
     ) -> io::Result<Self> {
         let listener = StdTcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let acceptor = tls.map(TlsAcceptor::from);
         let handle = thread::spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1189,8 +1323,25 @@ impl TcpServer {
                     match tokio::time::timeout(Duration::from_millis(50), listener.accept()).await {
                         Ok(Ok((stream, _))) => {
                             let raft = Arc::clone(&raft);
+                            let acceptor = acceptor.clone();
                             tokio::spawn(async move {
-                                if let Err(error) = handle_wire(stream, raft, key).await {
+                                let result = match acceptor {
+                                    Some(acceptor) => match tokio::time::timeout(
+                                        Duration::from_secs(10),
+                                        acceptor.accept(stream),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(stream)) => handle_wire(stream, raft, key).await,
+                                        Ok(Err(error)) => Err(error),
+                                        Err(_) => Err(io::Error::new(
+                                            io::ErrorKind::TimedOut,
+                                            "TLS handshake timed out",
+                                        )),
+                                    },
+                                    None => handle_wire(stream, raft, key).await,
+                                };
+                                if let Err(error) = result {
                                     eprintln!("etymon: raft peer connection: {error}");
                                 }
                             });
@@ -1220,11 +1371,14 @@ impl Drop for TcpServer {
     }
 }
 
-async fn handle_wire(
-    mut stream: TcpStream,
+async fn handle_wire<S>(
+    mut stream: S,
     raft: Arc<Raft<TypeConfig, Arc<StateMachine>>>,
     key: Option<[u8; 32]>,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let payload = tokio::time::timeout(
         Duration::from_secs(10),
         read_wire(&mut stream, key.as_ref()),

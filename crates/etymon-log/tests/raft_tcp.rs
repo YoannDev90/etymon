@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::time::{Duration, Instant};
 
 use etymon_core::oid::Oid;
-use etymon_log::{Entry, EntryId, Operation, RaftNode};
+use etymon_log::{Entry, EntryId, Operation, RaftNode, RaftTls};
 use openraft::async_runtime::WatchReceiver;
 use openraft::{BasicNode, ServerState};
 
@@ -27,6 +27,17 @@ fn entry(name: &str, value: u8) -> Entry {
 fn free_addr() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.local_addr().expect("addr")
+}
+
+fn certificate() -> (std::path::PathBuf, std::path::PathBuf, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let generated =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("certificate");
+    let certificate = dir.path().join("cert.pem");
+    let key = dir.path().join("key.pem");
+    std::fs::write(&certificate, generated.cert.pem()).expect("certificate");
+    std::fs::write(&key, generated.key_pair.serialize_pem()).expect("key");
+    (certificate, key, dir)
 }
 
 fn members(addrs: &[SocketAddr]) -> BTreeMap<u64, BasicNode> {
@@ -152,4 +163,64 @@ fn a_tcp_node_restart_preserves_committed_entries() {
         .wait_for_leader(Duration::from_secs(5))
         .expect("leader after restart");
     assert!(restarted.state().refs.contains_key("refs/heads/main"));
+}
+
+#[test]
+fn three_tls_nodes_elect_a_leader_and_replicate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let addrs: Vec<SocketAddr> = (0..3).map(|_| free_addr()).collect();
+    let peers: BTreeMap<u64, BasicNode> = addrs
+        .iter()
+        .enumerate()
+        .map(|(index, addr)| {
+            (
+                (index + 1) as u64,
+                BasicNode::new(format!("localhost:{}", addr.port())),
+            )
+        })
+        .collect();
+    let (certificate, key, _certs) = certificate();
+    let tls = RaftTls::from_pem(&certificate, &key, &certificate).expect("tls");
+
+    let mut nodes = Vec::new();
+    for (index, addr) in addrs.iter().enumerate() {
+        nodes.push(
+            RaftNode::open_cluster_tls(
+                dir.path().join(format!("node-{}", index + 1)),
+                (index + 1) as u64,
+                peers.clone(),
+                *addr,
+                Some(b"tls-secret"),
+                tls.clone(),
+            )
+            .expect("open"),
+        );
+    }
+
+    nodes[0].initialize(peers).expect("initialize");
+    for node in &nodes {
+        node.wait_for_leader(Duration::from_secs(5))
+            .expect("leader");
+    }
+    let leader = nodes
+        .iter()
+        .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
+        .expect("a leader");
+    leader
+        .append(entry("refs/heads/tls", 4))
+        .expect("append over TLS");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline
+        && nodes
+            .iter()
+            .any(|node| !node.state().refs.contains_key("refs/heads/tls"))
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        nodes
+            .iter()
+            .all(|node| node.state().refs.contains_key("refs/heads/tls"))
+    );
 }

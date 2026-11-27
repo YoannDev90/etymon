@@ -253,8 +253,15 @@ Raft peers speak over TCP. A frame is a 4-byte big-endian payload length, a
 32-byte authentication tag, then the JSON payload. The tag is
 `blake3::keyed_hash(blake3(secret), payload)` when `ETYMON_RAFT_SECRET` is set;
 without it the tag is zero and the transport is unauthenticated. The secret
-authenticates peers but does not encrypt the stream, so a cluster belongs on a
-trusted network or behind a tunnel.
+authenticates peers but does not encrypt the stream.
+
+TLS is enabled by setting `ETYMON_RAFT_TLS_CERT` and `ETYMON_RAFT_TLS_KEY` (the
+PEM certificate chain and private key this node presents) and
+`ETYMON_RAFT_TLS_CA` (the PEM roots used to verify peers). All three must be set
+together. The server authenticates itself to clients; it does not require client
+certificates, so the shared secret remains the peer authorization. The client
+uses the host part of the peer address as the TLS server name, so a certificate
+must carry that name or IP as a subject alternative name.
 
 The daemon reads `ETYMON_RAFT_PEERS` as `id@host:port,id@host:port` and
 `ETYMON_RAFT_NODE_ID` as this node's id (default 1). `ETYMON_RAFT_LISTEN`

@@ -155,9 +155,11 @@ authorization, and `etymon gc` roots.
   `ETYMON_RAFT_NODE_ID`, `ETYMON_RAFT_LISTEN` and `ETYMON_RAFT_SECRET` configure a
   cluster; `ETYMON_RAFT_BOOTSTRAP=1` on node 1 initializes the membership, and
   without `ETYMON_RAFT_PEERS` the single-node in-memory path is used.
-  Frames are length-prefixed JSON with a keyed BLAKE3 tag; the secret
-  authenticates but does not encrypt. A client write that reaches a follower is
-  retried at the leader, up to three hops.
+  Frames are length-prefixed JSON with a keyed BLAKE3 tag. `ETYMON_RAFT_TLS_CERT`,
+  `ETYMON_RAFT_TLS_KEY` and `ETYMON_RAFT_TLS_CA` add server-authenticated TLS;
+  the secret still authorizes peers, and the client derives the TLS server name
+  from the peer address. A client write that reaches a follower is retried at the
+  leader, up to three hops.
 - The log has one writer. `etyemond` holds the segment lock for its lifetime;
   clients that find no daemon take the lock per append (`append_exclusive`), and a
   reader only truncates a torn tail when it can take the lock itself.

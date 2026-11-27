@@ -13,7 +13,7 @@ mod store;
 pub use entry::{Entry, Operation};
 pub use id::{ChangeId, EntryId, Id128};
 pub use openraft::BasicNode;
-pub use raft::{MemoryNetwork, RaftCommand, RaftError, RaftNode, RaftResponse};
+pub use raft::{MemoryNetwork, RaftCommand, RaftError, RaftNode, RaftResponse, RaftTls};
 pub use snapshot::Snapshot;
 pub use state::{ChangeState, State};
 pub use store::Log;
