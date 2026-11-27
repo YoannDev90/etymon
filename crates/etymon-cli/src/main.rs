@@ -262,6 +262,8 @@ enum Command {
         /// Commit to start from; the branch `HEAD` follows by default.
         start: Option<String>,
     },
+    /// Write a durable snapshot and compact the operation log.
+    Snapshot,
     /// Walk the commit graph, starting from a commit or from `HEAD`.
     Log {
         /// Commit to start from.
@@ -480,6 +482,7 @@ fn run(cli: Cli) -> Result<()> {
 fn run_json(command: Command) -> Result<()> {
     match command {
         Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref(), true),
+        Command::Snapshot => remote::snapshot(true),
         Command::Log { oid, limit } => history::log(oid.as_deref(), limit, true),
         Command::Integrate {
             reference,
@@ -548,6 +551,7 @@ fn run_human(command: Command) -> Result<()> {
         Command::Branch { name, start } => {
             history::branch(name.as_deref(), start.as_deref(), false)
         }
+        Command::Snapshot => remote::snapshot(false),
         Command::Log { oid, limit } => history::log(oid.as_deref(), limit, false),
         Command::Reflog { reference } => history::reflog(reference.as_deref()),
         Command::Integrate {

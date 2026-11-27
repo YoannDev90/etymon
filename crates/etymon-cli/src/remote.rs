@@ -180,6 +180,28 @@ pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
     }
 }
 
+/// Writes a snapshot and compacts the log, through the daemon when one is running.
+pub fn snapshot(json_output: bool) -> Result<()> {
+    let repo = discover()?;
+    let sequence = match socket() {
+        Some(socket) => match etymon_daemon::call(&socket, &Request::Snapshot)? {
+            Response::Snapshot { sequence } => sequence,
+            Response::Error(message) => bail!("{message}"),
+            other => bail!("unexpected response from the daemon: {other:?}"),
+        },
+        None => {
+            let mut log = Log::open_writer(repo.log_dir())?;
+            log.compact()?.state.sequence
+        }
+    };
+    if json_output {
+        println!("{}", serde_json::json!({ "sequence": sequence }));
+    } else {
+        println!("snapshot covers sequence {sequence}");
+    }
+    Ok(())
+}
+
 /// Issues a short-lived bearer token from `ETYMON_AUTH_SECRET`.
 pub fn token(principal: String, scopes: Vec<String>, ttl: u64) -> Result<()> {
     if scopes.is_empty() {

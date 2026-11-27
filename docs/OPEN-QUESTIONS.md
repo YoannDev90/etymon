@@ -123,8 +123,10 @@ are all closed; what remains is design detail to settle as the code lands.
       on an old operation. Old entries replay unchanged; a newer entry is refused
       by an older build. `docs/FORMAT.md` records the rule.
 - [x] Snapshot format: canonical binary state, BLAKE3 checksum, version 1, and
-      `Snapshot::replay` over the tail. When to compact and how a node bootstraps
-      in production remain #7.
+      `Snapshot::replay` over the tail. Compaction writes `.etymon/log/snapshot`
+      before truncating the prefix, keeps the tail, and a node bootstraps from
+      snapshot plus tail. The Raft path uses the same body; `ETYMON_RAFT_SNAPSHOT_ENTRIES`
+      controls automatic snapshots and `etymon snapshot` forces one.
 - [x] Lease TTL, renewal and backoff: TTLs are clamped to `1..=MAX_TTL`, renewal
       extends from the daemon's monotonic `Instant`, and an old leader epoch drops
       every token. A client that loses the daemon backs off from 50 ms to 5 s and

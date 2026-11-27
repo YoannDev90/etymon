@@ -70,6 +70,28 @@ fn a_direct_log_is_adopted_by_the_replicated_path() {
 }
 
 #[test]
+fn a_snapshot_compacts_the_application_log_and_survives_a_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let log_dir = dir.path().join("log");
+    let node = RaftNode::open_single(&log_dir, 1).expect("open");
+    node.append(entry("refs/heads/main", 1)).expect("append");
+    node.append(entry("refs/heads/next", 2)).expect("append");
+    assert_eq!(node.state().sequence, 2);
+
+    let index = node.snapshot().expect("snapshot");
+    assert!(index > 0);
+    assert_eq!(node.state().sequence, 2);
+    assert!(log_dir.join("snapshot").exists());
+    drop(node);
+
+    let node = RaftNode::open_single(&log_dir, 1).expect("reopen");
+    assert_eq!(node.state().sequence, 2);
+    assert!(node.state().refs.contains_key("refs/heads/main"));
+    node.append(entry("refs/heads/after", 3)).expect("append");
+    assert_eq!(node.state().sequence, 3);
+}
+
+#[test]
 fn three_nodes_elect_one_leader_and_replicate() {
     let dir = tempfile::tempdir().expect("tempdir");
     let network = etymon_log::MemoryNetwork::default();

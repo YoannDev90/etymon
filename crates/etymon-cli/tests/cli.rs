@@ -228,6 +228,32 @@ fn commit_advances_main() {
 }
 
 #[test]
+fn snapshot_compacts_the_log_without_breaking_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let snapshot = run(root, &["snapshot"]);
+    assert!(
+        snapshot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&snapshot.stderr)
+    );
+    assert!(stdout(&snapshot).contains("sequence"));
+    assert!(root.join(".etymon/log/snapshot").exists());
+
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    assert!(run(root, &["commit", "-m", "second"]).status.success());
+    let log = run(root, &["log"]);
+    assert!(log.status.success());
+    let text = stdout(&log);
+    assert!(text.contains("first"));
+    assert!(text.contains("second"));
+}
+
+#[test]
 fn only_changed_paths_are_rewritten() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

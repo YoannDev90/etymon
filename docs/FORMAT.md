@@ -212,7 +212,25 @@ being written, never the log.
 Sequence numbers start at 1 and increase by exactly one per entry. An entry
 carries the leader epoch that produced it; an epoch never decreases.
 
-### 6.5 Raft sidecar
+### 6.5 Snapshots and compaction
+
+```
+.etymon/log/snapshot
+```
+
+The snapshot file is the canonical snapshot body from section 13. It is written
+with the durable atomic write, and only then is the covered prefix removed from
+the segment. The retained tail starts at `snapshot.sequence + 1` and the segment
+is renamed to that first sequence; an empty tail leaves no segment until the next
+append. Opening a repository decodes the snapshot, then applies only the retained
+tail. A corrupt snapshot is an error, never a reason to replay from zero.
+
+The daemon builds the same snapshot through Raft. `ETYMON_RAFT_SNAPSHOT_ENTRIES`
+sets how many entries trigger one (default 1024); zero disables automatic
+snapshots. `etymon snapshot` forces one through the daemon, or compacts directly
+when no daemon is running.
+
+### 6.6 Raft sidecar
 
 ```
 .etymon/log/raft/entries.jsonl
@@ -345,7 +363,8 @@ non-canonical string and trailing bytes.
 A snapshot plus the log entries after its sequence must replay to exactly the
 state of the full log; the state hash is the comparison. The snapshot is written
 before the covered prefix is removed, and the tail is kept until the snapshot is
-durable. Compaction and bootstrap policy remain #7.
+durable. The daemon stores it at `.etymon/log/snapshot` and uses the same body for
+Raft snapshots; the Raft metadata and retained tail are described in 6.5 and 6.6.
 
 ## 14. Log schema versions and migration
 

@@ -210,6 +210,15 @@ impl Daemon {
                     epoch: self.leases.epoch(),
                 }
             }
+            Request::Snapshot => {
+                if !principal.is_admin() {
+                    return denied();
+                }
+                match self.log.snapshot() {
+                    Ok(sequence) => Response::Snapshot { sequence },
+                    Err(error) => Response::Error(error.to_string()),
+                }
+            }
             Request::Record { stamps, watcher } => {
                 if !principal.is_admin() {
                     return denied();

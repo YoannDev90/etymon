@@ -20,6 +20,7 @@ const CHECKSUM_LEN: usize = 8;
 pub struct Log {
     dir: PathBuf,
     segment: PathBuf,
+    snapshot: PathBuf,
     entries: Vec<Entry>,
     state: State,
     /// Held when this handle is the writer, so that readers can tell an append is
@@ -32,7 +33,14 @@ impl Log {
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, Error> {
         let dir = dir.as_ref();
         fs::create_dir_all(dir)?;
-        let segment = dir.join("00000000000000000001.log");
+        let snapshot = dir.join("snapshot");
+        let state = match fs::read(&snapshot) {
+            Ok(bytes) => Snapshot::decode(&bytes)?.state,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(error) => return Err(Error::Io(error)),
+        };
+        let mut segment = find_segment(dir)?
+            .unwrap_or_else(|| segment_path(dir, state.sequence.saturating_add(1)));
 
         let (entries, state) = match fs::read(&segment) {
             Ok(bytes) => {
@@ -46,27 +54,37 @@ impl Log {
                         let (payloads, good) = split_frames(&bytes);
                         file.set_len(good as u64)?;
                         file.sync_all()?;
-                        return Self::replay(dir, segment, payloads);
+                        return Self::replay(dir, segment, snapshot, state, payloads);
                     }
                 }
                 let mut entries = Vec::with_capacity(payloads.len());
-                let mut state = State::default();
+                let mut state = state;
                 for payload in payloads {
                     let entry = Entry::decode(payload)?;
+                    if entry.sequence <= state.sequence {
+                        continue;
+                    }
                     state.apply(&entry)?;
                     entries.push(entry);
                 }
                 (entries, state)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (Vec::new(), State::default())
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), state),
             Err(error) => return Err(Error::Io(error)),
         };
+
+        if entries.is_empty() && state.sequence > 0 {
+            let next = segment_path(dir, state.sequence.saturating_add(1));
+            if next != segment {
+                let _ = fs::remove_file(&segment);
+                segment = next;
+            }
+        }
 
         Ok(Self {
             dir: dir.to_path_buf(),
             segment,
+            snapshot,
             entries,
             state,
             writer: None,
@@ -92,17 +110,34 @@ impl Log {
         Ok(fresh)
     }
 
-    fn replay(dir: &Path, segment: PathBuf, payloads: Vec<&[u8]>) -> Result<Self, Error> {
+    fn replay(
+        dir: &Path,
+        mut segment: PathBuf,
+        snapshot: PathBuf,
+        mut state: State,
+        payloads: Vec<&[u8]>,
+    ) -> Result<Self, Error> {
         let mut entries = Vec::with_capacity(payloads.len());
-        let mut state = State::default();
         for payload in payloads {
             let entry = Entry::decode(payload)?;
+            if entry.sequence <= state.sequence {
+                continue;
+            }
             state.apply(&entry)?;
             entries.push(entry);
         }
+        if entries.is_empty() && state.sequence > 0 {
+            let next = segment_path(dir, state.sequence.saturating_add(1));
+            if next != segment {
+                let _ = fs::remove_file(&segment);
+                segment = next;
+            }
+        }
+
         Ok(Self {
             dir: dir.to_path_buf(),
             segment,
+            snapshot,
             entries,
             state,
             writer: None,
@@ -159,6 +194,72 @@ impl Log {
         Snapshot::capture(&self.state)
     }
 
+    /// Writes a durable snapshot and removes the entries it covers.
+    ///
+    /// The snapshot is written with `atomic_write`, which fsyncs it before the
+    /// segment is rewritten. A crash between the two leaves the snapshot and the
+    /// old segment; opening replays only the tail after the snapshot.
+    pub fn compact(&mut self) -> Result<Snapshot, Error> {
+        let snapshot = self.snapshot();
+        self.install_snapshot(&snapshot)?;
+        Ok(snapshot)
+    }
+
+    /// Installs a snapshot and keeps only the entries after its sequence.
+    ///
+    /// This is the bootstrap path: a node can start from a snapshot plus the
+    /// retained tail instead of replaying the whole log.
+    pub fn install_snapshot(&mut self, snapshot: &Snapshot) -> Result<(), Error> {
+        if snapshot.state.sequence < self.state.sequence {
+            return Err(Error::SnapshotBehind {
+                local: self.state.sequence,
+                snapshot: snapshot.state.sequence,
+            });
+        }
+        let _lock = if self.writer.is_some() {
+            None
+        } else {
+            lock_segment(&self.segment, true)?
+        };
+
+        etymon_storage::atomic_write(&self.snapshot, &snapshot.encode())?;
+        let tail: Vec<Entry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.sequence > snapshot.state.sequence)
+            .cloned()
+            .collect();
+        let mut state = snapshot.state.clone();
+        for entry in &tail {
+            state.apply(entry)?;
+        }
+        self.state = state;
+        self.rewrite_segment(&tail)?;
+        self.entries = tail;
+        Ok(())
+    }
+
+    fn rewrite_segment(&mut self, entries: &[Entry]) -> Result<(), Error> {
+        if entries.is_empty() {
+            let _ = fs::remove_file(&self.segment);
+            self.segment = segment_path(&self.dir, self.state.sequence.saturating_add(1));
+            return Ok(());
+        }
+        let first = entries[0].sequence;
+        let path = segment_path(&self.dir, first);
+        let mut bytes = Vec::new();
+        for entry in entries {
+            let payload = entry.encode()?;
+            bytes.extend_from_slice(&encode_frame(&payload));
+        }
+        etymon_storage::atomic_write(&path, &bytes)?;
+        if path != self.segment {
+            let _ = fs::remove_file(&self.segment);
+        }
+        self.segment = path;
+        Ok(())
+    }
+
     /// Appends an entry, then applies it. An invalid entry writes nothing.
     pub fn append(&mut self, entry: Entry) -> Result<(), Error> {
         let mut state = self.state.clone();
@@ -197,11 +298,34 @@ fn lock_segment(path: &Path, wait: bool) -> Result<Option<File>, Error> {
     Ok(held.then_some(file))
 }
 
-fn append_frame(path: &Path, payload: &[u8]) -> Result<(), Error> {
+fn encode_frame(payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(payload.len() + 20);
     varint::write(&mut frame, payload.len() as u64);
     frame.extend_from_slice(payload);
     frame.extend_from_slice(&blake3::hash(payload).as_bytes()[..CHECKSUM_LEN]);
+    frame
+}
+
+fn segment_path(dir: &Path, first_sequence: u64) -> PathBuf {
+    dir.join(format!("{first_sequence:020}.log"))
+}
+
+fn find_segment(dir: &Path) -> Result<Option<PathBuf>, Error> {
+    let mut segments = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".log") && name.len() == 24 {
+            segments.push(entry.path());
+        }
+    }
+    segments.sort();
+    Ok(segments.pop())
+}
+
+fn append_frame(path: &Path, payload: &[u8]) -> Result<(), Error> {
+    let frame = encode_frame(payload);
 
     // The objects this entry names were written without fsync. One flush of the
     // filesystem makes all of them durable before the entry that references them,

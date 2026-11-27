@@ -87,6 +87,8 @@ pub enum Request {
         /// The watcher instance and version the stamps were taken under.
         watcher: Option<(i64, u64)>,
     },
+    /// Write a durable snapshot and compact the log.
+    Snapshot,
     /// Stop the daemon.
     Shutdown,
     /// Carry a bearer token and the request it authorizes.
@@ -172,6 +174,11 @@ pub enum Response {
     Bye,
     /// The stamps were written.
     Recorded,
+    /// A snapshot was written; the sequence it covers.
+    Snapshot {
+        /// Application sequence covered by the snapshot.
+        sequence: u64,
+    },
     /// The watcher's identity and version, and no paths.
     Watching {
         /// When the watch started, in seconds since the epoch.
@@ -280,6 +287,10 @@ impl Request {
                 }
                 stamps.clone()
             }
+            Self::Snapshot => {
+                block.push("request", "snapshot")?;
+                Vec::new()
+            }
             Self::Shutdown => {
                 block.push("request", "shutdown")?;
                 Vec::new()
@@ -364,6 +375,7 @@ impl Request {
                     _ => None,
                 },
             },
+            "snapshot" => Self::Snapshot,
             "shutdown" => Self::Shutdown,
             "authenticated" => Self::Authenticated {
                 token: required(&block, "token")?,
@@ -428,6 +440,10 @@ impl Response {
                 block.push("epoch", epoch.to_string())?;
             }
             Self::Recorded => block.push("response", "recorded")?,
+            Self::Snapshot { sequence } => {
+                block.push("response", "snapshot")?;
+                block.push("sequence", sequence.to_string())?;
+            }
             Self::Watching { started, version } => {
                 block.push("response", "watching")?;
                 block.push("started", started.to_string())?;
@@ -522,6 +538,9 @@ impl Response {
                 epoch: number(&block, "epoch")?,
             },
             "recorded" => Self::Recorded,
+            "snapshot" => Self::Snapshot {
+                sequence: number(&block, "sequence")?,
+            },
             "watching" => Self::Watching {
                 started: block
                     .get("started")
@@ -671,6 +690,7 @@ mod tests {
                 stamps: b"stamps".to_vec(),
                 watcher: Some((12, 34)),
             },
+            Request::Snapshot,
             Request::Shutdown,
             Request::Authenticated {
                 token: "token".to_string(),
@@ -713,6 +733,7 @@ mod tests {
             Response::Epoch { epoch: 2 },
             Response::Bye,
             Response::Recorded,
+            Response::Snapshot { sequence: 9 },
             Response::Watching {
                 started: 1,
                 version: 2,

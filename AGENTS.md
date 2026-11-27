@@ -155,7 +155,8 @@ authorization, and `etymon gc` roots.
   lives in `.etymon/log/raft/` and is internal. `RaftNode::open_single` takes the
   segment lock, so a second daemon is refused. A follower forwards an append to
   the leader through the in-memory network; the production transport and
-  snapshots are #7/#8.
+  snapshots are implemented through the same body (`.etymon/log/snapshot`), and
+  `etymon snapshot` forces one; the production transport and chaos suite are #8.
 - The MSRV is 1.89: `File::lock` and let-chains are used in the log and the
   extractor.
 - Authentication has two paths: local Unix `SO_PEERCRED` (only the daemon's uid,

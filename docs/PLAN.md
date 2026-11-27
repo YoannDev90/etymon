@@ -421,8 +421,10 @@ the queue. `etymon-cas` serves the object plane over HTTP with verified,
 resumable puts and range fetches. Daemon authorization is implemented. The log
 now runs through an embedded OpenRaft single-node cluster, and an in-memory
 three-node test covers election, replication, follower forwarding and restart.
-The production inter-node transport, snapshots and compaction (#7), and the chaos
-and failover suite (#8) remain. Phases 3 to 7 remain as described below.
+Snapshots and compaction are implemented: the log writes a durable snapshot,
+retains the tail and truncates only after the snapshot is durable; the daemon
+builds the same snapshot through Raft and `etymon snapshot` triggers it. The
+production inter-node transport and the chaos/failover suite (#8) remain. Phases 3 to 7 remain as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the
 `etyemond` daemon. The review screen is implemented, but it is not part of the

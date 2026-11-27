@@ -187,6 +187,42 @@ fn a_restart_preserves_the_raft_log() {
 }
 
 #[test]
+fn a_snapshot_request_compacts_the_log() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (socket, handle) = start(dir.path());
+    assert_eq!(
+        call(
+            &socket,
+            &Request::Append {
+                token: None,
+                entry: entry("refs/heads/main", 1).encode().expect("encode"),
+            },
+        )
+        .expect("append"),
+        Response::Appended
+    );
+    assert_eq!(
+        call(&socket, &Request::Snapshot).expect("snapshot"),
+        Response::Snapshot { sequence: 1 }
+    );
+    assert_eq!(
+        call(
+            &socket,
+            &Request::Append {
+                token: None,
+                entry: entry("refs/heads/next", 2).encode().expect("encode"),
+            },
+        )
+        .expect("append"),
+        Response::Appended
+    );
+    stop(&socket, handle);
+    let log = Log::open(Repo::open(dir.path()).expect("open").log_dir()).expect("log");
+    assert_eq!(log.state().sequence, 2);
+    assert!(log.state().refs.contains_key("refs/heads/main"));
+}
+
+#[test]
 fn a_replayed_entry_is_not_written_twice() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (socket, handle) = start(dir.path());

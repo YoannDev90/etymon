@@ -140,6 +140,14 @@ pub enum Error {
     /// A snapshot version is not supported.
     #[error("unsupported snapshot version {0}")]
     UnsupportedSnapshotVersion(u8),
+    /// A snapshot is older than the local log.
+    #[error("snapshot at {snapshot} is behind local state at {local}")]
+    SnapshotBehind {
+        /// Local sequence.
+        local: u64,
+        /// Snapshot sequence.
+        snapshot: u64,
+    },
     /// A header block is malformed.
     #[error(transparent)]
     Core(#[from] etymon_core::Error),

@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::ops::RangeBounds;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::Stream;
 use openraft::storage::{
@@ -22,6 +22,7 @@ use openraft::storage::{
 use openraft::type_config::alias::{
     EntryOf, LogIdOf, SnapshotMetaOf, SnapshotOf, StoredMembershipOf, VoteOf,
 };
+use openraft::type_config::async_runtime::WatchReceiver;
 use openraft::{
     BasicNode, Config, EntryPayload, Raft, RaftNetworkFactory, RaftNetworkV2, ServerState,
     StoredMembership,
@@ -87,6 +88,18 @@ type Peer = Arc<Raft<TypeConfig, Arc<StateMachine>>>;
 /// The shared peer map of the in-process network.
 type Peers = Arc<Mutex<HashMap<u64, Peer>>>;
 
+fn snapshot_policy() -> openraft::SnapshotPolicy {
+    let entries = std::env::var("ETYMON_RAFT_SNAPSHOT_ENTRIES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1024);
+    if entries == 0 {
+        openraft::SnapshotPolicy::Never
+    } else {
+        openraft::SnapshotPolicy::LogsSinceLast(entries)
+    }
+}
+
 /// A Raft node and its local application log.
 pub struct RaftNode {
     runtime: tokio::runtime::Runtime,
@@ -147,7 +160,7 @@ impl RaftNode {
             .enable_all()
             .build()?;
         let config = Config {
-            snapshot_policy: openraft::SnapshotPolicy::Never,
+            snapshot_policy: snapshot_policy(),
             election_timeout_min: 100,
             election_timeout_max: 200,
             ..Default::default()
@@ -202,6 +215,36 @@ impl RaftNode {
     #[must_use]
     pub fn contains(&self, id: crate::EntryId) -> bool {
         self.log.lock().expect("application log").contains(id)
+    }
+
+    /// Forces a snapshot and waits until Raft reports it.
+    ///
+    /// Returns the application sequence covered by the snapshot. This is the
+    /// operator path: the same snapshot is also built by `SnapshotPolicy`.
+    pub fn snapshot(&self) -> Result<u64, RaftError> {
+        let before = self.raft.metrics().borrow_watched().snapshot;
+        self.runtime.block_on(async {
+            self.raft
+                .trigger()
+                .snapshot()
+                .await
+                .map_err(|error| RaftError::Raft(error.to_string()))?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let (snapshot, last_applied) = {
+                    let receiver = self.raft.metrics();
+                    let metrics = receiver.borrow_watched();
+                    (metrics.snapshot, metrics.last_applied)
+                };
+                if snapshot != before && snapshot >= last_applied {
+                    return Ok(self.state().sequence);
+                }
+                if Instant::now() >= deadline {
+                    return Err(RaftError::Raft("snapshot timed out".into()));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
     }
 
     /// Appends an entry through Raft.
@@ -518,6 +561,36 @@ impl StateMachine {
     }
 }
 
+impl StateMachine {
+    fn current_snapshot(&self) -> Result<SnapshotOf<TypeConfig, Vec<u8>>, io::Error> {
+        let state = self.state.lock().expect("raft state");
+        let log = self.log.lock().expect("application log");
+        let data = log.snapshot().encode();
+        Ok(SnapshotOf::<TypeConfig, Vec<u8>> {
+            meta: SnapshotMetaOf::<TypeConfig> {
+                last_log_id: state.applied,
+                last_membership: state.membership.clone(),
+            },
+            snapshot: data,
+        })
+    }
+
+    fn build_and_compact_snapshot(&self) -> Result<SnapshotOf<TypeConfig, Vec<u8>>, io::Error> {
+        let state = self.state.lock().expect("raft state");
+        let mut log = self.log.lock().expect("application log");
+        let snapshot = log
+            .compact()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+        Ok(SnapshotOf::<TypeConfig, Vec<u8>> {
+            meta: SnapshotMetaOf::<TypeConfig> {
+                last_log_id: state.applied,
+                last_membership: state.membership.clone(),
+            },
+            snapshot: snapshot.encode(),
+        })
+    }
+}
+
 impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
     type SnapshotData = Vec<u8>;
     type SnapshotBuilder = Self;
@@ -570,7 +643,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
     }
 
     async fn try_create_snapshot_builder(&mut self, _force: bool) -> Option<Self::SnapshotBuilder> {
-        None
+        Some(Arc::clone(self))
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
@@ -579,19 +652,25 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
 
     async fn install_snapshot(
         &mut self,
-        _meta: &SnapshotMetaOf<TypeConfig>,
-        _snapshot: Self::SnapshotData,
+        meta: &SnapshotMetaOf<TypeConfig>,
+        snapshot: Self::SnapshotData,
     ) -> Result<(), io::Error> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "snapshots are not implemented in this phase",
-        ))
+        let decoded = crate::Snapshot::decode(&snapshot)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+        let mut state = self.state.lock().expect("raft state");
+        let mut log = self.log.lock().expect("application log");
+        log.install_snapshot(&decoded)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+        state.applied = meta.last_log_id;
+        state.membership = meta.last_membership.clone();
+        self.save(&state)?;
+        Ok(())
     }
 
     async fn get_current_snapshot(
         &mut self,
     ) -> Result<Option<SnapshotOf<TypeConfig, Self::SnapshotData>>, io::Error> {
-        Ok(None)
+        self.current_snapshot().map(Some)
     }
 }
 
@@ -601,10 +680,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachine> {
     async fn build_snapshot(
         &mut self,
     ) -> Result<SnapshotOf<TypeConfig, Self::SnapshotData>, io::Error> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "snapshots are not implemented in this phase",
-        ))
+        self.build_and_compact_snapshot()
     }
 }
 

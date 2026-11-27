@@ -422,6 +422,94 @@ fn a_snapshot_plus_its_tail_matches_the_full_replay() {
 }
 
 #[test]
+fn compaction_keeps_the_state_and_removes_the_prefix() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    let mut entries = Vec::new();
+    for sequence in 1..=4 {
+        let entry = entry(
+            sequence,
+            vec![ref_update(
+                "refs/heads/main",
+                if sequence == 1 {
+                    Oid::ZERO
+                } else {
+                    oid(sequence as u8 - 1)
+                },
+                oid(sequence as u8),
+            )],
+        );
+        log.append(entry.clone()).expect("append");
+        entries.push(entry);
+    }
+    let hash = log.state().hash();
+    let snapshot = log.compact().expect("compact");
+    assert_eq!(snapshot.state.sequence, 4);
+    assert!(log.entries().is_empty());
+    assert_eq!(log.state().hash(), hash);
+    drop(log);
+
+    let mut log = Log::open(dir.path()).expect("reopen");
+    assert!(log.entries().is_empty());
+    assert_eq!(log.state().hash(), hash);
+    let next = entry(5, vec![ref_update("refs/heads/main", oid(4), oid(5))]);
+    log.append(next).expect("append after compaction");
+    assert_eq!(log.state().sequence, 5);
+}
+
+#[test]
+fn a_snapshot_plus_its_tail_bootstraps_the_same_state() {
+    let source = tempfile::tempdir().expect("source");
+    let mut original = Log::open(source.path()).expect("open");
+    let mut entries = Vec::new();
+    for sequence in 1..=5 {
+        let entry = entry(
+            sequence,
+            vec![ref_update(
+                "refs/heads/main",
+                if sequence == 1 {
+                    Oid::ZERO
+                } else {
+                    oid(sequence as u8 - 1)
+                },
+                oid(sequence as u8),
+            )],
+        );
+        original.append(entry.clone()).expect("append");
+        entries.push(entry);
+    }
+    let hash = original.state().hash();
+    let prefix = {
+        let mut state = State::default();
+        for entry in &entries[..3] {
+            state.apply(entry).expect("prefix");
+        }
+        Snapshot::capture(&state)
+    };
+
+    let bootstrap = tempfile::tempdir().expect("bootstrap");
+    let mut log = Log::open(bootstrap.path()).expect("fresh");
+    log.install_snapshot(&prefix).expect("install");
+    for entry in &entries[3..] {
+        log.append(entry.clone()).expect("tail");
+    }
+    assert_eq!(log.state().hash(), hash);
+    drop(log);
+
+    let log = Log::open(bootstrap.path()).expect("reopen");
+    assert_eq!(log.entries().len(), 2);
+    assert_eq!(log.entries()[0].sequence, 4);
+    assert_eq!(log.state().hash(), hash);
+}
+
+#[test]
+fn a_corrupt_snapshot_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("snapshot"), b"not a snapshot").expect("write");
+    assert!(Log::open(dir.path()).is_err());
+}
+
+#[test]
 fn a_policy_value_cannot_break_the_line_grammar() {
     for line in [
         "op: policy.set key=scope value=has space",
