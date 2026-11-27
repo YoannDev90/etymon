@@ -57,7 +57,7 @@ impl Stamp {
 }
 
 /// Reads trees and writes blobs and trees.
-pub trait ObjectStore {
+pub trait ObjectStore: Sync {
     /// Reads a tree by identifier.
     fn read_tree(&self, oid: Oid) -> Result<Tree, Error>;
     /// Writes a tree and returns its identifier.
@@ -114,24 +114,20 @@ impl ObjectStore for ObjectDb {
     }
 
     fn clone_blob(&self, oid: Oid, target: &Path) -> Result<Option<(CloneKind, u64)>, Error> {
-        let (kind, source, offset, length) = self.payload_span(oid)?;
-        if kind != etymon_core::object::ObjectType::Blob {
-            return Err(Error::NotABlob(oid));
-        }
-        let mode =
-            std::env::var("ETYMON_MATERIALIZE")
-                .ok()
-                .as_deref()
-                .map_or(CloneMode::Auto, |value| match value {
-                    "reflink" => CloneMode::Reflink,
-                    "copy_file_range" | "range" => CloneMode::CopyFileRange,
-                    "copy" | "plain" => CloneMode::Copy,
-                    _ => CloneMode::Auto,
-                });
-        Ok(
-            etymon_storage::clone_file_range_with(mode, target, &source, offset, length)?
-                .map(|kind| (kind, length)),
+        self.clone_blob_with(
+            oid,
+            target,
+            CloneMode::from_env().unwrap_or(CloneMode::Auto),
         )
+    }
+
+    fn clone_blob_with(
+        &self,
+        oid: Oid,
+        target: &Path,
+        mode: CloneMode,
+    ) -> Result<Option<(CloneKind, u64)>, Error> {
+        Ok(self.clone_payload(mode, target, oid)?)
     }
 }
 

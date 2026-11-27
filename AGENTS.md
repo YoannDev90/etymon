@@ -248,6 +248,9 @@ authorization, and `etymon gc` roots.
   `.etymon/gc.lock` exclusively and the log writer lock; writers take the same
   file shared, and a running daemon holds the log writer, so collection refuses
   until it stops. `docs/GC.md` is the reference.
+- `materialize` walks the tree first, creates the directories, then copies files
+  with up to eight workers; each object is opened once and cloned from that
+  descriptor, which is why `ObjectStore` is `Sync`.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

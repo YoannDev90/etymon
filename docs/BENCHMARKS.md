@@ -47,14 +47,16 @@ used, so a run on another filesystem cannot be mistaken for this one.
 
 | Operation | Backend | Best | Mean |
 |---|---|---|---|
-| `checkout`, auto | `copy_file_range` ×204 | 24 ms | 24 ms |
-| `checkout`, forced range | `copy_file_range` ×204 | 23 ms | 23 ms |
-| `checkout`, plain | userspace copy ×204 | 24 ms | 25 ms |
-| `status` | — | 6 ms | 6 ms |
-| 100 concurrent `checkout` | `copy_file_range` | — | 697 ms total |
+| `checkout`, auto | `copy_file_range` ×204 | 19 ms | 19 ms |
+| `checkout`, forced range | `copy_file_range` ×204 | 20 ms | 20 ms |
+| `checkout`, plain | userspace copy ×204 | 20 ms | 20 ms |
+| `status` | — | 7 ms | 7 ms |
+| 100 concurrent `checkout` | `copy_file_range` | — | 822 ms total |
 
 The ext4 volume has no reflink: detection picks `copy_file_range` directly, and
-`FICLONERANGE` would return `EOPNOTSUPP` if it were tried. A btrfs or reflink-enabled XFS run would
+`FICLONERANGE` would return `EOPNOTSUPP` if it were tried. `materialize` walks the
+tree, creates the directories, then copies files with up to eight workers; each
+object is opened once and cloned from that descriptor. A btrfs or reflink-enabled XFS run would
 report `reflink` and share blocks with the immutable object. The 10 ms creation
 target has not been measured on a COW filesystem: this sandbox has no loop device
 and no btrfs mount, so a reflink run is not quoted. The 100 concurrent creations

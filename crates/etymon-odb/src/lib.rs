@@ -38,6 +38,9 @@ pub enum Error {
         /// Type of the rejected object.
         kind: ObjectType,
     },
+    /// The object is not a blob.
+    #[error("object {0} is not a blob")]
+    NotABlob(Oid),
     /// An encoding error.
     #[error(transparent)]
     Core(#[from] CoreError),
@@ -77,6 +80,31 @@ impl ObjectDb {
     /// Only the header is read; callers that clone the payload must still trust
     /// the store or verify the result. The span is checked against the file size.
     pub fn payload_span(&self, oid: Oid) -> Result<(ObjectType, PathBuf, u64, u64), Error> {
+        let (kind, _, offset, length) = self.open_payload(oid)?;
+        Ok((kind, self.path_for(oid), offset, length))
+    }
+
+    /// Materialises a blob payload with the chosen path.
+    ///
+    /// The object is opened once, its header is checked and the payload is
+    /// cloned from the same descriptor.
+    pub fn clone_payload(
+        &self,
+        mode: etymon_storage::CloneMode,
+        target: &Path,
+        oid: Oid,
+    ) -> Result<Option<(etymon_storage::CloneKind, u64)>, Error> {
+        let (kind, source, offset, length) = self.open_payload(oid)?;
+        if kind != ObjectType::Blob {
+            return Err(Error::NotABlob(oid));
+        }
+        Ok(
+            etymon_storage::clone_file_range_from_file(mode, target, &source, offset, length)?
+                .map(|kind| (kind, length)),
+        )
+    }
+
+    fn open_payload(&self, oid: Oid) -> Result<(ObjectType, File, u64, u64), Error> {
         let path = self.path_for(oid);
         let mut file = File::open(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -108,7 +136,7 @@ impl ObjectDb {
                 },
             });
         }
-        Ok((kind, path, offset, length))
+        Ok((kind, file, offset, length))
     }
 
     /// Returns true when the object file exists.

@@ -9,6 +9,8 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use etymon_core::oid::Oid;
 use etymon_core::tree::EntryMode;
@@ -38,65 +40,162 @@ pub struct Stats {
 
 /// Writes the tree `root` into `target`.
 pub fn materialize(root: Oid, target: &Path, store: &dyn ObjectStore) -> Result<Stats, Error> {
-    let mut stats = Stats::default();
     fs::create_dir_all(target)?;
     let mode = CloneMode::from_env().unwrap_or_else(|| {
         etymon_storage::filesystem(target).map_or(CloneMode::Auto, CloneMode::for_filesystem)
     });
-    write_tree(root, target, store, mode, &mut stats)?;
+    let mut tasks = Vec::new();
+    let mut directories = 0;
+    collect(root, target, store, &mut tasks, &mut directories)?;
+
+    let mut stats = Stats {
+        directories,
+        ..Stats::default()
+    };
+    if tasks.is_empty() {
+        return Ok(stats);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(tasks.len())
+        .min(8);
+    if workers == 1 || tasks.len() < 16 {
+        for task in &tasks {
+            apply(task, store, mode, &mut stats)?;
+        }
+        return Ok(stats);
+    }
+
+    let next = AtomicUsize::new(0);
+    let failure = Mutex::new(None);
+    let mut totals = Stats::default();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Stats::default();
+                loop {
+                    if failure.lock().expect("failure lock").is_some() {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(task) = tasks.get(index) else {
+                        break;
+                    };
+                    if let Err(error) = apply(task, store, mode, &mut local) {
+                        let mut failure = failure.lock().expect("failure lock");
+                        if failure.is_none() {
+                            *failure = Some(error);
+                        }
+                        break;
+                    }
+                }
+                local
+            }));
+        }
+        for handle in handles {
+            let local = handle.join().expect("materialize worker");
+            totals.files += local.files;
+            totals.bytes += local.bytes;
+            totals.symlinks += local.symlinks;
+            totals.reflinks += local.reflinks;
+            totals.range_copies += local.range_copies;
+            totals.copies += local.copies;
+        }
+    });
+    if let Some(error) = failure.into_inner().expect("failure lock") {
+        return Err(error);
+    }
+    stats.files += totals.files;
+    stats.bytes += totals.bytes;
+    stats.symlinks += totals.symlinks;
+    stats.reflinks += totals.reflinks;
+    stats.range_copies += totals.range_copies;
+    stats.copies += totals.copies;
     Ok(stats)
 }
 
-fn write_tree(
+enum Task {
+    File {
+        path: PathBuf,
+        oid: Oid,
+        executable: bool,
+    },
+    Symlink {
+        path: PathBuf,
+        oid: Oid,
+    },
+}
+
+fn collect(
     root: Oid,
     directory: &Path,
     store: &dyn ObjectStore,
-    clone_mode: CloneMode,
-    stats: &mut Stats,
+    tasks: &mut Vec<Task>,
+    directories: &mut u64,
 ) -> Result<(), Error> {
     fs::create_dir_all(directory)?;
-
     for entry in store.read_tree(root)?.entries() {
         let path = directory.join(OsStr::from_bytes(&entry.name));
         match entry.mode {
             EntryMode::Tree => {
-                stats.directories += 1;
-                write_tree(entry.oid, &path, store, clone_mode, stats)?;
+                *directories += 1;
+                collect(entry.oid, &path, store, tasks, directories)?;
             }
-            EntryMode::Symlink => {
-                let link_target = PathBuf::from(OsStr::from_bytes(&store.read_blob(entry.oid)?));
-                if fs::symlink_metadata(&path).is_ok() {
-                    fs::remove_file(&path)?;
-                }
-                std::os::unix::fs::symlink(link_target, &path)?;
-                stats.symlinks += 1;
-            }
+            EntryMode::Symlink => tasks.push(Task::Symlink {
+                path,
+                oid: entry.oid,
+            }),
             EntryMode::Gitlink => return Err(Error::UnsupportedMode(EntryMode::Gitlink)),
-            mode => {
-                let written = match store.clone_blob_with(entry.oid, &path, clone_mode)? {
-                    Some((kind, length)) => {
-                        match kind {
-                            CloneKind::Reflink => stats.reflinks += 1,
-                            CloneKind::CopyFileRange => stats.range_copies += 1,
-                        }
-                        length
-                    }
-                    None => {
-                        let content = store.read_blob(entry.oid)?;
-                        atomic_write_relaxed(&path, &content)?;
-                        stats.copies += 1;
-                        content.len() as u64
-                    }
-                };
-                let permissions = if mode == EntryMode::Executable {
-                    0o755
-                } else {
-                    0o644
-                };
-                fs::set_permissions(&path, fs::Permissions::from_mode(permissions))?;
-                stats.files += 1;
-                stats.bytes += written;
+            mode => tasks.push(Task::File {
+                path,
+                oid: entry.oid,
+                executable: mode == EntryMode::Executable,
+            }),
+        }
+    }
+    Ok(())
+}
+
+fn apply(
+    task: &Task,
+    store: &dyn ObjectStore,
+    mode: CloneMode,
+    stats: &mut Stats,
+) -> Result<(), Error> {
+    match task {
+        Task::Symlink { path, oid } => {
+            let link_target = PathBuf::from(OsStr::from_bytes(&store.read_blob(*oid)?));
+            if fs::symlink_metadata(path).is_ok() {
+                fs::remove_file(path)?;
             }
+            std::os::unix::fs::symlink(link_target, path)?;
+            stats.symlinks += 1;
+        }
+        Task::File {
+            path,
+            oid,
+            executable,
+        } => {
+            let written = match store.clone_blob_with(*oid, path, mode)? {
+                Some((kind, length)) => {
+                    match kind {
+                        CloneKind::Reflink => stats.reflinks += 1,
+                        CloneKind::CopyFileRange => stats.range_copies += 1,
+                    }
+                    length
+                }
+                None => {
+                    let content = store.read_blob(*oid)?;
+                    atomic_write_relaxed(path, &content)?;
+                    stats.copies += 1;
+                    content.len() as u64
+                }
+            };
+            let permissions = if *executable { 0o755 } else { 0o644 };
+            fs::set_permissions(path, fs::Permissions::from_mode(permissions))?;
+            stats.files += 1;
+            stats.bytes += written;
         }
     }
     Ok(())

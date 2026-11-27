@@ -359,6 +359,21 @@ pub fn clone_file_range_with(
     if mode == CloneMode::Copy {
         return Ok(None);
     }
+    let source = File::open(source)?;
+    clone_file_range_from_file(mode, path, &source, offset, length)
+}
+
+/// Copies a range from an already open source file.
+pub fn clone_file_range_from_file(
+    mode: CloneMode,
+    path: &Path,
+    source: &File,
+    offset: u64,
+    length: u64,
+) -> io::Result<Option<CloneKind>> {
+    if mode == CloneMode::Copy {
+        return Ok(None);
+    }
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
     })?;
@@ -386,11 +401,10 @@ pub fn clone_file_range_with(
 fn clone_into(
     mode: CloneMode,
     tmp: &Path,
-    source: &Path,
+    source_file: &File,
     offset: u64,
     length: u64,
 ) -> io::Result<Option<CloneKind>> {
-    let source_file = File::open(source)?;
     let target = File::create(tmp)?;
     if length == 0 {
         return Ok(Some(CloneKind::CopyFileRange));
@@ -406,7 +420,7 @@ fn clone_into(
     }
 
     if mode == CloneMode::CopyFileRange {
-        return copy_range(&source_file, &target, offset, length);
+        return copy_range(source_file, &target, offset, length);
     }
 
     // SAFETY: both descriptors are open for the duration of the call and the
@@ -414,7 +428,7 @@ fn clone_into(
     #[allow(unsafe_code)]
     let cloned = unsafe {
         let range = FileCloneRange {
-            src_fd: i64::from(std::os::fd::AsRawFd::as_raw_fd(&source_file)),
+            src_fd: i64::from(std::os::fd::AsRawFd::as_raw_fd(source_file)),
             src_offset: offset,
             src_length: length,
             dest_fd: i64::from(std::os::fd::AsRawFd::as_raw_fd(&target)),
@@ -438,7 +452,7 @@ fn clone_into(
         return Ok(None);
     }
 
-    copy_range(&source_file, &target, offset, length)
+    copy_range(source_file, &target, offset, length)
 }
 
 fn copy_range(
