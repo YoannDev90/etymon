@@ -80,6 +80,9 @@ authorization, and `etymon gc` roots.
   older than `ETYMON_WORKSPACE_TTL`. Removal takes the shared collection guard,
   deletes only marker and state, and releases recorded lease/claim tokens.
   `ETYMON_WORKSPACE_MAX` bounds active workspaces per `ETYMON_AGENT`.
+- Log schema: `entry: 1` plus the operation names. A new field needs a new
+  operation name or entry version; an older reader refuses what it does not know,
+  so readers upgrade before the writer. `docs/FORMAT.md` section 13 is normative.
 - Leases expire only on the daemon's monotonic clock; a leader change drops every
   token, and a client that loses the daemon backs off and re-acquires. Claims
   overlap at path-component boundaries and produce a deterministic conflict.

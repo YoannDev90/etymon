@@ -308,3 +308,28 @@ The format makes these v1 scope choices:
   filesystem is unsupported; it is not a compatibility target.
 - The snapshot format is not part of v1 yet; it is defined by the snapshot work
   tracked separately.
+
+## 13. Log schema versions and migration
+
+A log entry is `entry: 1`. That version covers the header fields and the operation
+grammar. A reader accepts only the versions it knows: an entry with `entry: 2` is
+refused, never partially applied. Operations are versioned by name: `op:
+change.created`, `op: change.sealed` and `op: ref.updated` are the version 1 set.
+
+- An operation has exactly the fields its table row lists. A missing field, an
+  extra field or a repeated field is malformed, not an optional extension.
+- Adding a field to an operation means a new operation name (`change.created2`)
+  or a new entry version. Fields are never appended to an existing operation,
+  because an old reader would reject the line and stop replaying.
+- An old entry stays readable by every newer build: headers it does not know are
+  preserved, and the operations it uses keep their meaning.
+- A newer entry is refused by an older build. That is why a writer may only emit a
+  new operation after every reader that can see the log understands it.
+- Migration does not rewrite the log. A new build replays old entries unchanged;
+  the first entry that needs the new schema is written after the upgrade. If a
+  snapshot cutover is used, the snapshot is written by a build that understands
+  both sides, and the tail is retained until the snapshot is durable.
+- Mixed versions negotiate on the protocol, not by guessing. A client and daemon
+  exchange `protocol: 1`; a peer with another version is refused. A follower that
+  does not understand an operation must not accept the entry, so a rolling upgrade
+  upgrades readers first and the writer last.

@@ -302,3 +302,31 @@ fn a_frame_length_that_does_not_fit_does_not_panic() {
     let log = Log::open(dir.path()).expect("open");
     assert!(log.entries().is_empty());
 }
+
+#[test]
+fn a_newer_entry_version_is_refused_and_an_old_one_still_replays() {
+    let original = entry(1, vec![created(1)]);
+    let encoded = original.encode().expect("encode");
+    assert_eq!(Entry::decode(&encoded).expect("decode"), original);
+
+    let newer = String::from_utf8(encoded)
+        .expect("utf8")
+        .replacen("entry: 1", "entry: 2", 1);
+    assert!(matches!(
+        Entry::decode(newer.as_bytes()),
+        Err(Error::UnsupportedEntryVersion(version)) if version == "2"
+    ));
+}
+
+#[test]
+fn an_operation_with_an_extra_field_is_malformed() {
+    let encoded = entry(1, vec![ref_update("refs/heads/main", Oid::ZERO, oid(1))])
+        .encode()
+        .expect("encode");
+    let text = String::from_utf8(encoded).expect("utf8");
+    let extra = text.replacen("new=", "future=1 new=", 1);
+    assert!(matches!(
+        Entry::decode(extra.as_bytes()),
+        Err(Error::MalformedOperation(_))
+    ));
+}

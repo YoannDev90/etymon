@@ -118,8 +118,10 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Determinism proof: `State::hash` hashes the replayed state canonically and
       tests compare it after replay. Versioned operation schemas and the migration
       story are tracked in #13.
-- [ ] Log schema migration: how an existing entry gains a field and how an old
-      reader treats a newer operation. Tracked in #13.
+- [x] Log schema migration: `entry: 1` and the operation names are the schema. A
+      new field needs a new operation name or entry version, never an extra field
+      on an old operation. Old entries replay unchanged; a newer entry is refused
+      by an older build. `docs/FORMAT.md` records the rule.
 - [ ] Compaction: snapshot format, when to compact, how a new node bootstraps from
       a snapshot plus a log tail.
 - [x] Lease TTL, renewal and backoff: TTLs are clamped to `1..=MAX_TTL`, renewal
@@ -138,7 +140,10 @@ are all closed; what remains is design detail to settle as the code lands.
 - [ ] Rate limits and quotas per agent.
 - [ ] Audit: what is recorded, for how long, and is it tamper-evident?
 - [ ] Leader discovery: redirects, client-side retry, or a stable endpoint?
-- [ ] Version negotiation and mixed-version clusters.
+- [x] Version negotiation and mixed-version clusters: peers exchange
+      `protocol: 1` and refuse another version. A follower refuses an operation it
+      does not understand, so a rolling upgrade upgrades readers before the writer.
+      Snapshot cutover is still #7.
 
 ## 4. Workspaces
 
