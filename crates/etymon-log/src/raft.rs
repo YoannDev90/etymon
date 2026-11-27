@@ -1188,9 +1188,12 @@ impl TcpServer {
                 while !thread_stop.load(Ordering::Relaxed) {
                     match tokio::time::timeout(Duration::from_millis(50), listener.accept()).await {
                         Ok(Ok((stream, _))) => {
-                            if let Err(error) = handle_wire(stream, Arc::clone(&raft), key).await {
-                                eprintln!("etymon: raft peer connection: {error}");
-                            }
+                            let raft = Arc::clone(&raft);
+                            tokio::spawn(async move {
+                                if let Err(error) = handle_wire(stream, raft, key).await {
+                                    eprintln!("etymon: raft peer connection: {error}");
+                                }
+                            });
                         }
                         Ok(Err(error)) => {
                             eprintln!("etymon: raft listener accept: {error}");

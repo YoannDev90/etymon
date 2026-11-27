@@ -120,9 +120,11 @@ fn a_tcp_node_restart_preserves_committed_entries() {
         node.wait_for_leader(Duration::from_secs(5))
             .expect("leader");
     }
-    nodes[0]
-        .append(entry("refs/heads/main", 3))
-        .expect("append");
+    let leader = nodes
+        .iter()
+        .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
+        .expect("a leader");
+    leader.append(entry("refs/heads/main", 3)).expect("append");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline
