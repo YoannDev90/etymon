@@ -130,6 +130,12 @@ pub enum CasAction {
         /// Store root; defaults to the repository's `.etymon` directory.
         #[arg(long)]
         root: Option<PathBuf>,
+        /// PEM certificate chain for TLS; requires --tls-key.
+        #[arg(long)]
+        tls_cert: Option<PathBuf>,
+        /// PEM private key for TLS; requires --tls-cert.
+        #[arg(long)]
+        tls_key: Option<PathBuf>,
     },
     /// Fetch an object into the local store.
     Fetch {
@@ -141,6 +147,12 @@ pub enum CasAction {
         /// Local store root; defaults to the repository's `.etymon` directory.
         #[arg(long)]
         root: Option<PathBuf>,
+        /// PEM root certificate to pin the server; requires --tls-server-name.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Server name in the certificate; defaults to `localhost`.
+        #[arg(long)]
+        tls_server_name: Option<String>,
     },
     /// Publish a local object to a server.
     Publish {
@@ -152,6 +164,12 @@ pub enum CasAction {
         /// Local store root; defaults to the repository's `.etymon` directory.
         #[arg(long)]
         root: Option<PathBuf>,
+        /// PEM root certificate to pin the server; requires --tls-server-name.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Server name in the certificate; defaults to `localhost`.
+        #[arg(long)]
+        tls_server_name: Option<String>,
     },
 }
 

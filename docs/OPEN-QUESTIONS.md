@@ -93,8 +93,14 @@ are all closed; what remains is design detail to settle as the code lands.
       written, and the object directory is synced before the answer. `Range`
       fetches a suffix; `PATCH` with `Content-Range` resumes an upload, with
       `409` and `X-Expected-Offset` repairing a lost response. Bearer-token
-      scopes now guard `GET`/`HEAD` and `PUT`/`PATCH`/`POST`; the object plane
-      still needs TLS termination and a caching policy.
+      scopes guard `GET`/`HEAD` and `PUT`/`PATCH`/`POST`. A bearer token is only
+      accepted over TLS: `cas serve --tls-cert/--tls-key` terminates TLS, and a
+      token on a plaintext request is refused before it reaches the store.
+      Certificates are read at startup; replacing them needs a restart, which is
+      the v1 reload path. Immutable objects answer with `ETag: "<oid>"` and
+      `Cache-Control: public, max-age=31536000, immutable`; `If-None-Match`
+      returns `304` without the body. `PUT`, `PATCH`, `POST`, `404` and every
+      authorization failure answer `Cache-Control: no-store`.
 - [x] GC roots and concurrent writers. `docs/GC.md` lists the roots, and
       `.etymon/gc.lock` plus the log writer guard keep collection away from a
       writer. A missing root is an error.

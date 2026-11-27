@@ -80,6 +80,10 @@ authorization, and `etymon gc` roots.
   older than `ETYMON_WORKSPACE_TTL`. Removal takes the shared collection guard,
   deletes only marker and state, and releases recorded lease/claim tokens.
   `ETYMON_WORKSPACE_MAX` bounds active workspaces per `ETYMON_AGENT`.
+- The CAS object plane terminates TLS with `cas serve --tls-cert/--tls-key`; a
+  bearer token is refused on plaintext. Remote clients pin the server with
+  `--tls-ca`/`--tls-server-name`. Immutable objects are cached with the oid as
+  `ETag`; conditional `GET` returns `304`; errors and writes are `no-store`.
 - `--json` is the machine form; `docs/JSON.md` is the schema. Results carry
   `schema: 1`, `command`, `ok`, and errors carry a stable `code`. `--limit`
   and `truncated` bound `log`, `semantic-diff`, `fsck` and `gc`.

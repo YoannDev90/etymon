@@ -399,6 +399,8 @@ dependencies = [
  "etymon-core",
  "etymon-odb",
  "etymon-storage",
+ "rcgen",
+ "rustls",
  "tempfile",
  "thiserror",
 ]

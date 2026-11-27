@@ -437,6 +437,14 @@ Phase 1 exit criteria.
   into a commit only when no conflict remains.
 - **Lease scope.** A path prefix, advisory, checked at integration rather than on
   write.
+- **Object plane TLS and caching.** The CAS HTTP listener terminates TLS when
+  given `--tls-cert` and `--tls-key`, and refuses a bearer token on a plaintext
+  request. A remote client pins the server with `--tls-ca` and
+  `--tls-server-name`. Immutable objects carry `ETag: "<oid>"` and
+  `Cache-Control: public, max-age=31536000, immutable`; `If-None-Match` answers
+  `304` without a body. Writes, missing objects and authorization failures are
+  `no-store`. Certificates are loaded at startup; replace the files and restart
+  to reload them in v1.
 - **Wire protocol.** gRPC for control; plain HTTP, content-addressed, for objects.
 - **Change identity.** A 128-bit UUIDv7 generated client-side and stored in the
   log, never inside commit bytes, so a commit stays a pure function of its content

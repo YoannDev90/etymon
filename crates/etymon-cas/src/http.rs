@@ -8,6 +8,7 @@
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -15,6 +16,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use etymon_auth::{Authority, Scope};
 use etymon_core::oid::Oid;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+};
 
 use crate::store::{Error as StoreError, MAX_CHUNK_SIZE, MAX_OBJECT_SIZE, Store, Upload};
 
@@ -50,6 +56,15 @@ pub enum Error {
     /// The request did not carry a valid token with the required scope.
     #[error("not authorized")]
     Unauthorized,
+    /// TLS setup or handshake failed.
+    #[error(transparent)]
+    Tls(#[from] rustls::Error),
+    /// A certificate or key could not be read.
+    #[error(transparent)]
+    Pem(#[from] rustls::pki_types::pem::Error),
+    /// The TLS configuration is not usable.
+    #[error("invalid TLS configuration: {0}")]
+    TlsConfig(String),
 }
 
 /// HTTP method understood by the object plane.
@@ -293,6 +308,7 @@ pub enum UploadStatus {
 pub struct Client {
     addr: SocketAddr,
     token: Option<String>,
+    tls: Option<(Arc<ClientConfig>, ServerName<'static>)>,
 }
 
 impl fmt::Debug for Client {
@@ -300,6 +316,7 @@ impl fmt::Debug for Client {
         f.debug_struct("Client")
             .field("addr", &self.addr)
             .field("token", &self.token.as_ref().map(|_| ".."))
+            .field("tls", &self.tls.is_some())
             .finish()
     }
 }
@@ -308,7 +325,19 @@ impl Client {
     /// Creates a client for an address.
     #[must_use]
     pub fn new(addr: SocketAddr) -> Self {
-        Self { addr, token: None }
+        Self {
+            addr,
+            token: None,
+            tls: None,
+        }
+    }
+
+    /// Requires TLS for every request, pinned to a root certificate.
+    pub fn with_tls(mut self, root_certificate: &Path, server_name: &str) -> Result<Self, Error> {
+        let server_name = ServerName::try_from(server_name.to_string())
+            .map_err(|_| Error::TlsConfig(format!("{server_name:?} is not a server name")))?;
+        self.tls = Some((Arc::new(client_config(root_certificate)?), server_name));
+        Ok(self)
     }
 
     /// Adds a short-lived bearer token to every request.
@@ -585,9 +614,16 @@ impl Client {
         if let Some(token) = &self.token {
             headers.push(("authorization".to_string(), format!("Bearer {token}")));
         }
-        let mut stream = TcpStream::connect(self.addr)?;
-        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(60)))?;
+        let tcp = TcpStream::connect(self.addr)?;
+        tcp.set_read_timeout(Some(Duration::from_secs(60)))?;
+        tcp.set_write_timeout(Some(Duration::from_secs(60)))?;
+        let mut stream: Box<dyn ReadWrite> = match &self.tls {
+            Some((config, server_name)) => {
+                let connection = ClientConnection::new(config.clone(), server_name.clone())?;
+                Box::new(StreamOwned::new(connection, tcp))
+            }
+            None => Box::new(tcp),
+        };
 
         write!(
             stream,
@@ -619,23 +655,56 @@ pub struct Server {
 impl Server {
     /// Binds a listener and starts serving.
     pub fn bind(store: Store, addr: impl ToSocketAddrs) -> Result<Self, Error> {
-        Self::bind_with_auth(store, addr, None)
+        Self::bind_with_auth(store, addr, None, None)
     }
 
     /// Serves a store and requires a bearer token with `read` or `append`
-    /// depending on the method.
+    /// depending on the method. Tokens are only accepted over TLS.
     pub fn bind_authorized(
         store: Store,
         addr: impl ToSocketAddrs,
         authority: Authority,
     ) -> Result<Self, Error> {
-        Self::bind_with_auth(store, addr, Some(authority))
+        Self::bind_with_auth(store, addr, Some(authority), None)
+    }
+
+    /// Serves a store over TLS, without requiring a token.
+    pub fn bind_tls(
+        store: Store,
+        addr: impl ToSocketAddrs,
+        certificate: &Path,
+        key: &Path,
+    ) -> Result<Self, Error> {
+        Self::bind_with_auth(
+            store,
+            addr,
+            None,
+            Some(Arc::new(server_config(certificate, key)?)),
+        )
+    }
+
+    /// Serves a store over TLS and requires a bearer token with `read` or
+    /// `append` depending on the method.
+    pub fn bind_authorized_tls(
+        store: Store,
+        addr: impl ToSocketAddrs,
+        authority: Authority,
+        certificate: &Path,
+        key: &Path,
+    ) -> Result<Self, Error> {
+        Self::bind_with_auth(
+            store,
+            addr,
+            Some(authority),
+            Some(Arc::new(server_config(certificate, key)?)),
+        )
     }
 
     fn bind_with_auth(
         store: Store,
         addr: impl ToSocketAddrs,
         auth: Option<Authority>,
+        tls: Option<Arc<ServerConfig>>,
     ) -> Result<Self, Error> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
@@ -644,11 +713,31 @@ impl Server {
         let flag = Arc::clone(&stop);
         let store = Arc::new(store);
         let auth_for_thread = auth.clone();
+        let tls_for_thread = tls.clone();
         let handle = thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let _ = handle_connection(&store, auth_for_thread.as_ref(), stream);
+                        if flag.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                        if let Some(config) = tls_for_thread.as_ref() {
+                            let Ok(connection) = ServerConnection::new(config.clone()) else {
+                                continue;
+                            };
+                            let mut tls_stream = StreamOwned::new(connection, stream);
+                            let _ = handle_connection(
+                                &store,
+                                auth_for_thread.as_ref(),
+                                true,
+                                &mut tls_stream,
+                            );
+                        } else {
+                            let _ =
+                                handle_connection(&store, auth_for_thread.as_ref(), false, stream);
+                        }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -722,10 +811,7 @@ impl HttpResponse {
     }
 }
 
-fn read_response(
-    reader: &mut BufReader<TcpStream>,
-    body_expected: bool,
-) -> Result<HttpResponse, Error> {
+fn read_response<R: BufRead>(reader: &mut R, body_expected: bool) -> Result<HttpResponse, Error> {
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
@@ -806,55 +892,64 @@ impl Reply {
     }
 }
 
-fn handle_connection(
+fn handle_connection<S: Read + Write>(
     store: &Store,
     auth: Option<&Authority>,
-    stream: TcpStream,
+    tls: bool,
+    mut stream: S,
 ) -> Result<(), Error> {
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(&mut stream);
 
     let head_bytes = match read_head(&mut reader) {
         Ok(bytes) => bytes,
         Err(error) => {
-            let reply = error_reply(400, &error.to_string());
-            return write_reply(&mut writer, reply);
+            drop(reader);
+            return write_reply(&mut stream, error_reply(400, &error.to_string()));
         }
     };
     let head = match RequestHead::parse(&head_bytes) {
         Ok(head) => head,
         Err(error) => {
-            let reply = error_reply(400, &error.to_string());
-            return write_reply(&mut writer, reply);
+            drop(reader);
+            return write_reply(&mut stream, error_reply(400, &error.to_string()));
         }
     };
 
-    let reply = match route(store, auth, &head, &mut reader) {
+    let reply = match route(store, auth, tls, &head, &mut reader) {
         Ok(reply) => reply,
         Err(Error::Store(error)) => store_error_reply(&error),
         Err(Error::Unauthorized) => error_reply(401, "not authorized"),
         Err(error) => error_reply(400, &error.to_string()),
     };
-    write_reply(&mut writer, reply)
+    drop(reader);
+    write_reply(&mut stream, reply)
 }
 
-fn route(
+fn route<R: BufRead>(
     store: &Store,
     auth: Option<&Authority>,
+    tls: bool,
     head: &RequestHead,
-    reader: &mut BufReader<TcpStream>,
+    reader: &mut R,
 ) -> Result<Reply, Error> {
-    authorize(auth, head)?;
+    authorize(auth, tls, head)?;
     let oid = oid_from_target(&head.target)?;
+    let etag = format!("\"{}\"", oid.to_hex());
     match head.method {
-        Method::Get => get(store, oid, head.header("range")),
-        Method::Head => head_reply(store, oid),
+        Method::Get => get(
+            store,
+            oid,
+            head.header("range"),
+            head.header("if-none-match"),
+            &etag,
+        ),
+        Method::Head => head_reply(store, oid, head.header("if-none-match"), &etag),
         Method::Put => {
             let body = read_body(reader, head)?;
             store.put_encoded(oid, &body)?;
-            Ok(Reply::new(201, Vec::new()).header("etag", format!("\"{}\"", oid.to_hex())))
+            Ok(Reply::new(201, Vec::new())
+                .header("etag", etag)
+                .header("cache-control", "no-store"))
         }
         Method::Post => {
             if head.content_length.unwrap_or(0) != 0 {
@@ -869,7 +964,9 @@ fn route(
                 .parse::<u64>()
                 .map_err(|_| Error::Malformed("x-total is not a number".to_string()))?;
             store.finalize(oid, total)?;
-            Ok(Reply::new(201, Vec::new()).header("etag", format!("\"{}\"", oid.to_hex())))
+            Ok(Reply::new(201, Vec::new())
+                .header("etag", etag)
+                .header("cache-control", "no-store"))
         }
         Method::Patch => {
             let range = head
@@ -883,9 +980,9 @@ fn route(
                 ));
             }
             match store.append(oid, range.start, range.total, &body)? {
-                Upload::Complete => {
-                    Ok(Reply::new(201, Vec::new()).header("etag", format!("\"{}\"", oid.to_hex())))
-                }
+                Upload::Complete => Ok(Reply::new(201, Vec::new())
+                    .header("etag", etag)
+                    .header("cache-control", "no-store")),
                 Upload::Incomplete { received } => Ok(Reply::new(202, Vec::new())
                     .header("x-received", received.to_string())
                     .header(
@@ -897,7 +994,11 @@ fn route(
     }
 }
 
-fn authorize(auth: Option<&Authority>, head: &RequestHead) -> Result<(), Error> {
+fn authorize(auth: Option<&Authority>, tls: bool, head: &RequestHead) -> Result<(), Error> {
+    let bearer = head.header("authorization").is_some();
+    if bearer && !tls {
+        return Err(Error::Unauthorized);
+    }
     let Some(auth) = auth else {
         return Ok(());
     };
@@ -926,12 +1027,24 @@ fn now_seconds() -> i64 {
         .unwrap_or(0)
 }
 
-fn get(store: &Store, oid: Oid, range: Option<&str>) -> Result<Reply, Error> {
+fn get(
+    store: &Store,
+    oid: Oid,
+    range: Option<&str>,
+    if_none_match: Option<&str>,
+    etag: &str,
+) -> Result<Reply, Error> {
+    if if_none_match.is_some_and(|value| value == etag || value == oid.to_hex()) {
+        return Ok(Reply::new(304, Vec::new())
+            .header("etag", etag)
+            .header("cache-control", "public, max-age=31536000, immutable"));
+    }
     let bytes = store.get(oid)?;
     let Some(range) = range else {
         return Ok(Reply::new(200, bytes)
             .header("content-type", "application/octet-stream")
-            .header("etag", format!("\"{}\"", oid.to_hex()))
+            .header("etag", etag)
+            .header("cache-control", "public, max-age=31536000, immutable")
             .header("accept-ranges", "bytes"));
     };
 
@@ -947,7 +1060,8 @@ fn get(store: &Store, oid: Oid, range: Option<&str>) -> Result<Reply, Error> {
     let body = bytes[start as usize..=end as usize].to_vec();
     Ok(Reply::new(206, body)
         .header("content-type", "application/octet-stream")
-        .header("etag", format!("\"{}\"", oid.to_hex()))
+        .header("etag", etag)
+        .header("cache-control", "public, max-age=31536000, immutable")
         .header("accept-ranges", "bytes")
         .header(
             "content-range",
@@ -955,22 +1069,34 @@ fn get(store: &Store, oid: Oid, range: Option<&str>) -> Result<Reply, Error> {
         ))
 }
 
-fn head_reply(store: &Store, oid: Oid) -> Result<Reply, Error> {
+fn head_reply(
+    store: &Store,
+    oid: Oid,
+    if_none_match: Option<&str>,
+    etag: &str,
+) -> Result<Reply, Error> {
+    if if_none_match.is_some_and(|value| value == etag || value == oid.to_hex()) {
+        return Ok(Reply::new(304, Vec::new())
+            .header("etag", etag)
+            .header("cache-control", "public, max-age=31536000, immutable"));
+    }
     if store.has(oid) {
         let length = store.size(oid)?;
         Ok(Reply::new(200, Vec::new())
-            .header("etag", format!("\"{}\"", oid.to_hex()))
+            .header("etag", etag)
+            .header("cache-control", "public, max-age=31536000, immutable")
             .header("accept-ranges", "bytes")
             .declared(length))
     } else {
         let partial = store.partial_offset(oid)?;
         Ok(Reply::new(404, Vec::new())
             .header("x-partial-length", partial.to_string())
+            .header("cache-control", "no-store")
             .declared(0))
     }
 }
 
-fn read_head(reader: &mut BufReader<TcpStream>) -> Result<Vec<u8>, Error> {
+fn read_head<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -989,7 +1115,7 @@ fn read_head(reader: &mut BufReader<TcpStream>) -> Result<Vec<u8>, Error> {
     }
 }
 
-fn read_body(reader: &mut BufReader<TcpStream>, head: &RequestHead) -> Result<Vec<u8>, Error> {
+fn read_body<R: BufRead>(reader: &mut R, head: &RequestHead) -> Result<Vec<u8>, Error> {
     let length = head
         .content_length
         .ok_or_else(|| Error::Malformed("content-length is missing".to_string()))?;
@@ -1032,15 +1158,18 @@ fn store_error_reply(error: &StoreError) -> Reply {
 }
 
 fn error_reply(status: u16, message: &str) -> Reply {
-    Reply::new(status, message.as_bytes().to_vec()).header("content-type", "text/plain")
+    Reply::new(status, message.as_bytes().to_vec())
+        .header("content-type", "text/plain")
+        .header("cache-control", "no-store")
 }
 
-fn write_reply(stream: &mut TcpStream, reply: Reply) -> Result<(), Error> {
+fn write_reply<W: Write>(stream: &mut W, reply: Reply) -> Result<(), Error> {
     let reason = match reply.status {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
         206 => "Partial Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         404 => "Not Found",
         409 => "Conflict",
@@ -1064,9 +1193,37 @@ fn write_reply(stream: &mut TcpStream, reply: Reply) -> Result<(), Error> {
     Ok(())
 }
 
+trait ReadWrite: Read + Write {}
+impl<T: Read + Write> ReadWrite for T {}
+
+fn server_config(certificate: &Path, key: &Path) -> Result<ServerConfig, Error> {
+    let certificates = read_certificates(certificate)?;
+    let key = PrivateKeyDer::from_pem_file(key)?;
+    Ok(ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certificates, key)?)
+}
+
+fn client_config(root_certificate: &Path) -> Result<ClientConfig, Error> {
+    let mut roots = RootCertStore::empty();
+    for certificate in read_certificates(root_certificate)? {
+        roots
+            .add(certificate)
+            .map_err(|_| Error::TlsConfig("the root certificate is not usable".to_string()))?;
+    }
+    Ok(ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth())
+}
+
+fn read_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, Error> {
+    Ok(CertificateDer::pem_file_iter(path)?.collect::<Result<Vec<_>, _>>()?)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
+    use std::path::PathBuf;
 
     use etymon_auth::{Authority, Principal, Scope};
     use etymon_core::hash::{encode_object, hash_payload};
@@ -1087,7 +1244,23 @@ mod tests {
             .as_secs() as i64
     }
 
+    fn certificate() -> (PathBuf, PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let generated =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("certificate");
+        let certificate = dir.path().join("cert.pem");
+        let key = dir.path().join("key.pem");
+        std::fs::write(&certificate, generated.cert.pem()).expect("certificate");
+        std::fs::write(&key, generated.key_pair.serialize_pem()).expect("key");
+        (certificate, key, dir)
+    }
+
     fn raw(addr: SocketAddr, request: &[u8]) -> (u16, Vec<u8>) {
+        let (status, body, _) = raw_with_head(addr, request);
+        (status, body)
+    }
+
+    fn raw_with_head(addr: SocketAddr, request: &[u8]) -> (u16, Vec<u8>, String) {
         let mut stream = TcpStream::connect(addr).expect("connect");
         stream.write_all(request).expect("write");
         let mut response = Vec::new();
@@ -1096,14 +1269,14 @@ mod tests {
             .windows(4)
             .position(|window| window == b"\r\n\r\n")
             .expect("head end");
-        let head = String::from_utf8_lossy(&response[..split]);
+        let head = String::from_utf8_lossy(&response[..split]).into_owned();
         let status = head
             .lines()
             .next()
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|value| value.parse().ok())
             .expect("status");
-        (status, response[split + 4..].to_vec())
+        (status, response[split + 4..].to_vec(), head)
     }
 
     #[test]
@@ -1131,37 +1304,105 @@ mod tests {
     fn an_authorized_server_checks_scopes_before_touching_the_store() {
         let dir = tempfile::tempdir().expect("tempdir");
         let authority = Authority::new([5; 32]);
-        let mut server =
-            Server::bind_authorized(Store::open(dir.path()), "127.0.0.1:0", authority.clone())
-                .expect("bind");
+        let (certificate, key, _certs) = certificate();
+        let mut server = Server::bind_authorized_tls(
+            Store::open(dir.path()),
+            "127.0.0.1:0",
+            authority.clone(),
+            &certificate,
+            &key,
+        )
+        .expect("bind");
         let (oid, bytes) = blob(b"authorized object\n");
-        let anonymous = Client::new(server.addr());
+        let anonymous = Client::new(server.addr())
+            .with_tls(&certificate, "localhost")
+            .expect("tls");
         assert!(matches!(
             anonymous.get(oid),
             Err(Error::Status { status: 401, .. })
         ));
 
-        let reader = Client::new(server.addr()).with_token(
-            authority
-                .issue(&Principal::new("reader", [Scope::Read]), 60, now())
-                .expect("token"),
-        );
+        let reader = Client::new(server.addr())
+            .with_tls(&certificate, "localhost")
+            .expect("tls")
+            .with_token(
+                authority
+                    .issue(&Principal::new("reader", [Scope::Read]), 60, now())
+                    .expect("token"),
+            );
         assert!(matches!(
             reader.get(oid),
             Err(Error::Status { status: 404, .. })
         ));
 
-        let writer = Client::new(server.addr()).with_token(
-            authority
-                .issue(&Principal::new("writer", [Scope::Append]), 60, now())
-                .expect("token"),
-        );
+        let writer = Client::new(server.addr())
+            .with_tls(&certificate, "localhost")
+            .expect("tls")
+            .with_token(
+                authority
+                    .issue(&Principal::new("writer", [Scope::Append]), 60, now())
+                    .expect("token"),
+            );
         writer.put(oid, &bytes).expect("put");
         assert!(matches!(
             writer.get(oid),
             Err(Error::Status { status: 401, .. })
         ));
         assert_eq!(reader.get(oid).expect("read"), bytes);
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_bearer_token_over_plaintext_is_refused_and_not_cached() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let authority = Authority::new([6; 32]);
+        let mut server =
+            Server::bind_authorized(Store::open(dir.path()), "127.0.0.1:0", authority.clone())
+                .expect("bind");
+        let token = authority
+            .issue(&Principal::new("reader", [Scope::Read]), 60, now())
+            .expect("token");
+        let (oid, _) = blob(b"plaintext\n");
+        let request = format!(
+            "GET /objects/{} HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",
+            oid.to_hex()
+        );
+        let (status, _, head) = raw_with_head(server.addr(), request.as_bytes());
+        assert_eq!(status, 401);
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("cache-control: no-store")
+        );
+        server.shutdown();
+    }
+
+    #[test]
+    fn immutable_objects_are_cached_and_conditional_get_is_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let (oid, bytes) = blob(b"cacheable\n");
+        client.put(oid, &bytes).expect("put");
+
+        let fresh = client.request(Method::Get, oid, &[], &[]).expect("get");
+        assert_eq!(fresh.status, 200);
+        assert_eq!(
+            fresh.header("cache-control"),
+            Some("public, max-age=31536000, immutable")
+        );
+        let etag = fresh.header("etag").expect("etag").to_string();
+        assert_eq!(etag, format!("\"{}\"", oid.to_hex()));
+
+        let conditional = client
+            .request(
+                Method::Get,
+                oid,
+                &[("if-none-match".to_string(), etag)],
+                &[],
+            )
+            .expect("conditional");
+        assert_eq!(conditional.status, 304);
+        assert!(conditional.body.is_empty());
         server.shutdown();
     }
 
