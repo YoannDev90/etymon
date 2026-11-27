@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use etymon_core::oid::Oid;
 use etymon_core::tree::EntryMode;
-use etymon_storage::atomic_write_relaxed;
+use etymon_storage::{CloneKind, CloneMode, atomic_write_relaxed};
 
 use crate::Error;
 use crate::worktree::{ObjectStore, flatten};
@@ -28,12 +28,22 @@ pub struct Stats {
     pub symlinks: u64,
     /// Bytes written for regular files.
     pub bytes: u64,
+    /// Files materialised with a reflink.
+    pub reflinks: u64,
+    /// Files materialised with a kernel range copy.
+    pub range_copies: u64,
+    /// Files written from a userspace buffer.
+    pub copies: u64,
 }
 
 /// Writes the tree `root` into `target`.
 pub fn materialize(root: Oid, target: &Path, store: &dyn ObjectStore) -> Result<Stats, Error> {
     let mut stats = Stats::default();
-    write_tree(root, target, store, &mut stats)?;
+    fs::create_dir_all(target)?;
+    let mode = CloneMode::from_env().unwrap_or_else(|| {
+        etymon_storage::filesystem(target).map_or(CloneMode::Auto, CloneMode::for_filesystem)
+    });
+    write_tree(root, target, store, mode, &mut stats)?;
     Ok(stats)
 }
 
@@ -41,6 +51,7 @@ fn write_tree(
     root: Oid,
     directory: &Path,
     store: &dyn ObjectStore,
+    clone_mode: CloneMode,
     stats: &mut Stats,
 ) -> Result<(), Error> {
     fs::create_dir_all(directory)?;
@@ -50,7 +61,7 @@ fn write_tree(
         match entry.mode {
             EntryMode::Tree => {
                 stats.directories += 1;
-                write_tree(entry.oid, &path, store, stats)?;
+                write_tree(entry.oid, &path, store, clone_mode, stats)?;
             }
             EntryMode::Symlink => {
                 let link_target = PathBuf::from(OsStr::from_bytes(&store.read_blob(entry.oid)?));
@@ -62,11 +73,18 @@ fn write_tree(
             }
             EntryMode::Gitlink => return Err(Error::UnsupportedMode(EntryMode::Gitlink)),
             mode => {
-                let written = match store.clone_blob(entry.oid, &path)? {
-                    Some(length) => length,
+                let written = match store.clone_blob_with(entry.oid, &path, clone_mode)? {
+                    Some((kind, length)) => {
+                        match kind {
+                            CloneKind::Reflink => stats.reflinks += 1,
+                            CloneKind::CopyFileRange => stats.range_copies += 1,
+                        }
+                        length
+                    }
                     None => {
                         let content = store.read_blob(entry.oid)?;
                         atomic_write_relaxed(&path, &content)?;
+                        stats.copies += 1;
                         content.len() as u64
                     }
                 };

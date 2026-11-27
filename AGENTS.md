@@ -81,8 +81,12 @@ authorization, and `etymon gc` roots.
   deletes only marker and state, and releases recorded lease/claim tokens.
   `ETYMON_WORKSPACE_MAX` bounds active workspaces per `ETYMON_AGENT`.
 - Materialization clones the object payload with `FICLONERANGE`, then
-  `copy_file_range`, then a plain write. The clone shares the immutable object;
-  mutating the working file is COW. `ObjectStore::clone_blob` is the fallback hook.
+  `copy_file_range`, then a plain write. `ETYMON_MATERIALIZE` forces a path for a
+  benchmark. `filesystem` names the target with `statfs`; `Stats` counts reflink,
+  range and plain files. `ObjectStore::clone_blob` is the fallback hook.
+- `Workspace::create` writes the marker before the state, and `list` keeps a state
+  directory without a state for `CREATING_GRACE` seconds. `enforce_limit` removes
+  stale workspaces without `--force`, so a concurrent creation wins a race.
 - Log schema: `entry: 1` plus the operation names. A new field needs a new
   operation name or entry version; an older reader refuses what it does not know,
   so readers upgrade before the writer. `docs/FORMAT.md` section 13 is normative.

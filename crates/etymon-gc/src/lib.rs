@@ -384,6 +384,7 @@ fn insert_entry_roots(roots: &mut BTreeSet<Oid>, entry: &Entry) {
                 insert(roots, *old);
                 insert(roots, *new);
             }
+            Operation::PolicySet { .. } => {}
         }
     }
 }

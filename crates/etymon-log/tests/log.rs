@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 
 use etymon_core::oid::Oid;
-use etymon_log::{Entry, Error, Id128, Log, Operation, State};
+use etymon_log::{Entry, Error, Id128, Log, Operation, Snapshot, State};
 
 fn oid(byte: u8) -> Oid {
     Oid::from_bytes([byte; 32])
@@ -67,6 +67,10 @@ fn operations_round_trip() {
         created(9),
         sealed(9, 8),
         ref_update("refs/tags/v1", oid(4), Oid::ZERO),
+        Operation::PolicySet {
+            key: "scope.read".to_string(),
+            value: "reader".to_string(),
+        },
     ] {
         let line = operation.encode();
         assert_eq!(Operation::parse(&line).expect("parse"), operation);
@@ -329,4 +333,145 @@ fn an_operation_with_an_extra_field_is_malformed() {
         Entry::decode(extra.as_bytes()),
         Err(Error::MalformedOperation(_))
     ));
+}
+
+#[test]
+fn policy_and_attribution_are_part_of_the_state_hash() {
+    let mut first = State::default();
+    first
+        .apply(&entry(
+            1,
+            vec![
+                created(1),
+                Operation::PolicySet {
+                    key: "scope.read".to_string(),
+                    value: "reader".to_string(),
+                },
+            ],
+        ))
+        .expect("apply");
+    assert_eq!(
+        first.policy.get("scope.read").map(String::as_str),
+        Some("reader")
+    );
+    assert_eq!(
+        first.attribution.get(&id(1)).map(String::as_str),
+        Some("agent-1")
+    );
+
+    let mut other = first.clone();
+    other
+        .apply(&entry(
+            2,
+            vec![Operation::PolicySet {
+                key: "scope.read".to_string(),
+                value: "writer".to_string(),
+            }],
+        ))
+        .expect("apply");
+    assert_ne!(first.hash(), other.hash());
+}
+
+#[test]
+fn a_snapshot_plus_its_tail_matches_the_full_replay() {
+    let operations = [
+        vec![created(1)],
+        vec![ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+        vec![
+            sealed(1, 1),
+            Operation::PolicySet {
+                key: "scope.read".to_string(),
+                value: "reader".to_string(),
+            },
+        ],
+        vec![created(2), ref_update("refs/heads/main", oid(1), oid(2))],
+    ];
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    let mut entries = Vec::new();
+    for (index, ops) in operations.iter().enumerate() {
+        let entry = entry(index as u64 + 1, ops.clone());
+        log.append(entry.clone()).expect("append");
+        entries.push(entry);
+    }
+    let prefix = {
+        let mut state = State::default();
+        for entry in &entries[..2] {
+            state.apply(entry).expect("prefix");
+        }
+        state
+    };
+    let snapshot = Snapshot::capture(&prefix);
+    let decoded = Snapshot::decode(&snapshot.encode()).expect("decode");
+    let replay = decoded.replay(&entries[2..]).expect("tail");
+    assert_eq!(replay.hash(), log.state().hash());
+    assert_eq!(replay, *log.state());
+
+    let mut corrupt = snapshot.encode();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 1;
+    assert!(matches!(
+        Snapshot::decode(&corrupt),
+        Err(Error::SnapshotChecksum)
+    ));
+    assert!(matches!(
+        Snapshot::decode(&snapshot.encode()[..10]),
+        Err(Error::CorruptSnapshot(_))
+    ));
+}
+
+#[test]
+fn a_policy_value_cannot_break_the_line_grammar() {
+    for line in [
+        "op: policy.set key=scope value=has space",
+        "op: policy.set key= value=reader",
+        "op: policy.set key=scope.read value=",
+        "op: policy.set key=scope value=a=b",
+    ] {
+        assert!(
+            matches!(
+                Operation::parse(line),
+                Err(Error::MalformedOperation(_)) | Err(Error::InvalidPolicy(_))
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn the_state_hash_is_stable() {
+    let mut state = State::default();
+    state
+        .apply(&entry(
+            1,
+            vec![
+                created(1),
+                ref_update("refs/heads/main", Oid::ZERO, oid(1)),
+                Operation::PolicySet {
+                    key: "scope.read".to_string(),
+                    value: "reader".to_string(),
+                },
+            ],
+        ))
+        .expect("apply");
+    state
+        .apply(&entry(
+            2,
+            vec![
+                sealed(1, 2),
+                ref_update("refs/heads/main", oid(1), oid(2)),
+                ref_update("refs/etymon/gc/01", Oid::ZERO, oid(3)),
+            ],
+        ))
+        .expect("apply");
+    let hex: String = state
+        .hash()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "7ac6d1be8f391f92775c04186fc44ff337004761515e5207fbfc043d4c912061"
+    );
 }

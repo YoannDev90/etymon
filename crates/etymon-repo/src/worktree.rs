@@ -14,6 +14,7 @@ use std::path::Path;
 use etymon_core::oid::Oid;
 use etymon_core::tree::{EntryMode, Tree};
 use etymon_odb::ObjectDb;
+use etymon_storage::{CloneKind, CloneMode};
 
 use crate::Error;
 use crate::index::{DirStamp, Index};
@@ -66,9 +67,20 @@ pub trait ObjectStore {
     /// Reads a blob.
     fn read_blob(&self, oid: Oid) -> Result<Vec<u8>, Error>;
     /// Materialises a blob from the store without a userspace copy, when the
-    /// backend can. Returns the number of bytes written, or `None` to fall back.
-    fn clone_blob(&self, _oid: Oid, _target: &Path) -> Result<Option<u64>, Error> {
+    /// backend can. Returns the kind and number of bytes written, or `None` to
+    /// fall back to a plain write.
+    fn clone_blob(&self, _oid: Oid, _target: &Path) -> Result<Option<(CloneKind, u64)>, Error> {
         Ok(None)
+    }
+
+    /// Materialises a blob using a chosen path.
+    fn clone_blob_with(
+        &self,
+        oid: Oid,
+        target: &Path,
+        _mode: CloneMode,
+    ) -> Result<Option<(CloneKind, u64)>, Error> {
+        self.clone_blob(oid, target)
     }
 }
 
@@ -101,12 +113,25 @@ impl ObjectStore for ObjectDb {
         }
     }
 
-    fn clone_blob(&self, oid: Oid, target: &Path) -> Result<Option<u64>, Error> {
+    fn clone_blob(&self, oid: Oid, target: &Path) -> Result<Option<(CloneKind, u64)>, Error> {
         let (kind, source, offset, length) = self.payload_span(oid)?;
         if kind != etymon_core::object::ObjectType::Blob {
             return Err(Error::NotABlob(oid));
         }
-        Ok(etymon_storage::clone_file_range(target, &source, offset, length)?.map(|_| length))
+        let mode =
+            std::env::var("ETYMON_MATERIALIZE")
+                .ok()
+                .as_deref()
+                .map_or(CloneMode::Auto, |value| match value {
+                    "reflink" => CloneMode::Reflink,
+                    "copy_file_range" | "range" => CloneMode::CopyFileRange,
+                    "copy" | "plain" => CloneMode::Copy,
+                    _ => CloneMode::Auto,
+                });
+        Ok(
+            etymon_storage::clone_file_range_with(mode, target, &source, offset, length)?
+                .map(|kind| (kind, length)),
+        )
     }
 }
 

@@ -31,6 +31,13 @@ pub enum Operation {
         /// New value.
         new: Oid,
     },
+    /// A policy value was set or replaced.
+    PolicySet {
+        /// Policy key, such as `scope.read`.
+        key: String,
+        /// Policy value.
+        value: String,
+    },
 }
 
 impl Operation {
@@ -38,6 +45,7 @@ impl Operation {
     pub fn validate(&self) -> Result<(), Error> {
         match self {
             Operation::RefUpdated { name, .. } => validate_ref_name(name),
+            Operation::PolicySet { key, value } => crate::validate_policy(key, value),
             _ => Ok(()),
         }
     }
@@ -54,6 +62,9 @@ impl Operation {
             }
             Operation::RefUpdated { name, old, new } => {
                 format!("op: ref.updated name={name} old={old} new={new}")
+            }
+            Operation::PolicySet { key, value } => {
+                format!("op: policy.set key={key} value={value}")
             }
         }
     }
@@ -91,6 +102,14 @@ impl Operation {
                     name: values[0].to_string(),
                     old: Oid::from_hex(values[1])?,
                     new: Oid::from_hex(values[2])?,
+                })
+            }
+            "policy.set" => {
+                let values = expect(&fields, &["key", "value"], line)?;
+                crate::validate_policy(values[0], values[1])?;
+                Ok(Operation::PolicySet {
+                    key: values[0].to_string(),
+                    value: values[1].to_string(),
                 })
             }
             other => Err(Error::UnknownOperation(other.to_string())),

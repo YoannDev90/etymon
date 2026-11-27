@@ -253,11 +253,17 @@ merge.
   deletions, held client-side and persisted atomically. It is already the delta
   against the base: the tree is folded from it only at seal time, and conflict
   markers are rendered at materialisation, never stored.
-- **Materialization.** The object payload is cloned with `FICLONERANGE`, then
-  `copy_file_range`, then a plain write. The clone reads only the object header
-  and shares the immutable payload; mutating the working file triggers COW.
-  `btrfs` subvolumes and `overlayfs` are deferred until a measured need appears,
-  and the backend is recorded with every benchmark.
+- **Materialization.** `etymon-storage::filesystem` names the target filesystem
+  with `statfs` (btrfs, XFS, overlayfs, ext4, tmpfs, ZFS, F2FS, other). Auto tries
+  `FICLONERANGE` on the object payload, then `copy_file_range`, then a plain
+  write; `ETYMON_MATERIALIZE=reflink|copy_file_range|copy` forces one path for a
+  benchmark or a fallback. The clone reads only the object header and shares the
+  immutable payload, so mutating the working file triggers COW. btrfs and
+  reflink-enabled XFS therefore use reflink without a mount; overlayfs uses the
+  upper layer's capability. btrfs subvolumes and overlayfs mounts are deferred:
+  both need a pre-materialised lower directory and mount privileges, and neither
+  is needed to get COW from a reflink. Every benchmark records the filesystem and
+  the backend counts.
 - **Lazy fetch.** The base tree is fetched on demand and in batches.
 - **Early conflict detection.** At write time, from leases and from the semantic
   graph, not at merge time.

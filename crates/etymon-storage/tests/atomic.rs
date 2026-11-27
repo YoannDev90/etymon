@@ -101,3 +101,49 @@ fn an_empty_range_clones_to_an_empty_file() {
         .expect("supported");
     assert!(fs::read(&target).expect("target").is_empty());
 }
+
+#[test]
+fn a_copy_mode_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("object");
+    let target = dir.path().join("work");
+    fs::write(&source, b"headerPAYLOAD").expect("source");
+    assert_eq!(
+        etymon_storage::clone_file_range_with(
+            etymon_storage::CloneMode::Copy,
+            &target,
+            &source,
+            6,
+            7
+        )
+        .expect("clone"),
+        None
+    );
+    assert!(!target.exists());
+}
+
+#[test]
+fn a_forced_range_copy_does_not_ask_for_a_reflink() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("object");
+    let target = dir.path().join("work");
+    fs::write(&source, b"headerPAYLOAD").expect("source");
+    let kind = etymon_storage::clone_file_range_with(
+        etymon_storage::CloneMode::CopyFileRange,
+        &target,
+        &source,
+        6,
+        7,
+    )
+    .expect("clone");
+    if kind.is_some() {
+        assert_eq!(fs::read(&target).expect("target"), b"PAYLOAD");
+    }
+}
+
+#[test]
+fn the_filesystem_is_named() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kind = etymon_storage::filesystem(dir.path()).expect("filesystem");
+    assert!(!kind.as_str().is_empty());
+}

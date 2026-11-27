@@ -162,14 +162,16 @@ fixed per operation type. Oids are hex. Example:
 ```
 op: change.created change=0192f0c1a2b3c4d5e6f708192a3b4c5d base=ab12...
 op: ref.updated name=refs/heads/main old=cd34... new=ef56...
+op: policy.set key=scope.read value=reader
 ```
 
 A log entry is valid only if every operation in it is understood by the reader;
-unknown operations are never skipped.
+unknown operations are never skipped. `policy.set` keys and values are non-empty,
+at most 256 and 4096 bytes, and contain no whitespace, control character or `=`.
 
 #### 6.3.1 Operations
 
-Version 1 defines three operations. Fields appear in the order below, all
+Version 1 defines four operations. Fields appear in the order below, all
 required, `=` separated, no quoting and no spaces inside a value.
 
 | operation         | fields                        | meaning                              |
@@ -177,6 +179,7 @@ required, `=` separated, no quoting and no spaces inside a value.
 | `change.created`  | `change`, `base`              | a change was born from `base`        |
 | `change.sealed`   | `change`, `commit`            | the change was resolved into a commit |
 | `ref.updated`     | `name`, `old`, `new`          | compare-and-swap on a ref            |
+| `policy.set`      | `key`, `value`                | set a policy value                   |
 
 `base`, `old` and `new` use the all-zero oid to mean "absent". A `ref.updated`
 whose `old` does not match the current value is rejected: refs move by
@@ -309,7 +312,25 @@ The format makes these v1 scope choices:
 - The snapshot format is not part of v1 yet; it is defined by the snapshot work
   tracked separately.
 
-## 13. Log schema versions and migration
+## 13. State snapshots
+
+A snapshot is a bootstrap aid, not a log entry. Its body is canonical binary:
+magic `etymon-snapshot`, version `1`, then the state at a sequence number. The
+state carries the sequence, the leader epoch, every ref (including
+`refs/etymon/gc/*`), every change with its base, sealed commit and creator, and
+every policy value, each in sorted order. Counts and lengths are unsigned
+little-endian `u64`; a string is its byte length followed by UTF-8; an oid is 32
+bytes and an identifier 16. A sealed change carries flag `1` and its commit, an
+unsealed one flag `0`. A 32-byte BLAKE3 checksum follows the body. Decoding
+rejects a bad magic, an unknown version, a bad checksum, a duplicate key, a
+non-canonical string and trailing bytes.
+
+A snapshot plus the log entries after its sequence must replay to exactly the
+state of the full log; the state hash is the comparison. The snapshot is written
+before the covered prefix is removed, and the tail is kept until the snapshot is
+durable. Compaction and bootstrap policy remain #7.
+
+## 14. Log schema versions and migration
 
 A log entry is `entry: 1`. That version covers the header fields and the operation
 grammar. A reader accepts only the versions it knows: an entry with `entry: 2` is

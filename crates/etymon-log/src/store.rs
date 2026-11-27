@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use etymon_core::varint;
 
-use crate::{Entry, Error, State};
+use crate::{Entry, Error, Snapshot, State};
 
 /// Checksum length in bytes.
 const CHECKSUM_LEN: usize = 8;
@@ -151,6 +151,12 @@ impl Log {
     #[must_use]
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// Captures the state at the current sequence, for a snapshot plus tail.
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot::capture(&self.state)
     }
 
     /// Appends an entry, then applies it. An invalid entry writes nothing.

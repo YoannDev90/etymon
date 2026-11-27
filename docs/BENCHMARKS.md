@@ -40,12 +40,25 @@ Two shapes were measured:
 
 ## Workspace materialization
 
-The backend is recorded with the number: ext4 has no reflink, so
-`FICLONERANGE` returns `EOPNOTSUPP` and the kernel `copy_file_range` path is used.
-A btrfs or XFS run would report `reflink` instead. The shape to measure is the
-synthetic repository above, checking out into a fresh directory, with cold and
-warm object caches. No number is quoted here yet because no reflink filesystem has
-been measured on this machine.
+Measured 2026-11-27 on one ext4 volume (`/dev/nvme0n2`), release build, 204 files
+and 188153 bytes from `benches/generate.sh`. Five runs per line; `best` and `mean`
+are milliseconds. `benches/workspace.sh` prints the filesystem and the backend it
+used, so a run on another filesystem cannot be mistaken for this one.
+
+| Operation | Backend | Best | Mean |
+|---|---|---|---|
+| `checkout`, auto | `copy_file_range` ×204 | 24 ms | 24 ms |
+| `checkout`, forced range | `copy_file_range` ×204 | 23 ms | 23 ms |
+| `checkout`, plain | userspace copy ×204 | 24 ms | 25 ms |
+| `status` | — | 6 ms | 6 ms |
+| 100 concurrent `checkout` | `copy_file_range` | — | 697 ms total |
+
+The ext4 volume has no reflink: detection picks `copy_file_range` directly, and
+`FICLONERANGE` would return `EOPNOTSUPP` if it were tried. A btrfs or reflink-enabled XFS run would
+report `reflink` and share blocks with the immutable object. The 10 ms creation
+target has not been measured on a COW filesystem: this sandbox has no loop device
+and no btrfs mount, so a reflink run is not quoted. The 100 concurrent creations
+completed without a global lock and without losing a workspace state.
 
 ## What the numbers say
 

@@ -115,15 +115,16 @@ are all closed; what remains is design detail to settle as the code lands.
 
 - [ ] Log granularity: one global log, or per-branch shards? What ordering
       guarantee does a client get?
-- [x] Determinism proof: `State::hash` hashes the replayed state canonically and
-      tests compare it after replay. Versioned operation schemas and the migration
-      story are tracked in #13.
+- [x] Determinism proof: `State::hash` hashes sequence, epoch, refs (including GC
+      epoch refs), changes, change attribution and policy canonically. Tests compare
+      a full replay, a second replay and a snapshot plus its tail.
 - [x] Log schema migration: `entry: 1` and the operation names are the schema. A
       new field needs a new operation name or entry version, never an extra field
       on an old operation. Old entries replay unchanged; a newer entry is refused
       by an older build. `docs/FORMAT.md` records the rule.
-- [ ] Compaction: snapshot format, when to compact, how a new node bootstraps from
-      a snapshot plus a log tail.
+- [x] Snapshot format: canonical binary state, BLAKE3 checksum, version 1, and
+      `Snapshot::replay` over the tail. When to compact and how a node bootstraps
+      in production remain #7.
 - [x] Lease TTL, renewal and backoff: TTLs are clamped to `1..=MAX_TTL`, renewal
       extends from the daemon's monotonic `Instant`, and an old leader epoch drops
       every token. A client that loses the daemon backs off from 50 ms to 5 s and
@@ -219,7 +220,7 @@ are all closed; what remains is design detail to settle as the code lands.
 
 - [ ] Chaos framework: how do we inject partitions, pauses, crashes and clock
       skew?
-- [ ] Determinism testing: replay a log and compare state hashes.
+- [x] Determinism testing: replay a log and compare state hashes; snapshot plus tail.
 - [ ] Fuzzing targets: which decoders and which protocol surfaces?
 - [ ] Corpora: which repositories, which sizes, which baselines.
 - [ ] Do we keep a corpus of imported repositories in CI, and how large can it

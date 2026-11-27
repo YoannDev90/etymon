@@ -397,3 +397,28 @@ fn mutating_a_materialized_file_does_not_touch_the_object() {
         b"one\n".to_vec()
     );
 }
+
+#[test]
+fn concurrent_creations_do_not_remove_each_others_state() {
+    let (_dir, repo, commit) = setup();
+    let mut handles = Vec::new();
+    for index in 0..16 {
+        let repo = repo.clone();
+        handles.push(std::thread::spawn(move || {
+            let root = repo.root().join(format!("concurrent-{index}"));
+            Workspace::create(&repo, &root, commit, "refs/heads/main").expect("create");
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("join");
+    }
+
+    let found = etymon_workspace::list(&repo, 0).expect("list");
+    assert_eq!(found.len(), 16);
+    assert!(found.iter().all(|info| !info.stale));
+    for info in found {
+        let root = info.root.expect("root");
+        let workspace = Workspace::find(&root).expect("find").expect("workspace");
+        assert_eq!(workspace.base(), commit);
+    }
+}

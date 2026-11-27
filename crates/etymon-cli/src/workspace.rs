@@ -88,7 +88,8 @@ fn remove(raw: &str, force: bool) -> Result<()> {
 pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
     let repo = discover()?;
     let _gc = repo.lock_gc_shared()?;
-    enforce_limit(&repo, &agent_from_env(), ttl_from_env(), max_from_env())?;
+    enforce_limit(&repo, &agent_from_env(), ttl_from_env(), max_from_env())
+        .context("enforce workspace limit")?;
     let (commit_oid, branch) = resolve(&repo, reference)?;
 
     let Object::Commit(commit) = repo.read_object(commit_oid)? else {
@@ -96,17 +97,24 @@ pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
     };
 
     ensure_empty(directory)?;
-    let stats = materialize(commit.tree, directory, repo.objects())?;
-    Workspace::create(&repo, directory, commit_oid, &branch)?;
+    let stats = materialize(commit.tree, directory, repo.objects())
+        .with_context(|| format!("materialize {}", directory.display()))?;
+    Workspace::create(&repo, directory, commit_oid, &branch)
+        .with_context(|| format!("create workspace in {}", directory.display()))?;
 
+    let filesystem = etymon_storage::filesystem(directory).map_or("unknown", |kind| kind.as_str());
     println!(
-        "checked out {} into {}: {} files, {} directories, {} symlinks, {} bytes",
+        "checked out {} into {}: {} files, {} directories, {} symlinks, {} bytes \
+         ({} reflink, {} range, {} copy on {filesystem})",
         &commit_oid.to_hex()[..16],
         directory.display(),
         stats.files,
         stats.directories,
         stats.symlinks,
-        stats.bytes
+        stats.bytes,
+        stats.reflinks,
+        stats.range_copies,
+        stats.copies
     );
     Ok(())
 }

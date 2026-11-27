@@ -25,18 +25,23 @@ pub struct State {
     pub sequence: u64,
     /// Current leader epoch.
     pub epoch: u64,
-    /// Branch and tag tips.
+    /// Branch and tag tips, including GC epoch refs.
     pub refs: BTreeMap<String, Oid>,
     /// Known changes.
     pub changes: BTreeMap<ChangeId, ChangeState>,
+    /// Principal that created each change.
+    pub attribution: BTreeMap<ChangeId, String>,
+    /// Policy values set by the log.
+    pub policy: BTreeMap<String, String>,
 }
 
 impl State {
     /// Hashes the state canonically, for deterministic replay checks.
     ///
-    /// The hash covers the sequence, the leader epoch, every ref and every
-    /// change, in their sorted map order. It is not an object id: it names a
-    /// state, not a stored object.
+    /// The hash covers the sequence, the leader epoch, every ref (including GC
+    /// epoch refs), every change, each change's creator and every policy value,
+    /// in their sorted map order. It is not an object id: it names a state, not a
+    /// stored object.
     #[must_use]
     pub fn hash(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
@@ -64,6 +69,21 @@ impl State {
                     hasher.update(&[0]);
                 }
             }
+        }
+
+        hasher.update(&(self.attribution.len() as u64).to_le_bytes());
+        for (change, actor) in &self.attribution {
+            hasher.update(change.as_bytes());
+            hasher.update(&(actor.len() as u64).to_le_bytes());
+            hasher.update(actor.as_bytes());
+        }
+
+        hasher.update(&(self.policy.len() as u64).to_le_bytes());
+        for (key, value) in &self.policy {
+            hasher.update(&(key.len() as u64).to_le_bytes());
+            hasher.update(key.as_bytes());
+            hasher.update(&(value.len() as u64).to_le_bytes());
+            hasher.update(value.as_bytes());
         }
 
         hasher.finalize().into()
@@ -105,6 +125,7 @@ impl State {
                             sealed: None,
                         },
                     );
+                    self.attribution.insert(*change, entry.actor.clone());
                 }
                 Operation::ChangeSealed { change, commit } => {
                     let state = self
@@ -131,6 +152,10 @@ impl State {
                     } else {
                         self.refs.insert(name.clone(), *new);
                     }
+                }
+                Operation::PolicySet { key, value } => {
+                    crate::validate_policy(key, value)?;
+                    self.policy.insert(key.clone(), value.clone());
                 }
             }
         }

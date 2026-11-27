@@ -1,16 +1,17 @@
 //! The replicated operation log.
 //!
-//! The log carries only what must survive a crash and be agreed: changes, refs
-//! and, later, GC epochs and policy. Leases, workspaces and object writes stay
-//! out of it. Refs are a projection of the log, not files of their own.
+//! The log carries only what must survive a crash and be agreed: changes, refs,
+//! GC epoch refs and policy. Leases, workspaces and object writes stay out of it. Refs are a projection of the log, not files of their own.
 
 mod entry;
 mod id;
+mod snapshot;
 mod state;
 mod store;
 
 pub use entry::{Entry, Operation};
 pub use id::{ChangeId, EntryId, Id128};
+pub use snapshot::Snapshot;
 pub use state::{ChangeState, State};
 pub use store::Log;
 
@@ -46,6 +47,25 @@ pub fn validate_ref_name(name: &str) -> Result<(), Error> {
         if component.is_empty() || component.starts_with('.') || component.ends_with(".lock") {
             return Err(invalid());
         }
+    }
+    Ok(())
+}
+
+/// Validates a policy key and value.
+///
+/// The line grammar has no quoting, so neither side may contain whitespace or a
+/// control character. Keys and values are bounded to keep one entry small.
+pub fn validate_policy(key: &str, value: &str) -> Result<(), Error> {
+    let invalid = || Error::InvalidPolicy(format!("{key}={value}"));
+    if key.is_empty() || value.is_empty() || key.len() > 256 || value.len() > 4096 {
+        return Err(invalid());
+    }
+    if key
+        .chars()
+        .chain(value.chars())
+        .any(|character| character.is_whitespace() || character.is_control() || character == '=')
+    {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -106,6 +126,18 @@ pub enum Error {
     /// A ref name is not in the canonical grammar.
     #[error("invalid ref name {0:?}")]
     InvalidRefName(String),
+    /// A policy key or value is not in the canonical grammar.
+    #[error("invalid policy {0:?}")]
+    InvalidPolicy(String),
+    /// A snapshot is malformed.
+    #[error("corrupt snapshot: {0}")]
+    CorruptSnapshot(&'static str),
+    /// A snapshot checksum does not match its body.
+    #[error("snapshot checksum does not match")]
+    SnapshotChecksum,
+    /// A snapshot version is not supported.
+    #[error("unsupported snapshot version {0}")]
+    UnsupportedSnapshotVersion(u8),
     /// A header block is malformed.
     #[error(transparent)]
     Core(#[from] etymon_core::Error),

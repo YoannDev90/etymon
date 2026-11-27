@@ -225,6 +225,115 @@ pub enum CloneKind {
     CopyFileRange,
 }
 
+/// Which materialisation path to try.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloneMode {
+    /// Reflink, then a kernel range copy.
+    #[default]
+    Auto,
+    /// Only a reflink; `None` when the filesystem cannot share blocks.
+    Reflink,
+    /// Only a kernel range copy.
+    CopyFileRange,
+    /// No clone; the caller writes the bytes.
+    Copy,
+}
+
+/// A filesystem type that changes how a workspace is materialised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filesystem {
+    /// btrfs, where a reflink is the normal copy.
+    Btrfs,
+    /// XFS with reflink enabled.
+    Xfs,
+    /// overlayfs; the upper layer decides whether a reflink works.
+    Overlay,
+    /// ext2, ext3 or ext4, which normally have no reflink.
+    Ext4,
+    /// tmpfs, which has no reflink.
+    Tmpfs,
+    /// ZFS.
+    Zfs,
+    /// F2FS.
+    F2fs,
+    /// Anything else, carrying the raw `statfs` type.
+    Other(i64),
+}
+
+impl CloneMode {
+    /// Reads `ETYMON_MATERIALIZE`, which forces one path for a benchmark.
+    #[must_use]
+    pub fn from_env() -> Option<Self> {
+        match std::env::var("ETYMON_MATERIALIZE").ok()?.as_str() {
+            "reflink" => Some(CloneMode::Reflink),
+            "copy_file_range" | "range" => Some(CloneMode::CopyFileRange),
+            "copy" | "plain" => Some(CloneMode::Copy),
+            _ => None,
+        }
+    }
+
+    /// Chooses a path from the target filesystem before trying anything.
+    ///
+    /// ext4 and tmpfs cannot reflink, so skipping the ioctl saves one failed
+    /// syscall per file. btrfs, XFS and overlayfs try a reflink first; anything
+    /// unknown keeps the full auto fallback.
+    #[must_use]
+    pub fn for_filesystem(filesystem: Filesystem) -> Self {
+        match filesystem {
+            Filesystem::Ext4 | Filesystem::Zfs | Filesystem::F2fs => CloneMode::CopyFileRange,
+            Filesystem::Tmpfs => CloneMode::Copy,
+            Filesystem::Btrfs | Filesystem::Xfs | Filesystem::Overlay | Filesystem::Other(_) => {
+                CloneMode::Auto
+            }
+        }
+    }
+}
+
+impl Filesystem {
+    /// Returns a short name for logs and benchmarks.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Filesystem::Btrfs => "btrfs",
+            Filesystem::Xfs => "xfs",
+            Filesystem::Overlay => "overlayfs",
+            Filesystem::Ext4 => "ext4",
+            Filesystem::Tmpfs => "tmpfs",
+            Filesystem::Zfs => "zfs",
+            Filesystem::F2fs => "f2fs",
+            Filesystem::Other(_) => "other",
+        }
+    }
+}
+
+/// Returns the filesystem that holds `path`.
+pub fn filesystem(path: &Path) -> io::Result<Filesystem> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `path` is a valid C string and `stats` points at writable memory.
+    #[allow(unsafe_code)]
+    let result = unsafe { libc::statfs(path.as_ptr(), stats.as_mut_ptr()) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `statfs` succeeded and initialised the structure.
+    #[allow(unsafe_code)]
+    let kind = unsafe { stats.assume_init() }.f_type;
+    Ok(match kind {
+        0x9123_683E => Filesystem::Btrfs,
+        0x5846_5342 => Filesystem::Xfs,
+        0x794C_7630 => Filesystem::Overlay,
+        0x0000_EF53 => Filesystem::Ext4,
+        0x0102_1994 => Filesystem::Tmpfs,
+        0x2FC1_2FC1 => Filesystem::Zfs,
+        0xF2F5_2010 => Filesystem::F2fs,
+        other => Filesystem::Other(other),
+    })
+}
+
 /// Copies `length` bytes from `source` at `offset` into `path` atomically.
 ///
 /// Tries `FICLONERANGE` first, then `copy_file_range`, then returns `None` so the
@@ -236,6 +345,20 @@ pub fn clone_file_range(
     offset: u64,
     length: u64,
 ) -> io::Result<Option<CloneKind>> {
+    clone_file_range_with(CloneMode::Auto, path, source, offset, length)
+}
+
+/// Copies a range using one materialisation path.
+pub fn clone_file_range_with(
+    mode: CloneMode,
+    path: &Path,
+    source: &Path,
+    offset: u64,
+    length: u64,
+) -> io::Result<Option<CloneKind>> {
+    if mode == CloneMode::Copy {
+        return Ok(None);
+    }
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
     })?;
@@ -243,7 +366,7 @@ pub fn clone_file_range(
 
     let counter = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".etymon-tmp-{}-{counter}", process::id()));
-    let result = clone_into(&tmp, source, offset, length);
+    let result = clone_into(mode, &tmp, source, offset, length);
     match result {
         Ok(Some(kind)) => {
             fs::rename(&tmp, path)?;
@@ -261,6 +384,7 @@ pub fn clone_file_range(
 }
 
 fn clone_into(
+    mode: CloneMode,
     tmp: &Path,
     source: &Path,
     offset: u64,
@@ -269,7 +393,7 @@ fn clone_into(
     let source_file = File::open(source)?;
     let target = File::create(tmp)?;
     if length == 0 {
-        return Ok(Some(CloneKind::Reflink));
+        return Ok(Some(CloneKind::CopyFileRange));
     }
 
     #[repr(C)]
@@ -279,6 +403,10 @@ fn clone_into(
         src_length: u64,
         dest_fd: i64,
         dest_offset: u64,
+    }
+
+    if mode == CloneMode::CopyFileRange {
+        return copy_range(&source_file, &target, offset, length);
     }
 
     // SAFETY: both descriptors are open for the duration of the call and the
@@ -306,7 +434,19 @@ fn clone_into(
     if !unsupported(&error) {
         return Err(error);
     }
+    if mode == CloneMode::Reflink {
+        return Ok(None);
+    }
 
+    copy_range(&source_file, &target, offset, length)
+}
+
+fn copy_range(
+    source: &File,
+    target: &File,
+    offset: u64,
+    length: u64,
+) -> io::Result<Option<CloneKind>> {
     let mut copied = 0u64;
     while copied < length {
         let mut input = i64::try_from(offset + copied).unwrap_or(i64::MAX);
@@ -316,9 +456,9 @@ fn clone_into(
         #[allow(unsafe_code)]
         let written = unsafe {
             libc::copy_file_range(
-                std::os::fd::AsRawFd::as_raw_fd(&source_file),
+                std::os::fd::AsRawFd::as_raw_fd(source),
                 &mut input,
-                std::os::fd::AsRawFd::as_raw_fd(&target),
+                std::os::fd::AsRawFd::as_raw_fd(target),
                 &mut output,
                 (length - copied) as usize,
                 0,

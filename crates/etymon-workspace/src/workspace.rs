@@ -45,6 +45,9 @@ pub const DEFAULT_TTL: u64 = 7 * 24 * 60 * 60;
 /// Default maximum number of active workspaces per agent.
 pub const DEFAULT_MAX: usize = 64;
 
+/// A workspace whose state is still being written is not stale yet.
+const CREATING_GRACE: i64 = 60;
+
 /// One workspace found in the repository state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
@@ -115,14 +118,19 @@ impl Workspace {
         let stats = directory.join("stats");
         let mut overlay = Overlay::new(id, branch, base);
         overlay.agent = agent_from_env();
-        atomic_write(&state, &overlay.encode()?)?;
-        fs::write(directory.join("root"), root.as_os_str().as_bytes())?;
 
+        // The marker goes first: a concurrent `list` sees a live workspace while
+        // the state file is still being written, instead of a stale directory.
         Marker {
             workspace: id,
             repo: repo.root().canonicalize()?,
         }
         .write(&root)?;
+        if let Err(error) = atomic_write(&state, &overlay.encode()?) {
+            let _ = fs::remove_file(root.join(etymon_repo::worktree::MARKER));
+            return Err(error.into());
+        }
+        fs::write(directory.join("root"), root.as_os_str().as_bytes())?;
 
         Ok(Self {
             repo: repo.clone(),
@@ -424,16 +432,24 @@ pub fn list(repo: &Repo, ttl: u64) -> Result<Vec<Info>, Error> {
             info.branch = overlay.branch;
             info.agent = overlay.agent;
         }
+        let mut live = false;
         if let Ok(bytes) = fs::read(state_dir.join("root")) {
             let root = PathBuf::from(OsString::from_vec(bytes));
             if let Ok(Some(marker)) = Marker::read(&root)
                 && marker.workspace == id
             {
                 info.root = Some(root);
-                info.stale = false;
+                live = state.exists();
             }
         }
-        if ttl > 0 && info.last_used < now.saturating_sub(i64::try_from(ttl).unwrap_or(i64::MAX)) {
+        // A directory whose state is missing is either being created or left by
+        // a crash. Keep it for a short grace period, then let cleanup take it.
+        let recent = modified(&state_dir) >= now.saturating_sub(CREATING_GRACE);
+        info.stale = !live && !recent;
+        if live
+            && ttl > 0
+            && info.last_used < now.saturating_sub(i64::try_from(ttl).unwrap_or(i64::MAX))
+        {
             info.stale = true;
         }
         found.push(info);
@@ -469,7 +485,9 @@ pub fn remove(repo: &Repo, id: Id128, force: bool, ttl: u64) -> Result<Info, Err
 pub fn enforce_limit(repo: &Repo, agent: &str, ttl: u64, max: usize) -> Result<(), Error> {
     for info in list(repo, ttl)? {
         if info.stale {
-            remove(repo, info.id, true, ttl)?;
+            // No force: if another process made it live between the list and the
+            // remove, that process wins and this cleanup leaves it alone.
+            let _ = remove(repo, info.id, false, ttl);
         }
     }
     let active = list(repo, ttl)?
