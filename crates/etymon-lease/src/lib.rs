@@ -124,13 +124,27 @@ impl Leases {
         holder: &str,
         ttl: u64,
     ) -> Result<Grant, Error> {
+        self.acquire_at(epoch, name, holder, ttl, Instant::now())
+    }
+
+    /// Takes or extends a lease at an explicit instant.
+    ///
+    /// Tests use this to evaluate the TTL boundary without sleeping.
+    pub fn acquire_at(
+        &mut self,
+        epoch: u64,
+        name: &str,
+        holder: &str,
+        ttl: u64,
+        now: Instant,
+    ) -> Result<Grant, Error> {
         self.check_epoch(epoch)?;
-        self.prune();
+        self.prune_at(now);
         let ttl = ttl.clamp(1, MAX_TTL);
 
         match self.held.get_mut(name) {
             Some(lease) if lease.holder == holder => {
-                lease.expires = Instant::now() + Duration::from_secs(ttl);
+                lease.expires = now + Duration::from_secs(ttl);
                 Ok(Grant {
                     token: lease.token.clone(),
                     ttl,
@@ -146,7 +160,7 @@ impl Leases {
                     Lease {
                         holder: holder.to_string(),
                         token: token.clone(),
-                        expires: Instant::now() + Duration::from_secs(ttl),
+                        expires: now + Duration::from_secs(ttl),
                     },
                 );
                 Ok(Grant { token, ttl })
@@ -156,15 +170,26 @@ impl Leases {
 
     /// Extends a lease, if the token is live and belongs to this term.
     pub fn renew(&mut self, epoch: u64, token: &str, ttl: u64) -> Result<u64, Error> {
+        self.renew_at(epoch, token, ttl, Instant::now())
+    }
+
+    /// Extends a lease at an explicit instant.
+    pub fn renew_at(
+        &mut self,
+        epoch: u64,
+        token: &str,
+        ttl: u64,
+        now: Instant,
+    ) -> Result<u64, Error> {
         self.check_epoch(epoch)?;
-        self.prune();
+        self.prune_at(now);
         let ttl = ttl.clamp(1, MAX_TTL);
         let lease = self
             .held
             .values_mut()
             .find(|lease| lease.token == token)
             .ok_or(Error::UnknownLease)?;
-        lease.expires = Instant::now() + Duration::from_secs(ttl);
+        lease.expires = now + Duration::from_secs(ttl);
         Ok(ttl)
     }
 
@@ -224,6 +249,17 @@ pub struct ClaimGrant {
     pub token: String,
     /// TTL actually granted, after clamping.
     pub ttl: u64,
+}
+
+/// The claim that blocks a requested prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaimConflict {
+    /// Prefix already held.
+    pub prefix: String,
+    /// Holder of that prefix.
+    pub holder: String,
+    /// Prefix the caller asked for.
+    pub requested: String,
 }
 
 /// One live advisory claim.
@@ -302,8 +338,20 @@ impl Claims {
         holder: &str,
         ttl: u64,
     ) -> Result<ClaimGrant, Error> {
+        self.claim_at(epoch, prefix, holder, ttl, Instant::now())
+    }
+
+    /// Claims a prefix at an explicit instant.
+    pub fn claim_at(
+        &mut self,
+        epoch: u64,
+        prefix: &str,
+        holder: &str,
+        ttl: u64,
+        now: Instant,
+    ) -> Result<ClaimGrant, Error> {
         self.check_epoch(epoch)?;
-        self.prune();
+        self.prune_at(now);
         let prefix = normalize_prefix(prefix)?;
         let ttl = ttl.clamp(1, MAX_TTL);
 
@@ -325,7 +373,7 @@ impl Claims {
                 });
             }
             if let Some(claim) = self.held.get_mut(&existing_prefix) {
-                claim.expires = Instant::now() + Duration::from_secs(ttl);
+                claim.expires = now + Duration::from_secs(ttl);
             }
             return Ok(ClaimGrant { token, ttl });
         }
@@ -337,7 +385,7 @@ impl Claims {
                 prefix,
                 holder: holder.to_string(),
                 token: token.clone(),
-                expires: Instant::now() + Duration::from_secs(ttl),
+                expires: now + Duration::from_secs(ttl),
             },
         );
         Ok(ClaimGrant { token, ttl })
@@ -349,6 +397,21 @@ impl Claims {
         let before = self.held.len();
         self.held.retain(|_, claim| claim.token != token);
         Ok(self.held.len() != before)
+    }
+
+    /// Returns the deterministic conflict object for a requested prefix, if any.
+    pub fn conflict(&mut self, prefix: &str, holder: &str) -> Result<Option<ClaimConflict>, Error> {
+        self.prune();
+        let prefix = normalize_prefix(prefix)?;
+        Ok(self
+            .held
+            .values()
+            .find(|claim| claim.holder != holder && overlaps(&claim.prefix, &prefix))
+            .map(|claim| ClaimConflict {
+                prefix: claim.prefix.clone(),
+                holder: claim.holder.clone(),
+                requested: prefix.clone(),
+            }))
     }
 
     /// Lists the live claims that overlap `prefix`.
@@ -508,6 +571,74 @@ mod tests {
             Err(Error::Claimed { .. })
         ));
         assert_eq!(claims.overlapping("src/lib.rs").expect("list").len(), 1);
+    }
+
+    #[test]
+    fn a_lease_expires_exactly_at_its_ttl_boundary() {
+        let now = Instant::now();
+        let mut leases = Leases::new(1);
+        let grant = leases
+            .acquire_at(1, "refs/heads/main", "alice", 2, now)
+            .expect("granted");
+        leases.prune_at(now + Duration::from_secs(1));
+        assert_eq!(
+            leases.renew_at(1, &grant.token, 2, now + Duration::from_secs(1)),
+            Ok(2)
+        );
+        leases.prune_at(now + Duration::from_secs(3));
+        assert_eq!(
+            leases.renew_at(1, &grant.token, 2, now + Duration::from_secs(3)),
+            Err(Error::UnknownLease)
+        );
+    }
+
+    #[test]
+    fn renewal_extends_from_the_injected_instant() {
+        let now = Instant::now();
+        let mut leases = Leases::new(1);
+        let grant = leases
+            .acquire_at(1, "refs/heads/main", "alice", 1, now)
+            .expect("granted");
+        assert_eq!(
+            leases.renew_at(1, &grant.token, 5, now + Duration::from_millis(500)),
+            Ok(5)
+        );
+        leases.prune_at(now + Duration::from_secs(5));
+        assert_eq!(
+            leases.renew_at(1, &grant.token, 5, now + Duration::from_secs(5)),
+            Ok(5)
+        );
+        leases.prune_at(now + Duration::from_secs(11));
+        assert_eq!(
+            leases.renew_at(1, &grant.token, 5, now + Duration::from_secs(11)),
+            Err(Error::UnknownLease)
+        );
+    }
+
+    #[test]
+    fn a_leader_change_drops_claims_and_keeps_a_deterministic_conflict() {
+        let mut claims = Claims::new(1);
+        let grant = claims.claim(1, "src", "alice", 30).expect("claimed");
+        let conflict = claims
+            .conflict("src/main.rs", "bob")
+            .expect("conflict")
+            .expect("overlap");
+        assert_eq!(conflict.prefix, "src");
+        assert_eq!(conflict.holder, "alice");
+        assert_eq!(conflict.requested, "src/main.rs");
+        assert_eq!(
+            claims.conflict("src/main.rs", "bob").expect("conflict"),
+            Some(conflict)
+        );
+        assert_eq!(claims.conflict("src/main.rs", "alice").expect("own"), None);
+
+        claims.advance(2).expect("new term");
+        assert!(!claims.release(2, &grant.token).expect("release"));
+        assert_eq!(
+            claims.conflict("src/main.rs", "bob").expect("conflict"),
+            None
+        );
+        assert!(claims.claim(2, "src", "bob", 30).is_ok());
     }
 
     #[test]

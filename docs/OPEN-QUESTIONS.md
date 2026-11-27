@@ -122,15 +122,17 @@ are all closed; what remains is design detail to settle as the code lands.
       reader treats a newer operation. Tracked in #13.
 - [ ] Compaction: snapshot format, when to compact, how a new node bootstraps from
       a snapshot plus a log tail.
-- [x] Lease TTL, renewal and backoff for a single daemon: TTLs are clamped to
-      `1..=MAX_TTL`, renewal extends from the daemon's monotonic `Instant`, and
-      an old leader epoch drops every token. Partition and multi-node behaviour
-      is tracked in #14.
-- [x] Session model for v1: one request per connection, no persistent session;
-      a dead agent is detected by connection close and lease expiry. Multi-node
-      session detection is tracked in #14.
-- [x] Clock for v1: lease TTLs use the daemon's monotonic clock; wall-clock time
-      is only the log timestamp. Cross-node skew is tracked in #14.
+- [x] Lease TTL, renewal and backoff: TTLs are clamped to `1..=MAX_TTL`, renewal
+      extends from the daemon's monotonic `Instant`, and an old leader epoch drops
+      every token. A client that loses the daemon backs off from 50 ms to 5 s and
+      re-acquires; it never appends without a fresh token. `docs/DAEMON.md` states
+      the partition and leader-change rules the replicated log must preserve.
+- [x] Session model: one request per connection, no persistent session; a dead
+      agent is detected by connection close and lease expiry. There is no
+      heartbeat to miss and no session to migrate.
+- [x] Clock: lease TTLs use the daemon's monotonic clock; wall-clock time is only
+      the log timestamp. Followers do not expire tokens, so cross-node skew cannot
+      change a lease. The replicated log inherits these rules in #6.
 - [ ] Membership: static configuration or dynamic join? Quorum size?
 - [ ] Authorization: scope model and policy language.
 - [ ] Rate limits and quotas per agent.

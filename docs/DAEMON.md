@@ -103,9 +103,31 @@ should not discover their collision after the fact.
   workspace. `etymon workspace remove` releases them before deleting the state, so
   an abandoned workspace does not leave a lease or claim behind.
 
-Partition behaviour, cross-node clock skew and multi-node session detection are
-not part of the single-daemon v1; they are tracked in #14 and depend on the
-replicated log in #6.
+### Partition, clock skew and leader change
+
+The single-daemon v1 has no quorum, so a partition is simply a client that cannot
+reach the daemon. The rules below are the contract the replicated log (#6) must
+preserve; they are not a second implementation.
+
+- A client that loses the connection treats the lease as unproven. It retries
+  with exponential backoff from 50 ms to 5 s, re-acquires instead of renewing
+  blindly, and never appends without a fresh token. The daemon is not asked to
+  keep a session alive for it.
+- TTLs are evaluated only by the daemon, with its monotonic `Instant`. Wall-clock
+  time is the log timestamp, never an expiry source. Followers do not expire
+  tokens on their own; a client's clock skew cannot extend or shorten a lease.
+- A leader change advances the leader epoch. Every lease and claim from the old
+  term is dropped, and an old token is rejected even if its TTL has not elapsed.
+  `holders` and `claims` report only the new term, so an old token is never
+  listed after failover.
+- A dead agent is detected by connection close and by TTL expiry. Nothing waits
+  for a heartbeat, so a dead holder cannot block another writer past its TTL.
+- A claim overlaps another only at a path-component boundary. An overlap produces
+  a deterministic conflict object (held prefix, holder, requested prefix) and
+  never blocks a write; integration decides what to do with it.
+- Attribution follows the authenticated principal. A lease, claim or change
+  created before a failover keeps that principal; the new leader never adopts a
+  client-supplied actor.
 
 ## Authentication and scopes
 
