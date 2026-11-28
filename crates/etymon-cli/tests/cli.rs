@@ -2953,8 +2953,9 @@ fn backup_and_restore_verify_the_durable_state() {
     assert!(run(&repo, &["init"]).status.success());
     fs::write(repo.join("a.txt"), b"backed up\n").expect("write");
     assert!(run(&repo, &["commit", "-m", "first"]).status.success());
-    let head = stdout(&run(&repo, &["rev-parse", "HEAD"]));
-    let blob = stdout(&run(&repo, &["cat-file", "-p", "HEAD^{tree}"]));
+    let head = json_stdout(&run(&repo, &["log", "--limit", "1", "--json"]));
+    let commit = head["commits"][0]["oid"].clone();
+    let tree = head["commits"][0]["tree"].clone();
 
     let snapshot = dir.path().join("snapshot");
     let backup = run(&repo, &["backup", snapshot.to_str().unwrap()]);
@@ -2985,11 +2986,9 @@ fn backup_and_restore_verify_the_durable_state() {
         "{}",
         stdout(&restore)
     );
-    assert_eq!(stdout(&run(&restored, &["rev-parse", "HEAD"])), head);
-    assert_eq!(
-        stdout(&run(&restored, &["cat-file", "-p", "HEAD^{tree}"])),
-        blob
-    );
+    let restored_head = json_stdout(&run(&restored, &["log", "--limit", "1", "--json"]));
+    assert_eq!(restored_head["commits"][0]["oid"], commit);
+    assert_eq!(restored_head["commits"][0]["tree"], tree);
     assert!(run(&restored, &["fsck"]).status.success());
 
     let quick = dir.path().join("quick");

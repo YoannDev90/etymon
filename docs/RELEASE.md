@@ -136,7 +136,8 @@ one item is unchecked.
    etyemond --version
 
    tmp=$(mktemp -d)
-   cd "$tmp"
+   mkdir "$tmp/repo"
+   cd "$tmp/repo"
    etymon init
    printf 'release smoke\n' > smoke.txt
    etymon commit -m smoke
@@ -144,11 +145,12 @@ one item is unchecked.
    etymon restore "$tmp/snapshot" "$tmp/restored"
    cd "$tmp/restored"
    etymon fsck
-   etymon rev-parse HEAD
+   etymon log --limit 1
    ```
 
-   `restore` must print `fsck clean`, and `fsck` must succeed in the restored
-   repository.
+   `restore` must print `fsck clean`, `fsck` must succeed in the restored
+   repository, and its single log entry must be the original commit. The backup
+   target must be outside the repository.
 5. **Format upgrade.** On a format-1 or format-2 fixture, `etymon repack
    --dry-run` reports work, `etymon repack` upgrades it, and `etymon fsck`
    succeeds afterwards. Repeat `etymon repack` and check that it is a no-op.
