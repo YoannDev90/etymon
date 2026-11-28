@@ -18,7 +18,11 @@ etymon restore <directory> <target>
 
 `backup` refuses a non-empty target and takes the collection guard shared, so a
 concurrent `etymon gc` cannot remove an object while it is copied. It copies each
-file through a BLAKE3 hasher and writes `manifest` last:
+file through a BLAKE3 hasher and writes `manifest` last. The order is references,
+outbox, log, objects, dictionaries, so a live writer can add entries the backup
+does not see but cannot make a copied entry name a missing object. A live backup
+is a valid prefix, not a snapshot of one instant; stop the daemon for a strict
+point-in-time backup.
 
 ```text
 etymon-backup: 1

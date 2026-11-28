@@ -4,6 +4,12 @@
 //! ready list, the Git bridge sidecar, objects, dictionaries, the operation log
 //! and the offline outbox. Caches, workspaces, sockets and lock files are
 //! rebuildable or transient, so they are not part of a backup.
+//!
+//! Files are copied in a safe order for a live repository: references that can
+//! name a future entry come first, then objects and dictionaries. A concurrent
+//! writer can therefore add entries the backup does not see, but cannot make a
+//! copied entry name an object the backup missed. The result is a valid prefix,
+//! not a snapshot of one instant; stop the daemon for a point-in-time backup.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -20,7 +26,7 @@ const MANIFEST_VERSION: &str = "etymon-backup: 1";
 const MANIFEST: &str = "manifest";
 const DATA: &str = "data";
 const TOP_LEVEL_FILES: [&str; 4] = ["repo", "HEAD", "ready", "git"];
-const TOP_LEVEL_DIRS: [&str; 4] = ["objects", "dicts", "log", "outbox"];
+const TOP_LEVEL_DIRS: [&str; 4] = ["outbox", "log", "objects", "dicts"];
 
 /// Writes a verified backup of the current repository into `target`.
 pub fn backup(target: &Path, json_output: bool) -> Result<()> {
