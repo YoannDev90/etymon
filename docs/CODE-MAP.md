@@ -65,6 +65,16 @@ An edge also carries `line` when the source names one, and `confidence`:
 A candidate never becomes a call. This is the same rule as the extractor: a
 wrong edge is worse than no edge.
 
+## Command
+
+```sh
+etymon map [REVISION]
+etymon map [REVISION] --json
+```
+
+`REVISION` defaults to `HEAD`. The human form prints the revision, the crate
+name and counts by node and edge kind. The JSON form is the document below.
+
 ## JSON v1
 
 ```json

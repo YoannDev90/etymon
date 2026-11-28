@@ -349,6 +349,12 @@ enum Command {
         /// File to read.
         path: PathBuf,
     },
+    /// Export the modules, files, symbols and calls of a revision.
+    Map {
+        /// Revision to read; `HEAD` by default.
+        #[arg(default_value = "HEAD")]
+        rev: String,
+    },
     /// Report what changed between two revisions, in symbols.
     SemanticDiff {
         /// Older revision.
@@ -604,6 +610,7 @@ fn run_json(command: Command) -> Result<()> {
         },
         Command::Approve { reference, drop } => history::approve(&reference, drop, true),
         Command::Status => workspace::status(true),
+        Command::Map { rev } => semantic::map(&rev, true),
         Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, true),
         Command::Review {
             old,
@@ -704,6 +711,7 @@ fn run_human(command: Command) -> Result<()> {
         Command::Approve { reference, drop } => history::approve(&reference, drop, false),
         Command::Status => workspace::status(false),
         Command::Symbols { path } => semantic::symbols(&path),
+        Command::Map { rev } => semantic::map(&rev, false),
         Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, false),
         Command::Conflicts { ours, theirs, base } => {
             semantic::conflicts(&ours, &theirs, base.as_deref())

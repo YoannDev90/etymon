@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use etymon_codegraph::{Confidence, EdgeKind, Graph, NodeKind};
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
@@ -49,6 +50,145 @@ pub fn symbols(path: &Path) -> Result<()> {
             symbol.start_line,
             symbol.end_line
         );
+    }
+    Ok(())
+}
+
+/// Exports the code map of a revision.
+pub fn map(rev: &str, json_output: bool) -> Result<()> {
+    let repo = discover()?;
+    let cache = cache_for(&repo)?;
+    let commit = resolve(&repo, rev)?;
+    let files = collect(&repo, &cache, commit)?;
+    let tests = collect_tests(&repo, &cache, commit)?;
+    let name = repo
+        .root()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("repository");
+    let map = Graph::build(name, &files, &tests);
+
+    if json_output {
+        let nodes: Vec<Value> = map
+            .nodes()
+            .iter()
+            .map(|node| {
+                let mut value = json!({
+                    "id": node.id,
+                    "kind": node.kind.as_str(),
+                    "name": node.name,
+                });
+                let object = value.as_object_mut().expect("object");
+                if let Some(path) = &node.path {
+                    object.insert("path".to_string(), json!(path));
+                }
+                if let Some(module) = &node.module {
+                    object.insert("module".to_string(), json!(module));
+                }
+                if let Some(line) = node.line {
+                    object.insert("line".to_string(), json!(line));
+                }
+                if let Some(end_line) = node.end_line {
+                    object.insert("end_line".to_string(), json!(end_line));
+                }
+                if let Some(symbol_kind) = &node.symbol_kind {
+                    object.insert("symbol_kind".to_string(), json!(symbol_kind));
+                }
+                if let Some(language) = &node.language {
+                    object.insert("language".to_string(), json!(language));
+                }
+                value
+            })
+            .collect();
+        let edges: Vec<Value> = map
+            .edges()
+            .iter()
+            .map(|edge| {
+                let mut value = json!({
+                    "from": edge.from,
+                    "to": edge.to,
+                    "kind": edge.kind.as_str(),
+                });
+                let object = value.as_object_mut().expect("object");
+                if let Some(line) = edge.line {
+                    object.insert("line".to_string(), json!(line));
+                }
+                if let Some(confidence) = edge.confidence {
+                    object.insert("confidence".to_string(), json!(confidence.as_str()));
+                }
+                value
+            })
+            .collect();
+        json::emit(&json::value(
+            "map",
+            json!({
+                "revision": commit.to_hex(),
+                "nodes": nodes,
+                "edges": edges,
+                "truncated": false,
+            }),
+        ))?;
+        return Ok(());
+    }
+
+    let modules = map
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == NodeKind::Module)
+        .count();
+    let files = map
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == NodeKind::File)
+        .count();
+    let symbols = map
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == NodeKind::Symbol)
+        .count();
+    let tests = map
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == NodeKind::Test)
+        .count();
+    let contains = map
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == EdgeKind::Contains)
+        .count();
+    let imports = map
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == EdgeKind::Import)
+        .count();
+    let calls = map
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == EdgeKind::Call)
+        .count();
+    let test_calls = map
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == EdgeKind::Test)
+        .count();
+    let candidates = map
+        .edges()
+        .iter()
+        .filter(|edge| edge.confidence == Some(Confidence::Candidate))
+        .count();
+
+    println!("revision {}", commit.to_hex());
+    println!("crate {name}");
+    println!(
+        "{} nodes: {modules} modules, {files} files, {symbols} symbols, {tests} tests",
+        map.nodes().len()
+    );
+    println!(
+        "{} edges: {contains} contains, {imports} imports, {calls} calls, {test_calls} test calls",
+        map.edges().len()
+    );
+    if candidates > 0 {
+        println!("{candidates} candidate call(s) to a module, not to a symbol");
     }
     Ok(())
 }
@@ -367,14 +507,12 @@ fn symbols_of(files: &[(String, String, Extract)]) -> Symbols {
 /// questions, not "who calls this", so they are left out here. Candidate calls
 /// are not calls yet; the review screen only follows resolved targets.
 fn graph(files: &[(String, String, Extract)], tests: &[(String, String, Extract)]) -> Vec<Edge> {
-    let map = etymon_codegraph::Graph::build("repository", files, tests);
+    let map = Graph::build("repository", files, tests);
     map.edges()
         .iter()
         .filter(|edge| {
-            matches!(
-                edge.kind,
-                etymon_codegraph::EdgeKind::Call | etymon_codegraph::EdgeKind::Test
-            ) && edge.confidence == Some(etymon_codegraph::Confidence::Resolved)
+            matches!(edge.kind, EdgeKind::Call | EdgeKind::Test)
+                && edge.confidence == Some(Confidence::Resolved)
         })
         .filter_map(|edge| {
             let from = map.node(edge.from)?;
