@@ -1,16 +1,30 @@
 #!/usr/bin/env bash
 # Measures what content-defined chunking saves when large files change between
-# commits. Every run creates the same four 4 MiB files and edits 4 KiB in two of
-# them twice.
+# commits. The default creates four 4 MiB files and edits 4 KiB in every file
+# at two offsets once. FILES, MIB and ROUNDS scale the same shape.
 #
 #   benches/chunk.sh
-#   ETY=target/release/etymon benches/chunk.sh
+#   FILES=32 MIB=8 ROUNDS=3 ETY=target/release/etymon benches/chunk.sh
 set -euo pipefail
 
 ety=${ETY:-target/release/etymon}
 ety=$(realpath "$ety")
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
+
+files=${FILES:-4}
+mib=${MIB:-4}
+rounds=${ROUNDS:-3}
+for value in "$files" "$mib" "$rounds"; do
+  case $value in
+    '' | *[!0-9]*) echo "FILES, MIB and ROUNDS must be positive integers" >&2; exit 2 ;;
+  esac
+done
+[ "$files" -gt 0 ] && [ "$mib" -gt 0 ] && [ "$rounds" -gt 0 ] || {
+  echo "FILES, MIB and ROUNDS must be positive integers" >&2
+  exit 2
+}
+printf 'workload: %s files, %s MiB each, %s rounds\n' "$files" "$mib" "$rounds"
 
 wrapper() {
   local path=$1 format=$2
@@ -37,31 +51,24 @@ object_count() {
 
 write_round() {
   local directory=$1 round=$2
-  python3 - "$directory" "$round" <<'PY'
+  python3 - "$directory" "$round" "$files" "$mib" <<'PY'
 import os
+import random
 import sys
 
 directory = sys.argv[1]
 round_number = int(sys.argv[2])
-size = 4 * 1024 * 1024
-state = 0x1234_5678_9abc_def0
+files = int(sys.argv[3])
+size = int(sys.argv[4]) * 1024 * 1024
 
 def block(seed, length):
-    global state
-    state = seed
-    out = bytearray(length)
-    for index in range(length):
-        state ^= (state << 13) & 0xFFFF_FFFF_FFFF_FFFF
-        state ^= state >> 7
-        state ^= (state << 17) & 0xFFFF_FFFF_FFFF_FFFF
-        out[index] = state & 0xFF
-    return bytes(out)
+    return random.Random(seed).randbytes(length)
 
-for number in range(4):
+for number in range(files):
     path = os.path.join(directory, f"large-{number}.bin")
     data = bytearray(block(0x9e37_79b9_7f4a_7c15 + number, size))
     if round_number:
-        for offset in (1 << 20, 3 << 20):
+        for offset in (size // 4, (3 * size) // 4):
             start = offset + number * 512
             data[start:start + 4096] = block(0xabc + number + round_number, 4096)
     with open(path, "wb") as file:
@@ -73,9 +80,11 @@ build() {
   local directory=$1 wrapper=$2
   mkdir -p "$directory"
   (cd "$directory" && "$wrapper" init >/dev/null)
-  for round in 0 1 2; do
+  round=0
+  while [ "$round" -lt "$rounds" ]; do
     write_round "$directory" "$round"
     (cd "$directory" && "$wrapper" commit -m "round $round" >/dev/null)
+    round=$((round + 1))
   done
 }
 

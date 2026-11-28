@@ -6,11 +6,15 @@
 # `crates/etymon-odb/src/chunking.rs`.
 #
 #   benches/chunk-params.sh
+#   FILES=32 MIB=8 benches/chunk-params.sh
 #   BUILD=0 ETY=target/release/etymon benches/chunk-params.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ety=${ETY:-${CARGO_TARGET_DIR:-target}/release/etymon}
+files=${FILES:-4}
+mib=${MIB:-4}
+rounds=${ROUNDS:-3}
 
 if [ "${BUILD:-1}" = 1 ]; then
   cargo build --release -p etymon-cli --features chunk-params
@@ -33,6 +37,9 @@ for profile in "${profiles[@]}"; do
   max=${rest##*:}
   printf '\n### %s\n' "$label"
   ETY="$ety" \
+    FILES="$files" \
+    MIB="$mib" \
+    ROUNDS="$rounds" \
     ETYMON_CHUNK_MIN="$min" \
     ETYMON_CHUNK_AVG="$average" \
     ETYMON_CHUNK_MAX="$max" \

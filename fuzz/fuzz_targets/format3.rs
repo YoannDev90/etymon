@@ -15,9 +15,13 @@ fuzz_target!(|data: &[u8]| {
     let _ = decode_compression_frame(data, Some(data));
     let _ = dictionary_id(data);
 
-    // Split the input so a frame and its dictionary are both attacker-controlled.
-    let middle = data.len() / 2;
-    let (frame, dictionary) = data.split_at(middle);
+    // Use the first byte as a bounded split point so a frame and its dictionary
+    // are both attacker-controlled and can be a valid pair.
+    let body = data.get(1..).unwrap_or_default();
+    let split = data
+        .first()
+        .map_or(0, |byte| usize::from(*byte).min(body.len()));
+    let (frame, dictionary) = body.split_at(split);
     let _ = decode_compression_frame(frame, Some(dictionary));
     let _ = decode_compression_frame(dictionary, Some(frame));
 });

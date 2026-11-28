@@ -152,46 +152,87 @@ is written before the objects, so an interrupted run leaves a valid mixed store.
 
 ## Content-defined chunking
 
-Measured 2026-11-26 with `benches/chunk.sh`: four 4 MiB files, three commits, with
-4 KiB edited in two files at two offsets between commits. The files are
+Measured 2026-11-28 with `benches/chunk.sh`: four 4 MiB files, three commits, with
+4 KiB edited in every file at two offsets between commits. The files are
 incompressible, so the saving is chunk reuse rather than zstd.
 
 | Format | Objects | Bytes | `fsck` |
 |---|---|---|---|
-| 2, whole blobs | 18 | 50 332 812 | 110 ms |
-| 3, chunked | 88 | 26 961 444 | 109 ms |
+| 2, whole blobs | 18 | 50 332 813 | 107 ms |
+| 3, chunked | 84 | 24 370 900 | 108 ms |
 
-Chunking saves 46.4% of the stored bytes across the three revisions and leaves
+Chunking saves 51.6% of the stored bytes across the three revisions and leaves
 `fsck` within 2%. The extra object count is the chunks; the format-3 manifest
 files are small. A single commit of the same files has the same size in both
 formats apart from manifest overhead, so the gain comes from revisions that share
 content.
 
-### FastCDC window
+The generator creates incompressible bytes with a deterministic PRNG, so the
+numbers are reproducible but not comparable with older revisions of this script.
+
+### FastCDC window, 4 files
 
 `benches/chunk-params.sh` repeats the same workload for several windows. It
 builds a release binary with the measurement-only `chunk-params` feature; a normal
 release binary ignores the override variables. The minimum and maximum stay
 within the format limits; the average is the cut threshold. Three runs were taken
-on 2026-11-26, release build; bytes are stable to one byte and the `fsck` column
+on 2026-11-28, release build; bytes are stable to one byte and the `fsck` column
 is the median.
 
 | Min | Average | Max | Objects | Bytes | `fsck` |
 |---:|---:|---:|---:|---:|---:|
-| 32 KiB | 128 KiB | 512 KiB | 143 | 22 336 599 | 108 ms |
-| 64 KiB | 256 KiB | 1 MiB | 88 | 26 961 444 | 109 ms |
-| 128 KiB | 512 KiB | 1 MiB | 68 | 30 167 640 | 113 ms |
-| 256 KiB | 1 MiB | 1 MiB | 57 | 29 704 662 | 116 ms |
+| 32 KiB | 128 KiB | 512 KiB | 123 | 21 444 710 | 113 ms |
+| 64 KiB | 256 KiB | 1 MiB | 84 | 24 370 900 | 111 ms |
+| 128 KiB | 512 KiB | 1 MiB | 62 | 26 795 547 | 110 ms |
+| 256 KiB | 1 MiB | 1 MiB | 57 | 31 714 377 | 113 ms |
 
-The 32 KiB window stores 17.2% fewer bytes than the current 64 KiB window on
-this workload, but creates 62.5% more objects (143 against 88). The 128 KiB
-window creates 23% fewer objects than the current window and costs 11.9% more
+The 32 KiB window stores 12.0% fewer bytes than the current 64 KiB window on
+this workload, but creates 46.4% more objects (123 against 84). The 128 KiB
+window creates 26.2% fewer objects than the current window and costs 9.9% more
 bytes. At four files, `fsck` is dominated by reading the files and its variation
 is within the run-to-run noise; it does not show the object-count cost at this
-scale. The current 64 KiB / 256 KiB / 1 MiB window is retained as the balance
-between deduplication and object count. The window is part of the format: a
-different window changes chunk boundaries and therefore requires a new major
-format version, not a compatibility switch.
+scale.
+
+### FastCDC window, 32 files
+
+The same comparison with `FILES=32 MIB=8 ROUNDS=3`, measured 2026-11-28 in one
+release run, stores 768 MiB of input across three commits. This is large enough
+for the object count to reach four digits and for `fsck` to spend visible time on
+it.
+
+| Min | Average | Max | Objects | Bytes | `fsck` |
+|---:|---:|---:|---:|---:|---:|
+| 32 KiB | 128 KiB | 512 KiB | 1 788 | 305 077 272 | 1 555 ms |
+| 64 KiB | 256 KiB | 1 MiB | 1 006 | 345 688 718 | 1 447 ms |
+| 128 KiB | 512 KiB | 1 MiB | 696 | 370 944 918 | 1 405 ms |
+| 256 KiB | 1 MiB | 1 MiB | 570 | 382 457 338 | 1 395 ms |
+
+The format-2 store is 102 objects and 805 310 985 bytes; the current format-3
+window saves 57.1% of those bytes. The 32 KiB window saves another 11.7% over the
+current window but creates 77.7% more objects. The 128 KiB window creates 30.8%
+fewer objects and costs 7.3% more bytes; 256 KiB creates 43.3% fewer and costs
+10.6% more. `fsck` is 1.4-1.6 s; the 32 KiB case is about 7.5% slower than the
+current window, still small next to the format-2 walk.
+
+The current 64 KiB / 256 KiB / 1 MiB window is retained as the balance between
+deduplication and object count. The window is part of the format: a different
+window changes chunk boundaries and therefore requires a new major format
+version, not a compatibility switch.
+
+## Fuzzing
+
+Measured 2026-11-28 with `cargo-fuzz 0.13.2` and nightly 1.102 on a 120-second
+`-max_total_time` per target. The checked-in seeds were copied into the corpus
+before each run. No crash, timeout or out-of-memory was reported.
+
+| Target | Executions | Coverage | Features | Corpus | RSS |
+|---|---:|---:|---:|---:|---:|
+| `format3` | 1 064 393 | 275 | 564 | 111 / 8.9 KiB | 143 MiB |
+| `parsers` | 2 220 179 | 1 038 | 2 623 | 788 / 85 KiB | 597 MiB |
+
+The run is a smoke test, not a release gate: it found no failure, but it only
+explores for two minutes. The tracked seeds and the exact commands are in
+`fuzz/README.md`; the corpus generated by libFuzzer is ignored.
 
 ## What the numbers say
 
