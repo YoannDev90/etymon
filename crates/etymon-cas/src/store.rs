@@ -455,3 +455,48 @@ mod tests {
         assert!(!store.has(oid));
     }
 }
+
+#[cfg(test)]
+mod dictionary_tests {
+    use std::fs;
+
+    use etymon_core::hash::{encode_object, hash_payload};
+    use etymon_core::object::ObjectType;
+
+    use super::*;
+
+    fn store_with_dictionary(dir: &tempfile::TempDir) -> Store {
+        let store = Store::open(dir.path());
+        for index in 0..64 {
+            let bytes = format!("remote dictionary sample {index}\n")
+                .repeat(16)
+                .into_bytes();
+            store
+                .objects()
+                .write_object(&etymon_core::object::Object::Blob(bytes))
+                .expect("sample");
+        }
+        let (id, dictionary) = store.objects().train_dictionary(2048).expect("train");
+        let directory = store.objects().dictionary_dir();
+        fs::create_dir_all(&directory).expect("dictionary directory");
+        fs::write(directory.join(format!("{id:08x}.dict")), &dictionary).expect("dictionary");
+        fs::write(directory.join("current"), format!("{id:08x}\n")).expect("current");
+        Store::open(dir.path())
+    }
+
+    #[test]
+    fn a_chunked_dictionary_object_round_trips_through_the_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_with_dictionary(&dir);
+        let payload = b"remote dictionary sample text ".repeat(64 * 1024);
+        let oid = hash_payload(ObjectType::Blob, &payload);
+        let encoded = encode_object(ObjectType::Blob, &payload);
+        store.put_encoded(oid, &encoded).expect("put");
+        assert!(store.has(oid));
+        assert_eq!(store.get(oid).expect("get"), encoded);
+        assert!(store.size(oid).expect("size") < encoded.len() as u64);
+        let chunked = store.objects().chunk_oids(oid).expect("chunks");
+        assert!(!chunked.is_empty());
+        assert!(chunked.iter().all(|chunk| store.has(*chunk)));
+    }
+}

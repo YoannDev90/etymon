@@ -79,9 +79,15 @@ frame records its dictionary id; a reader selects the matching file. A frame
 whose dictionary id is not available is an error, not a guess. A format-2
 repository does not load dictionaries; the feature belongs to format 3.
 
-`etymon dictionary --train` writes one new dictionary and points `current` at it.
-`etymon repack` rewrites existing objects with the current dictionary after a
-training run. The dictionary files are not objects and are not removed by `gc`.
+`etymon dictionary --train` samples the existing objects at a deterministic
+stride, writes one new dictionary and points `current` at it. `--apply` runs
+`repack` in the same command, which is the useful order: a dictionary trained
+from an existing store only helps after those objects are rewritten. `--prune`
+removes dictionary files that no object frame names and that are not current.
+
+The dictionary files are not objects and are not removed by `gc`. `etymon repack
+--prune` runs the same reachability sweep as `gc` after rewriting, which is how
+chunks left behind by a format or chunking change are collected.
 
 The hash algorithm is recorded in the repository header. Changing it is a format
 version change, never a silent switch.
@@ -429,9 +435,11 @@ parents, a commit carrying an unknown header, a signed commit with a multi-line
 format 1 objects are always raw and format 2 objects are raw or compressed, never
 chunked. A writer opened on a format-1 or format-2 repository keeps that
 representation, except for the explicit migration `etymon repack`, which writes
-the new header first and then rewrites the objects. There are no minor versions
-or feature flag bits. A reader refuses a newer major version; it never guesses
-what a newer object means.
+the new header first and then rewrites the objects. `repack --dry-run` performs
+the same comparison without writing, including a format preview; a repeated
+`repack` is idempotent because it only replaces files whose desired bytes differ.
+There are no minor versions or feature flag bits. A reader refuses a newer major
+version; it never guesses what a newer object means.
 
 Unknown header keys are preserved and re-emitted in their original order. Unknown
 object types, tree modes and log operations are rejected. An encoder must be

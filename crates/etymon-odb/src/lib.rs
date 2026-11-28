@@ -4,7 +4,7 @@
 //! verified against the identifier it was requested by, so a damaged file is an
 //! error and never silent corruption.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -365,7 +365,7 @@ impl ObjectDb {
         if self.contains(oid) {
             return Ok(oid);
         }
-        let stored = self.encode_stored(kind, payload, allow_chunking)?;
+        let stored = self.encode_stored(kind, payload, allow_chunking, true)?;
         atomic_write_relaxed(&self.path_for(oid), &stored)?;
         Ok(oid)
     }
@@ -375,6 +375,7 @@ impl ObjectDb {
         kind: ObjectType,
         payload: &[u8],
         allow_chunking: bool,
+        write_chunks: bool,
     ) -> Result<Vec<u8>, Error> {
         if kind != ObjectType::Blob {
             let canonical = Object::decode(kind, payload)?.encode_payload()?;
@@ -391,7 +392,11 @@ impl ObjectDb {
             if parts.len() > 1 {
                 let mut chunks = Vec::with_capacity(parts.len());
                 for part in parts {
-                    let chunk = self.write_raw_inner(ObjectType::Blob, part, false)?;
+                    let chunk = if write_chunks {
+                        self.write_raw_inner(ObjectType::Blob, part, false)?
+                    } else {
+                        hash_payload(ObjectType::Blob, part)
+                    };
                     chunks.push((chunk, part.len()));
                 }
                 return Ok(chunking::encode(payload.len(), &chunks));
@@ -412,7 +417,7 @@ impl ObjectDb {
     /// caller must hold the collection lock exclusively.
     pub fn repack(&self, oid: Oid) -> Result<bool, Error> {
         let (kind, payload) = self.read_raw(oid)?;
-        let stored = self.encode_stored(kind, &payload, true)?;
+        let stored = self.encode_stored(kind, &payload, true, true)?;
         let path = self.path_for(oid);
         let current = fs::read(&path)?;
         if current == stored {
@@ -420,6 +425,38 @@ impl ObjectDb {
         }
         atomic_write_relaxed(&path, &stored)?;
         Ok(true)
+    }
+
+    /// Returns true when `repack` would replace the object file.
+    ///
+    /// This is the no-write form: a chunked object's manifest is computed but the
+    /// chunk objects it names are not created. A dry run therefore reports the
+    /// outer object as changed without counting the chunks that a real run would
+    /// add.
+    pub fn would_repack(&self, oid: Oid) -> Result<bool, Error> {
+        let (kind, payload) = self.read_raw(oid)?;
+        let stored = self.encode_stored(kind, &payload, true, false)?;
+        Ok(fs::read(self.path_for(oid))? != stored)
+    }
+
+    /// Returns the dictionary ids named by compressed object files.
+    ///
+    /// Chunks are ordinary objects, so their frames are included. This is the
+    /// read side that lets `dictionary --prune` keep every dictionary an
+    /// existing object still needs.
+    pub fn used_dictionary_ids(&self) -> Result<BTreeSet<u32>, Error> {
+        let mut ids = BTreeSet::new();
+        for oid in self.oids()? {
+            let bytes = match fs::read(self.path_for(oid)) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(Error::Io(error)),
+            };
+            if let Some(id) = compression::dictionary_id(&bytes) {
+                ids.insert(id);
+            }
+        }
+        Ok(ids)
     }
 
     /// Returns the identifiers in a chunked blob's manifest, in order.

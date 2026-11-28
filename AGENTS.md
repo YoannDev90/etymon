@@ -55,8 +55,9 @@ authorization, and `etymon gc` roots.
 - `docs/REVIEW.md` describes the review screen: impact, changes, queue.
 - `docs/CAS.md` describes the HTTP object plane, its ranges and resumable uploads.
 - `benches/daemon.sh` measures agents committing at once; `benches/compress.sh`,
-  `benches/chunk.sh` and `benches/repack.sh` measure compression, chunk reuse and
-  the migration. `docs/BENCHMARKS.md` has the numbers and the shape of each run.
+  `benches/chunk.sh`, `benches/repack.sh` and `benches/repack-scale.sh` measure
+  compression, chunk reuse, the migration and repack memory/time.
+  `docs/BENCHMARKS.md` has the numbers and the shape of each run.
 
 ## Conventions
 
@@ -302,9 +303,14 @@ authorization, and `etymon gc` roots.
   `dicts/current` names the one used for new frames. Dictionaries are immutable
   and old ids stay on disk, so retraining keeps older frames readable. The
   encoder tries with and without the current dictionary and keeps the smaller.
-  `etymon dictionary --train` adds a dictionary; `etymon repack` rewrites every
-  object with the current format and dictionary, and upgrades the header to
-  format 3 first so a crash never leaves a v1 header naming compressed objects.
+  `etymon dictionary --train` samples at a deterministic stride and adds a
+  dictionary; `--apply` repacks in the same command, the supported order on an
+  existing store. `dictionary --prune` removes files no frame names and that are
+  not current. `etymon repack` rewrites every object with the current format and
+  dictionary, upgrades the header to format 3 first so a crash never leaves a v1
+  header naming compressed objects, and offers `--dry-run`, `--progress` and
+  `--prune` (the collector after the rewrite). It streams one object at a time;
+  it is idempotent and needs no resume journal.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

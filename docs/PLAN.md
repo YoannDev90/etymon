@@ -306,10 +306,13 @@ Each item here is an experiment with a measurable outcome, not a default.
   raw storage when the frame is not smaller (`docs/FORMAT.md`). Format 3 adds
   versioned dictionaries in `dicts/<id>.dict`, a `dicts/current` pointer, and a
   frame dictionary id so old frames keep decoding after a retraining. The encoder
-  tries both frames and keeps the smaller one. `etymon dictionary --train` and
-  `etymon repack` turn a trained dictionary into a smaller existing store;
-  `benches/repack.sh` measures both stages. A frame is kept only when it is
-  strictly smaller, so already-compressed payloads tend to stay raw; explicit
+  tries both frames and keeps the smaller one. `etymon dictionary --train`
+  samples existing objects at a deterministic stride; `--apply` repacks in the
+  same command, which is the only useful order on an existing store. `--prune`
+  removes dictionary files that no frame names and that are not current. `etymon
+  repack` also has `--dry-run`, `--progress` and `--prune`; `benches/repack.sh`
+  and `benches/repack-scale.sh` measure both stages. A frame is kept only when it
+  is strictly smaller, so already-compressed payloads tend to stay raw; explicit
   content sniffing is still future work.
 - **Memory-mapped reads.** Read-only `mmap` for hashing and scanning, with
   `madvise(MADV_SEQUENTIAL)` on large files, and a documented SIGBUS hazard when

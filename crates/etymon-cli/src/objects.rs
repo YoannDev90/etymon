@@ -2,17 +2,20 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use etymon_core::hash::hash_payload;
 use etymon_core::object::{Object, ObjectType};
 use etymon_core::oid::Oid;
+use etymon_log::Log;
 use etymon_repo::tree_builder::fold;
 use etymon_repo::worktree::diff;
 use etymon_repo::{FORMAT_VERSION, Repo};
 use etymon_storage::atomic_write;
+use serde_json::json;
 
+use crate::json;
 use crate::{discover, parse_oid};
 
 pub fn init(path: &Path) -> Result<()> {
@@ -110,62 +113,321 @@ pub fn commit_tree(raw_tree: &str, raw_parents: &[String], message: &str) -> Res
     Ok(())
 }
 
-/// Inspects or trains the dictionary used by the object store.
-pub fn dictionary(train: bool, size: usize) -> Result<()> {
-    let repo = discover()?;
-    if !train {
-        let dictionaries = repo.objects().dictionaries();
+/// Inspects, trains or prunes the dictionary used by the object store.
+pub fn dictionary(
+    train: bool,
+    size: usize,
+    apply: bool,
+    prune: bool,
+    json_output: bool,
+) -> Result<()> {
+    let mut repo = discover()?;
+    if (train || apply || prune) && repo.header().format < 3 {
+        bail!("dictionaries require repository format 3");
+    }
+    if size == 0 && train {
+        bail!("dictionary size must be greater than zero");
+    }
+
+    let mut trained: Option<(u32, usize, PathBuf)> = None;
+    if train {
+        {
+            let _gc = repo.lock_gc_shared()?;
+            let (id, dictionary) = repo.objects().train_dictionary(size)?;
+            let directory = repo.objects().dictionary_dir();
+            fs::create_dir_all(&directory)
+                .with_context(|| format!("cannot create {}", directory.display()))?;
+            let path = directory.join(format!("{id:08x}.dict"));
+            atomic_write(&path, &dictionary)?;
+            atomic_write(&directory.join("current"), format!("{id:08x}\n").as_bytes())?;
+            trained = Some((id, dictionary.len(), path));
+        }
+        // Reopen the object database so the new current dictionary is visible
+        // to a following --apply or --prune in this process.
+        repo.set_format(3)?;
+    }
+
+    let applied = if apply {
+        Some(repack_repo(&mut repo, false, false, false)?)
+    } else {
+        None
+    };
+    let pruned = if prune {
+        Some(prune_dictionaries(&repo)?)
+    } else {
+        None
+    };
+    if pruned.is_some() {
+        // Drop the removed dictionaries from the in-memory map so the report
+        // lists what is on disk now.
+        repo.set_format(3)?;
+    }
+
+    let current = current_dictionary_id(&repo);
+    let dictionaries: Vec<_> = {
+        let mut entries: Vec<_> = repo
+            .objects()
+            .dictionaries()
+            .iter()
+            .map(|(id, dictionary)| json!({"id": format!("{id:08x}"), "bytes": dictionary.len()}))
+            .collect();
+        entries.sort_by_key(|entry| entry["id"].as_str().unwrap_or_default().to_string());
+        entries
+    };
+
+    if json_output {
+        let applied_json = applied.as_ref().map(RepackReport::json);
+        let pruned_json = pruned.as_ref().map(|(removed, kept)| {
+            json!({
+                "removed": removed.iter().map(|id| format!("{id:08x}")).collect::<Vec<_>>(),
+                "kept": kept.iter().map(|id| format!("{id:08x}")).collect::<Vec<_>>(),
+            })
+        });
+        let trained_json = trained.as_ref().map(|(id, bytes, path)| {
+            json!({
+                "id": format!("{id:08x}"),
+                "bytes": bytes,
+                "path": path.display().to_string(),
+            })
+        });
+        json::emit(&json::value(
+            "dictionary",
+            json!({
+                "current": current.map(|id| format!("{id:08x}")),
+                "dictionaries": dictionaries,
+                "trained": trained_json,
+                "applied": applied_json,
+                "pruned": pruned_json,
+            }),
+        ))?;
+        return Ok(());
+    }
+
+    if let Some((id, bytes, path)) = trained {
+        println!("trained {} ({id:08x}, {bytes} bytes)", path.display());
+    }
+    if let Some(report) = &applied {
+        print_repack(report);
+    }
+    if let Some((removed, _)) = &pruned {
+        if removed.is_empty() {
+            println!("no unused dictionary to prune");
+        } else {
+            println!("pruned {} dictionary(ies)", removed.len());
+        }
+    }
+    if !train && !apply && !prune {
         match repo.objects().dictionary() {
             Some(dictionary) => println!("current dictionary: {} bytes", dictionary.len()),
             None => println!("no current dictionary"),
         }
-        for (id, dictionary) in dictionaries {
+        for (id, dictionary) in repo.objects().dictionaries() {
             println!("{id:08x} {} bytes", dictionary.len());
         }
-        return Ok(());
     }
-    if repo.header().format < 3 {
-        bail!("dictionaries require repository format 3");
-    }
-    if size == 0 {
-        bail!("dictionary size must be greater than zero");
-    }
-
-    let _gc = repo.lock_gc_shared()?;
-    let (id, dictionary) = repo.objects().train_dictionary(size)?;
-    let directory = repo.objects().dictionary_dir();
-    fs::create_dir_all(&directory)
-        .with_context(|| format!("cannot create {}", directory.display()))?;
-    let path = directory.join(format!("{id:08x}.dict"));
-    atomic_write(&path, &dictionary)?;
-    atomic_write(&directory.join("current"), format!("{id:08x}\n").as_bytes())?;
-    println!("trained {} ({} bytes)", path.display(), dictionary.len());
     Ok(())
 }
 
 /// Rewrites every object with the current format, compression and dictionary.
-pub fn repack() -> Result<()> {
+pub fn repack(dry_run: bool, progress: bool, prune: bool, json_output: bool) -> Result<()> {
     let mut repo = discover()?;
+    let report = repack_repo(&mut repo, dry_run, progress, prune)?;
+    if json_output {
+        json::emit(&json::value("repack", report.json()))?;
+    } else {
+        print_repack(&report);
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct RepackReport {
+    dry_run: bool,
+    checked: usize,
+    rewritten: usize,
+    would_rewrite: usize,
+    objects_before: usize,
+    objects_after: Option<usize>,
+    bytes_before: u64,
+    bytes_after: Option<u64>,
+    pruned: usize,
+    would_prune: usize,
+}
+
+impl RepackReport {
+    fn json(&self) -> serde_json::Value {
+        json!({
+            "dry_run": self.dry_run,
+            "checked": self.checked,
+            "rewritten": self.rewritten,
+            "would_rewrite": self.would_rewrite,
+            "objects_before": self.objects_before,
+            "objects_after": self.objects_after,
+            "bytes_before": self.bytes_before,
+            "bytes_after": self.bytes_after,
+            "pruned": self.pruned,
+            "would_prune": self.would_prune,
+        })
+    }
+}
+
+fn print_repack(report: &RepackReport) {
+    if report.dry_run {
+        println!(
+            "checked {} object(s): would rewrite {}; bytes before {}; would prune {}",
+            report.checked, report.would_rewrite, report.bytes_before, report.would_prune
+        );
+        return;
+    }
+    println!(
+        "repacked {} of {} object(s); objects {} -> {}; bytes {} -> {}; pruned {}",
+        report.rewritten,
+        report.checked,
+        report.objects_before,
+        report
+            .objects_after
+            .map_or_else(|| "?".to_string(), |count| count.to_string()),
+        report.bytes_before,
+        report
+            .bytes_after
+            .map_or_else(|| "?".to_string(), |bytes| bytes.to_string()),
+        report.pruned
+    );
+}
+
+fn repack_repo(
+    repo: &mut Repo,
+    dry_run: bool,
+    progress: bool,
+    prune: bool,
+) -> Result<RepackReport> {
     let _gc = repo.lock_gc_exclusive()?;
-    let before = directory_bytes(repo.objects().root())?;
-    if repo.header().format < FORMAT_VERSION {
+    let bytes_before = directory_bytes(repo.objects().root())?;
+    let objects_before = repo.objects().oids()?;
+    let preview = if dry_run && repo.header().format < FORMAT_VERSION {
+        Some(etymon_odb::ObjectDb::open_with_options(
+            repo.objects().root(),
+            true,
+            true,
+        ))
+    } else {
+        None
+    };
+    if !dry_run && repo.header().format < FORMAT_VERSION {
         repo.set_format(FORMAT_VERSION)?;
     }
-    let objects = repo.objects().oids()?;
+    let db = match &preview {
+        Some(db) => db,
+        None => repo.objects(),
+    };
     let mut rewritten = 0;
-    for oid in &objects {
-        if repo.objects().repack(*oid)? {
+    let mut would_rewrite = 0;
+    let step = (objects_before.len() / 100).max(1);
+    for (index, oid) in objects_before.iter().enumerate() {
+        if dry_run {
+            if db.would_repack(*oid)? {
+                would_rewrite += 1;
+            }
+        } else if db.repack(*oid)? {
             rewritten += 1;
         }
+        if progress && (index + 1) % step == 0 {
+            eprintln!("repack: {}/{} object(s)", index + 1, objects_before.len());
+        }
     }
-    let after = directory_bytes(repo.objects().root())?;
-    let after_count = repo.objects().oids()?.len();
-    println!(
-        "repacked {rewritten} of {} object(s); objects {} -> {after_count}; bytes {before} -> {after}",
-        objects.len(),
-        objects.len()
-    );
-    Ok(())
+    let (would_prune, pruned) = if prune {
+        sweep_unreachable(repo, dry_run)?
+    } else {
+        (0, 0)
+    };
+    let objects_after = if dry_run {
+        None
+    } else {
+        Some(repo.objects().oids()?.len())
+    };
+    let bytes_after = if dry_run {
+        None
+    } else {
+        Some(directory_bytes(repo.objects().root())?)
+    };
+    Ok(RepackReport {
+        dry_run,
+        checked: objects_before.len(),
+        rewritten,
+        would_rewrite,
+        objects_before: objects_before.len(),
+        objects_after,
+        bytes_before,
+        bytes_after,
+        pruned,
+        would_prune,
+    })
+}
+
+/// Returns `(would_remove, removed)`; exactly one is non-zero.
+fn sweep_unreachable(repo: &Repo, dry_run: bool) -> Result<(usize, usize)> {
+    let log = if dry_run {
+        Log::open(repo.log_dir())?
+    } else {
+        Log::open_writer(repo.log_dir()).map_err(|error| match error {
+            etymon_log::Error::Io(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                anyhow::anyhow!("another writer holds the log")
+            }
+            other => other.into(),
+        })?
+    };
+    let roots = etymon_gc::roots(repo, &log)?;
+    let roots: Vec<_> = roots.into_iter().collect();
+    if dry_run {
+        Ok((
+            etymon_gc::plan(repo.objects(), &roots)?.unreachable.len(),
+            0,
+        ))
+    } else {
+        Ok((0, etymon_gc::collect(repo.objects(), &roots)?.removed.len()))
+    }
+}
+
+fn current_dictionary_id(repo: &Repo) -> Option<u32> {
+    fs::read_to_string(repo.objects().dictionary_dir().join("current"))
+        .ok()
+        .and_then(|text| u32::from_str_radix(text.trim(), 16).ok())
+}
+
+fn prune_dictionaries(repo: &Repo) -> Result<(Vec<u32>, Vec<u32>)> {
+    let _gc = repo.lock_gc_exclusive()?;
+    let used = repo.objects().used_dictionary_ids()?;
+    let current = current_dictionary_id(repo);
+    let directory = repo.objects().dictionary_dir();
+    let mut removed = Vec::new();
+    let mut kept = Vec::new();
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((removed, kept)),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".dict") else {
+            continue;
+        };
+        let Some(id) = u32::from_str_radix(stem, 16).ok() else {
+            continue;
+        };
+        if used.contains(&id) || current == Some(id) {
+            kept.push(id);
+        } else {
+            fs::remove_file(entry.path())?;
+            removed.push(id);
+        }
+    }
+    removed.sort_unstable();
+    kept.sort_unstable();
+    Ok((removed, kept))
 }
 
 fn directory_bytes(path: &Path) -> Result<u64> {

@@ -518,6 +518,7 @@ dependencies = [
  "etymon-diff",
  "etymon-gc",
  "etymon-log",
+ "etymon-odb",
  "etymon-refs",
  "etymon-repo",
  "etymon-review",

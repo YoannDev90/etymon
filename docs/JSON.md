@@ -40,7 +40,8 @@ mixing human text into stdout.
 `log`, `semantic-diff`, `fsck` and `gc` accept `--limit N`. Zero, the default,
 means no limit. A limited result has `truncated: true` when more entries existed
 than were returned. The `*_total` fields, where present, always report the full
-count.
+count. `repack` does not accept a limit: it either finishes or fails; `--dry-run`
+is the safe way to see its size first.
 
 ## Commands
 
@@ -162,3 +163,44 @@ Epoch commands carry `action`:
 {"action": "epoch-list", "epochs": [{"epoch": "...", "commit": "...", "roots": 9}]}
 {"action": "epoch-close", "epoch": "...", "changed": true}
 ```
+
+### `dictionary`
+
+The inspect form lists the current dictionary and every known one:
+
+```json
+{"current": "3fa49c9a", "dictionaries": [{"id": "3fa49c9a", "bytes": 16384}],
+ "trained": null, "applied": null, "pruned": null}
+```
+
+`--train` fills `trained`; `--apply` runs a repack and puts the repack result in
+`applied`; `--prune` fills `pruned`:
+
+```json
+{"current": "...", "dictionaries": [{"id": "...", "bytes": 16384}],
+ "trained": {"id": "...", "bytes": 16384, "path": ".etymon/dicts/....dict"},
+ "applied": {"dry_run": false, "checked": 12, "rewritten": 5,
+             "would_rewrite": 0, "objects_before": 12, "objects_after": 12,
+             "bytes_before": 100, "bytes_after": 80, "pruned": 0,
+             "would_prune": 0},
+ "pruned": {"removed": ["..."], "kept": ["..."]}}
+```
+
+`--train --apply` trains and repacks in one command. `--prune` removes only
+dictionary files that no existing object frame names and that are not the
+current one.
+
+### `repack`
+
+A dry run computes the new bytes without writing:
+
+```json
+{"dry_run": true, "checked": 12, "rewritten": 0, "would_rewrite": 5,
+ "objects_before": 12, "objects_after": null, "bytes_before": 100,
+ "bytes_after": null, "pruned": 0, "would_prune": 0}
+```
+
+A real run fills `rewritten`, `objects_after` and `bytes_after`. `--progress`
+writes only progress lines to stderr, never to stdout. `--prune` runs the same
+reachability sweep as `gc` after rewriting; its result is `pruned` (or
+`would_prune` in a dry run).

@@ -3110,6 +3110,11 @@ fn dictionary_training_and_chunked_objects_round_trip() {
         String::from_utf8_lossy(&repack.stderr)
     );
     assert_eq!(run(root, &["cat-file", "-p", &oid]).stdout, payload);
+    assert!(run(root, &["checkout", "main", "copy"]).status.success());
+    assert_eq!(
+        fs::read(root.join("copy/big.bin")).expect("checkout"),
+        payload
+    );
     let check = run(root, &["fsck"]);
     assert!(check.status.success());
     assert!(
@@ -3187,4 +3192,158 @@ fn fsck_reports_a_missing_chunk() {
         String::from_utf8_lossy(&check.stderr)
     );
     assert!(text.contains("chunk"), "{text}");
+}
+
+#[test]
+fn repack_dry_run_is_read_only_and_a_rerun_is_idempotent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    let header = root.join(".etymon/repo");
+    let text = fs::read_to_string(&header).expect("header");
+    fs::write(&header, text.replace("etymon: 3", "etymon: 1")).expect("downgrade");
+    fs::write(root.join("a.txt"), b"repack me\n".repeat(8192)).expect("write");
+    let commit = stdout(&run(root, &["commit", "-m", "first"]))
+        .trim()
+        .to_string();
+
+    let dry = run(root, &["repack", "--dry-run", "--json"]);
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry = json_stdout(&dry);
+    assert_eq!(dry["dry_run"], true);
+    assert!(dry["would_rewrite"].as_u64().expect("would_rewrite") > 0);
+    assert!(dry["objects_after"].is_null());
+    assert!(dry["bytes_after"].is_null());
+    assert!(
+        fs::read_to_string(&header)
+            .expect("header")
+            .contains("etymon: 1")
+    );
+    assert!(run(root, &["cat-file", "-p", &commit]).status.success());
+
+    let progress = run(root, &["repack", "--dry-run", "--progress", "--json"]);
+    assert!(progress.status.success());
+    assert!(json_stdout(&progress)["dry_run"].as_bool().unwrap_or(false));
+    assert!(String::from_utf8_lossy(&progress.stderr).contains("repack:"));
+
+    // A crash after the header rewrite leaves a valid mixed store: format 3
+    // accepts the raw objects the old writer made.
+    let text = fs::read_to_string(&header).expect("header");
+    fs::write(&header, text.replace("etymon: 1", "etymon: 3")).expect("upgrade header only");
+    assert!(run(root, &["cat-file", "-p", &commit]).status.success());
+    assert!(run(root, &["fsck"]).status.success());
+
+    let first = run(root, &["repack", "--json"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first = json_stdout(&first);
+    assert!(first["rewritten"].as_u64().expect("rewritten") > 0);
+    assert!(first["objects_after"].as_u64().expect("objects_after") > 0);
+    assert!(
+        fs::read_to_string(&header)
+            .expect("header")
+            .contains("etymon: 3")
+    );
+
+    let second = run(root, &["repack", "--json"]);
+    assert!(second.status.success());
+    assert_eq!(json_stdout(&second)["rewritten"], 0);
+}
+
+#[test]
+fn repack_prune_removes_unreachable_objects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"kept\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+    fs::write(root.join("orphan.bin"), b"unreachable\n").expect("write");
+    let orphan = stdout(&run(root, &["hash-object", "-w", "orphan.bin"]))
+        .trim()
+        .to_string();
+    assert!(run(root, &["cat-file", "-p", &orphan]).status.success());
+
+    let dry = run(root, &["repack", "--prune", "--dry-run", "--json"]);
+    assert!(dry.status.success());
+    assert!(
+        json_stdout(&dry)["would_prune"]
+            .as_u64()
+            .expect("would_prune")
+            >= 1
+    );
+    assert!(run(root, &["cat-file", "-p", &orphan]).status.success());
+
+    let repack = run(root, &["repack", "--prune", "--json"]);
+    assert!(
+        repack.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repack.stderr)
+    );
+    assert!(json_stdout(&repack)["pruned"].as_u64().expect("pruned") >= 1);
+    assert!(!run(root, &["cat-file", "-p", &orphan]).status.success());
+}
+
+#[test]
+fn dictionary_train_apply_and_prune_round_trip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    for index in 0..20 {
+        fs::write(
+            root.join(format!("sample-{index}.txt")),
+            format!("dictionary apply sample {index}\n").repeat(16),
+        )
+        .expect("write");
+    }
+    assert!(run(root, &["commit", "-m", "samples"]).status.success());
+
+    let trained = run(root, &["dictionary", "--train", "--apply", "--json"]);
+    assert!(
+        trained.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trained.stderr)
+    );
+    let trained = json_stdout(&trained);
+    let id = trained["trained"]["id"].as_str().expect("id").to_string();
+    assert!(!id.is_empty());
+    assert!(trained["applied"]["rewritten"].as_u64().expect("rewritten") > 0);
+    let dictionaries = root.join(".etymon/dicts");
+    let dictionary = dictionaries.join(format!("{id}.dict"));
+    assert!(dictionary.is_file());
+
+    fs::copy(&dictionary, dictionaries.join("deadbeef.dict")).expect("copy");
+    let pruned = run(root, &["dictionary", "--prune", "--json"]);
+    assert!(
+        pruned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pruned.stderr)
+    );
+    let pruned = json_stdout(&pruned);
+    let removed = pruned["pruned"]["removed"]
+        .as_array()
+        .expect("removed")
+        .iter()
+        .filter_map(|id| id.as_str())
+        .collect::<Vec<_>>();
+    assert!(removed.contains(&"deadbeef"), "{removed:?}");
+    let known = pruned["dictionaries"]
+        .as_array()
+        .expect("dictionaries")
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .collect::<Vec<_>>();
+    assert!(!known.contains(&"deadbeef"), "{known:?}");
+    assert!(dictionary.is_file());
+    assert!(
+        fs::read_to_string(dictionaries.join("current"))
+            .expect("current")
+            .contains(&id)
+    );
 }

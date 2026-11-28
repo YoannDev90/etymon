@@ -91,23 +91,30 @@ are all closed; what remains is design detail to settle as the code lands.
       `dicts/<id>.dict` files, a `dicts/current` pointer, and a frame dictionary
       id so a retraining leaves old frames readable. The encoder compares frames
       with and without the current dictionary. `etymon dictionary --train`
-      creates one; `etymon repack` applies it to existing objects.
+      creates one; `--apply` or `etymon repack` applies it to existing objects;
+      `dictionary --prune` removes files no frame names and that are not current.
 - [x] Chunking: implemented for format 3. One logical object is still one
       payload; a blob of 1 MiB or more is stored as an immutable manifest of
       FastCDC chunk oids and lengths, and the chunks are ordinary blobs. The
       collector and `fsck` follow the manifest. Format 1 and 2 stay unchunked.
-- [ ] Dictionary value: `benches/compress.sh` shows that a dictionary trained
+- [x] Dictionary value: `benches/compress.sh` shows that a dictionary trained
       mid-history can cost more than it saves on a small generated tree, while
-      training and then repacking cuts the existing store. The follow-up is to
-      tune sample selection and decide whether training should happen after a
-      fixed number of objects rather than on request.
+      training and then repacking cuts the existing store. Training stays
+      explicit: the sample is taken at a deterministic stride over object ids so
+      it covers the store, and `dictionary --train --apply` is the supported
+      one-pass path. Automatic training is not enabled; a threshold would have to
+      be justified by a measured workload. `dictionary --prune` removes files no
+      frame names and that are not current.
 - [ ] Chunk parameters: the 64 KiB / 256 KiB / 1 MiB FastCDC window is fixed in
       the format. Measure other windows before changing it; a change is a format
       version change because it moves chunk boundaries.
-- [ ] Repack cost and old chunks: `etymon repack` walks every object under the
-      collection lock. Measure it on a large store and decide whether it should
-      run in a worker or reclaim superseded chunks itself instead of leaving
-      that to `gc`.
+- [x] Repack cost and old chunks: measured with `benches/repack-scale.sh`: a
+      1 GiB raw store with 131 objects repacks to 3 241 chunk objects in 4.3 s
+      with max RSS under 2 MiB, because it streams one object at a time. No
+      worker or resume journal is needed; a second run is a no-op. The header is
+      written first and every object replacement is atomic, so an interrupted run
+      leaves a valid mixed store. `repack --prune` runs the collector after the
+      rewrite; `--dry-run` previews the work.
 - [x] Remote CAS: protocol, integrity, resumability, authentication, caching.
       HTTP/1.1 `GET`/`HEAD`/`PUT`/`PATCH` on `/objects/{oid}`. The id is the
       `ETag`; every put is decoded, hashed and canonicalised before it is

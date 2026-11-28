@@ -518,3 +518,48 @@ fn a_workspace_survives_losing_its_initial_state() {
     assert_eq!(listed[0].branch, "refs/heads/main");
     assert!(!listed[0].stale);
 }
+
+#[test]
+fn a_lower_tree_materialises_a_chunked_dictionary_blob() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+    for index in 0..64 {
+        repo.write_object(&Object::Blob(
+            format!("lower dictionary sample {index}\n")
+                .repeat(16)
+                .into_bytes(),
+        ))
+        .expect("sample");
+    }
+    let (id, dictionary) = repo.objects().train_dictionary(2048).expect("train");
+    let directory = repo.objects().dictionary_dir();
+    fs::create_dir_all(&directory).expect("dictionary directory");
+    fs::write(directory.join(format!("{id:08x}.dict")), &dictionary).expect("dictionary");
+    fs::write(directory.join("current"), format!("{id:08x}\n")).expect("current");
+    drop(repo);
+
+    let repo = Repo::open(dir.path()).expect("reopen");
+    let payload = b"lower dictionary sample text ".repeat(64 * 1024);
+    let blob = repo
+        .write_object(&Object::Blob(payload.clone()))
+        .expect("blob");
+    let tree = Tree::new(vec![
+        TreeEntry::new(EntryMode::File, "big.bin", blob).expect("entry"),
+    ])
+    .expect("tree");
+    let tree = repo.write_object(&Object::Tree(tree)).expect("tree");
+    let identity = Identity::new("t", "t@example.com", 0, "+0000").expect("identity");
+    let commit = create_commit(
+        &repo,
+        tree,
+        &[],
+        &identity,
+        &identity,
+        b"chunked",
+        Vec::new(),
+    )
+    .expect("commit");
+
+    let lower = ensure_lower(&repo, commit).expect("lower");
+    assert_eq!(fs::read(lower.join("big.bin")).expect("read"), payload);
+}

@@ -388,3 +388,39 @@ fn repack_rewrites_a_raw_object_without_changing_its_oid() {
     assert_eq!(compressed.read(oid).expect("read"), Object::Blob(payload));
     assert!(!compressed.repack(oid).expect("second repack"));
 }
+
+#[test]
+fn a_missing_or_corrupt_dictionary_stops_a_dictionary_frame() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let objects = dir.path().join("objects");
+    let db = ObjectDb::open_with_options(&objects, true, true);
+    for index in 0..64 {
+        db.write_object(&Object::Blob(
+            format!("dictionary sample {index}\n")
+                .repeat(16)
+                .into_bytes(),
+        ))
+        .expect("sample");
+    }
+    let (id, dictionary) = db.train_dictionary(2048).expect("train");
+    let directory = db.dictionary_dir();
+    std::fs::create_dir_all(&directory).expect("dict directory");
+    std::fs::write(directory.join(format!("{id:08x}.dict")), &dictionary).expect("dictionary");
+    std::fs::write(directory.join("current"), format!("{id:08x}\n")).expect("current");
+
+    let db = ObjectDb::open_with_options(&objects, true, true);
+    let payload = b"dictionary sample text ".repeat(4096);
+    let oid = db
+        .write_object(&Object::Blob(payload.clone()))
+        .expect("write");
+    assert_eq!(db.read(oid).expect("read"), Object::Blob(payload));
+    assert!(db.used_dictionary_ids().expect("used").contains(&id));
+    let path = directory.join(format!("{id:08x}.dict"));
+    std::fs::write(&path, b"not a zstd dictionary").expect("corrupt dictionary");
+    let fresh = ObjectDb::open_with_options(&objects, true, true);
+    assert!(matches!(fresh.read(oid), Err(Error::Compression { .. })));
+    std::fs::remove_file(path).expect("remove dictionary");
+
+    let fresh = ObjectDb::open_with_options(&objects, true, true);
+    assert!(matches!(fresh.read(oid), Err(Error::Compression { .. })));
+}

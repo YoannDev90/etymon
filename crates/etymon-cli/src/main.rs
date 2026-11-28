@@ -373,7 +373,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<GcAction>,
     },
-    /// Inspect or train the zstd dictionary used for object compression.
+    /// Inspect, train, apply or prune the zstd dictionary used for compression.
     Dictionary {
         /// Train a dictionary from the repository's existing objects.
         #[arg(long)]
@@ -381,9 +381,25 @@ enum Command {
         /// Maximum dictionary size, in bytes.
         #[arg(long, default_value_t = 16_384)]
         size: usize,
+        /// Repack every object after training or with the current dictionary.
+        #[arg(long)]
+        apply: bool,
+        /// Remove dictionary files no object and no current pointer uses.
+        #[arg(long)]
+        prune: bool,
     },
     /// Recompress every object with the current format and dictionary.
-    Repack,
+    Repack {
+        /// Report what would be rewritten without changing any object.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print progress to stderr while objects are rewritten.
+        #[arg(long)]
+        progress: bool,
+        /// Remove objects no ref, reflog, ready branch, change, workspace or epoch reaches.
+        #[arg(long)]
+        prune: bool,
+    },
     /// Serve this repository so other agents can write to it.
     Daemon {
         /// Stop the daemon that is serving this repository.
@@ -531,8 +547,17 @@ fn run_json(command: Command) -> Result<()> {
             limit,
             action,
         } => gc::run(dry_run, action, limit, true),
-        Command::Dictionary { .. } => Err(json::unsupported()),
-        Command::Repack => Err(json::unsupported()),
+        Command::Dictionary {
+            train,
+            size,
+            apply,
+            prune,
+        } => objects::dictionary(train, size, apply, prune, true),
+        Command::Repack {
+            dry_run,
+            progress,
+            prune,
+        } => objects::repack(dry_run, progress, prune, true),
         _ => Err(json::unsupported()),
     }
 }
@@ -614,8 +639,17 @@ fn run_human(command: Command) -> Result<()> {
             limit,
             action,
         } => gc::run(dry_run, action, limit, false),
-        Command::Dictionary { train, size } => objects::dictionary(train, size),
-        Command::Repack => objects::repack(),
+        Command::Dictionary {
+            train,
+            size,
+            apply,
+            prune,
+        } => objects::dictionary(train, size, apply, prune, false),
+        Command::Repack {
+            dry_run,
+            progress,
+            prune,
+        } => objects::repack(dry_run, progress, prune, false),
         Command::Daemon {
             stop,
             listen,

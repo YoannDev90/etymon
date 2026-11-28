@@ -133,6 +133,23 @@ dictionary is for: many small objects that share the repository's own vocabulary
 It is not evidence that a dictionary trained before the objects exist will help
 future commits; the first table says the opposite for this workload.
 
+## Repack at scale
+
+Measured 2026-11-26 with `benches/repack-scale.sh` on incompressible files, so
+the run measures the v1 raw -> v3 chunked migration rather than zstd:
+
+| Files | Input | Objects | Bytes before | Bytes after | Time | Max RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| 64 | 256 MiB | 67 -> 873 | 268 439 212 | 268 470 126 | 1 043 ms | 1 788 KiB |
+| 128 | 1 GiB | 131 -> 3 241 | 1 073 748 908 | 1 073 869 117 | 4 262 ms | 1 900 KiB |
+
+Repack streams one object at a time: the maximum resident set stays under 2 MiB
+even for a 1 GiB store. A full worker and a resume journal are therefore not
+needed. The command is idempotent (a second run rewrites nothing), and the header
+is written before the objects, so an interrupted run leaves a valid mixed store.
+`--dry-run` reports the work without writing; `--progress` reports the stream;
+`--prune` runs the collector after the rewrite.
+
 ## Content-defined chunking
 
 Measured 2026-11-26 with `benches/chunk.sh`: four 4 MiB files, three commits, with

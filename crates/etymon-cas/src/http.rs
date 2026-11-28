@@ -1227,7 +1227,7 @@ mod tests {
 
     use etymon_auth::{Authority, Principal, Scope};
     use etymon_core::hash::{encode_object, hash_payload};
-    use etymon_core::object::ObjectType;
+    use etymon_core::object::{Object, ObjectType};
     use etymon_core::oid::Oid;
 
     use super::*;
@@ -1235,6 +1235,26 @@ mod tests {
     fn blob(bytes: &[u8]) -> (Oid, Vec<u8>) {
         let encoded = encode_object(ObjectType::Blob, bytes);
         (hash_payload(ObjectType::Blob, bytes), encoded)
+    }
+
+    fn store_with_dictionary(dir: &tempfile::TempDir) -> Store {
+        let store = Store::open(dir.path());
+        for index in 0..64 {
+            store
+                .objects()
+                .write_object(&Object::Blob(
+                    format!("http dictionary sample {index}\n")
+                        .repeat(16)
+                        .into_bytes(),
+                ))
+                .expect("sample");
+        }
+        let (id, dictionary) = store.objects().train_dictionary(2048).expect("train");
+        let directory = store.objects().dictionary_dir();
+        std::fs::create_dir_all(&directory).expect("dictionary directory");
+        std::fs::write(directory.join(format!("{id:08x}.dict")), &dictionary).expect("dictionary");
+        std::fs::write(directory.join("current"), format!("{id:08x}\n")).expect("current");
+        Store::open(dir.path())
     }
 
     fn now() -> i64 {
@@ -1577,5 +1597,42 @@ mod tests {
         );
         assert!(parse_range("bytes=4-2").is_err());
         assert!(parse_range("bytes=0-1,3-4").is_err());
+    }
+    #[test]
+    fn a_chunked_object_round_trips_over_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let mut state = 0x9e37_79b9u32;
+        let payload: Vec<u8> = (0..(2 << 20))
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let (oid, bytes) = blob(&payload);
+
+        client.put(oid, &bytes).expect("put");
+        assert_eq!(client.get(oid).expect("get"), bytes);
+        assert_eq!(
+            client.get_from(oid, 10).expect("range"),
+            bytes[10..].to_vec()
+        );
+        server.shutdown();
+    }
+    #[test]
+    fn a_chunked_dictionary_object_round_trips_over_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store_with_dictionary(&dir);
+        let mut server = Server::bind(store, "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let payload = b"http dictionary sample text ".repeat(64 * 1024);
+        let (oid, bytes) = blob(&payload);
+
+        client.put(oid, &bytes).expect("put");
+        assert_eq!(client.get(oid).expect("get"), bytes);
+        server.shutdown();
     }
 }
