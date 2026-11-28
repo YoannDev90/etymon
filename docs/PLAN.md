@@ -301,7 +301,11 @@ Each item here is an experiment with a measurable outcome, not a default.
   an immutable manifest of ordered chunk oids and lengths; chunks are ordinary
   blob objects, so trees do not change. The collector and `fsck` follow the
   manifest. `benches/chunk.sh` measures the saving on large files that change
-  between commits. Delta compression is not added: chunk reuse is the mechanism.
+  between commits. `benches/chunk-params.sh` compared four windows: 32 KiB is
+  17.2% smaller but creates 62.5% more objects, 128 KiB creates 23% fewer objects
+  and costs 11.9% more bytes, and `fsck` stays within noise. The current window
+  stays; changing it is a format version change. Delta compression is not added:
+  chunk reuse is the mechanism.
 - **Compression and dictionaries.** `zstd` level 3 in a format-2 envelope, with
   raw storage when the frame is not smaller (`docs/FORMAT.md`). Format 3 adds
   versioned dictionaries in `dicts/<id>.dict`, a `dicts/current` pointer, and a

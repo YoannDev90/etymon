@@ -140,8 +140,30 @@ mod tests {
         let raw = b"etymon dictionary sample ".repeat(4096);
         let encoded = encode(&raw, Some(&dictionary)).expect("encode");
         assert!(is_compressed(&encoded));
+        let id = zstd::zstd_safe::get_dict_id_from_dict(&dictionary)
+            .expect("dictionary id")
+            .get();
+        assert_eq!(dictionary_id(&encoded), Some(id));
         assert_eq!(decode(&encoded, Some(&dictionary)).expect("decode"), raw);
         assert!(decode(&encoded, None).is_err());
+        assert!(decode(&encoded, Some(b"not the dictionary")).is_err());
+    }
+
+    #[test]
+    fn a_frame_declaring_more_than_the_limit_is_rejected() {
+        let mut bytes = MAGIC.to_vec();
+        varint::write(&mut bytes, MAX_RAW + 1);
+        bytes.extend_from_slice(b"whatever");
+        assert!(decode(&bytes, None).is_err());
+    }
+
+    #[test]
+    fn dictionary_ids_require_a_compressed_frame() {
+        assert_eq!(dictionary_id(b"plain object"), None);
+        let mut bytes = MAGIC.to_vec();
+        varint::write(&mut bytes, 4);
+        bytes.extend_from_slice(b"bad frame");
+        assert_eq!(dictionary_id(&bytes), None);
     }
 
     #[test]

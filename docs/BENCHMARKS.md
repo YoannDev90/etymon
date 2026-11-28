@@ -158,14 +158,38 @@ incompressible, so the saving is chunk reuse rather than zstd.
 
 | Format | Objects | Bytes | `fsck` |
 |---|---|---|---|
-| 2, whole blobs | 18 | 50 332 812 | 109 ms |
-| 3, chunked | 88 | 26 961 445 | 111 ms |
+| 2, whole blobs | 18 | 50 332 812 | 110 ms |
+| 3, chunked | 88 | 26 961 444 | 109 ms |
 
 Chunking saves 46.4% of the stored bytes across the three revisions and leaves
 `fsck` within 2%. The extra object count is the chunks; the format-3 manifest
 files are small. A single commit of the same files has the same size in both
 formats apart from manifest overhead, so the gain comes from revisions that share
 content.
+
+### FastCDC window
+
+`benches/chunk-params.sh` repeats the same workload for several windows. The
+minimum and maximum stay within the format limits; the average is the cut
+threshold. Three runs were taken on 2026-11-26, release build; bytes are stable
+to one byte and the `fsck` column is the median.
+
+| Min | Average | Max | Objects | Bytes | `fsck` |
+|---:|---:|---:|---:|---:|---:|
+| 32 KiB | 128 KiB | 512 KiB | 143 | 22 336 599 | 108 ms |
+| 64 KiB | 256 KiB | 1 MiB | 88 | 26 961 444 | 109 ms |
+| 128 KiB | 512 KiB | 1 MiB | 68 | 30 167 640 | 113 ms |
+| 256 KiB | 1 MiB | 1 MiB | 57 | 29 704 662 | 116 ms |
+
+The 32 KiB window stores 17.2% fewer bytes than the current 64 KiB window on
+this workload, but creates 62.5% more objects (143 against 88). The 128 KiB
+window creates 23% fewer objects than the current window and costs 11.9% more
+bytes. At four files, `fsck` is dominated by reading the files and its variation
+is within the run-to-run noise; it does not show the object-count cost at this
+scale. The current 64 KiB / 256 KiB / 1 MiB window is retained as the balance
+between deduplication and object count. The window is part of the format: a
+different window changes chunk boundaries and therefore requires a new major
+format version, not a compatibility switch.
 
 ## What the numbers say
 

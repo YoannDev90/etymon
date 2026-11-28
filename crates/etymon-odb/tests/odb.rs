@@ -8,7 +8,8 @@ use etymon_core::object::{Object, ObjectType};
 use etymon_core::oid::Oid;
 use etymon_core::tag::Tag;
 use etymon_core::tree::{EntryMode, Tree, TreeEntry};
-use etymon_odb::{Error, ObjectDb};
+use etymon_core::varint;
+use etymon_odb::{Error, MAX_DICTIONARY_SIZE, ObjectDb};
 
 fn ident() -> Identity {
     Identity::new("Ada", "ada@example.com", 1_795_000_000, "+0100").expect("identity")
@@ -423,4 +424,38 @@ fn a_missing_or_corrupt_dictionary_stops_a_dictionary_frame() {
 
     let fresh = ObjectDb::open_with_options(&objects, true, true);
     assert!(matches!(fresh.read(oid), Err(Error::Compression { .. })));
+}
+
+#[test]
+fn a_cyclic_chunk_manifest_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let oid = Oid::from_bytes([9; 32]);
+    let mut manifest = vec![0x00, b'C', b'K', 0x01];
+    varint::write(&mut manifest, 100);
+    varint::write(&mut manifest, 1);
+    manifest.extend_from_slice(oid.as_bytes());
+    varint::write(&mut manifest, 100);
+    let path = db.path_for(oid);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+    std::fs::write(&path, manifest).expect("manifest");
+
+    assert!(matches!(db.read(oid), Err(Error::Chunking { .. })));
+}
+
+#[test]
+fn a_dictionary_larger_than_the_limit_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    assert!(db.train_dictionary(MAX_DICTIONARY_SIZE + 1).is_err());
+
+    let directory = db.dictionary_dir();
+    std::fs::create_dir_all(&directory).expect("directory");
+    std::fs::write(
+        directory.join("huge.dict"),
+        vec![0u8; MAX_DICTIONARY_SIZE + 1],
+    )
+    .expect("huge dictionary");
+    let reopened = db_after_dictionary(&dir);
+    assert!(reopened.dictionary().is_none());
 }

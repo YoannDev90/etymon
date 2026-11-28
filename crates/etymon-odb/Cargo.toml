@@ -14,6 +14,12 @@ etymon-storage = { path = "../etymon-storage", version = "0.0.0" }
 thiserror = { workspace = true }
 zstd = { workspace = true }
 
+[features]
+# Measurement-only FastCDC window overrides; never enable for a release binary.
+chunk-params = []
+# Exposes decoder entry points to the fuzz crate. Not part of the public format.
+fuzz = []
+
 [dev-dependencies]
 tempfile = "3"
 

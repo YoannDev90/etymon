@@ -464,7 +464,12 @@ The format makes these v3 scope choices:
 - Case-insensitive filesystems are not supported. A checkout on such a
   filesystem is unsupported; it is not a compatibility target.
 - A format-3 chunk manifest is not a new object type. Chunks are ordinary blobs,
-  so the object graph and the existing tree modes do not change.
+  so the object graph and the existing tree modes do not change. A chunk must
+  not itself be a manifest; a nested or cyclic manifest is rejected rather than
+  followed.
+- The FastCDC window is part of the format: 64 KiB minimum, 256 KiB target and
+  1 MiB maximum. A different window moves chunk boundaries and therefore needs a
+  new major format version.
 - The snapshot format is not part of the object format; it is defined by the
   snapshot work tracked separately.
 

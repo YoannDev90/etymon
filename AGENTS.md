@@ -29,7 +29,9 @@ cargo test -p etymon-daemon --features chaos --test chaos -- --test-threads=1
 ```
 
 `mise` itself lives in `~/.local/bin/mise` and is installed from the GitHub
-release tarball, not from a pipe-to-shell script.
+release tarball, not from a pipe-to-shell script. The remote checks are in
+`.github/workflows/ci.yml`: test, clippy, fmt and deny. The fuzz crate is excluded
+and needs a nightly toolchain plus `cargo-fuzz`.
 
 The sandbox home directory has been reset at least once, which removes
 `~/.local`, `~/.cargo` and `~/.rustup`. If `cargo` disappears, reinstall: fetch
@@ -126,6 +128,11 @@ authorization, and `etymon gc` roots.
 - The review screen is a function of `App`: `render_once` draws the same code into a
   `TestBackend`, so a screen is tested as text. The three views keep their own cursor;
   `reach` walks the call graph three steps and stops.
+- FastCDC parameters are fixed in format 3: `benches/chunk-params.sh` compares
+  windows through the measurement-only `chunk-params` feature. Never enable that
+  feature for a release binary; changing a window is a format version change.
+  `format3` in `fuzz/` targets manifests, frames and dictionaries; chunks may not
+  themselves be manifests, so cyclic manifests are rejected.
 - `etymon-diff` merges lines by laying each side's hunks over the base and settling the
   regions both sides changed: what they wrote the same is agreed, what is left on one
   side is an addition. A conflict needs both sides to have written something different.

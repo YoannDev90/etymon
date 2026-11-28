@@ -536,6 +536,10 @@ impl ObjectDb {
 
     /// Reads a payload and its type, verifying both against `oid`.
     pub fn read_raw(&self, oid: Oid) -> Result<(ObjectType, Vec<u8>), Error> {
+        self.read_raw_inner(oid, 0)
+    }
+
+    fn read_raw_inner(&self, oid: Oid, depth: usize) -> Result<(ObjectType, Vec<u8>), Error> {
         let bytes = match fs::read(self.path_for(oid)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -544,6 +548,12 @@ impl ObjectDb {
             Err(error) => return Err(Error::Io(error)),
         };
         let bytes = if chunking::is_chunked(&bytes) {
+            if depth > 0 {
+                return Err(Error::Chunking {
+                    oid,
+                    message: "a chunk cannot itself be a chunk manifest".to_string(),
+                });
+            }
             self.assemble_chunked(oid, &bytes)?
         } else if compression::is_compressed(&bytes) {
             let dictionary = match compression::dictionary_id(&bytes) {
@@ -571,10 +581,12 @@ impl ObjectDb {
             chunking::decode(bytes).map_err(|message| Error::Chunking { oid, message })?;
         let mut payload = Vec::with_capacity(total);
         for (chunk_oid, length) in chunks {
-            let (kind, chunk) = self.read_raw(chunk_oid).map_err(|error| Error::Chunking {
-                oid,
-                message: format!("chunk {chunk_oid}: {error}"),
-            })?;
+            let (kind, chunk) =
+                self.read_raw_inner(chunk_oid, 1)
+                    .map_err(|error| Error::Chunking {
+                        oid,
+                        message: format!("chunk {chunk_oid}: {error}"),
+                    })?;
             if kind != ObjectType::Blob {
                 return Err(Error::Chunking {
                     oid,
@@ -602,6 +614,41 @@ impl ObjectDb {
             });
         }
         Ok(encode_object(ObjectType::Blob, &payload))
+    }
+}
+
+/// Decoder entry points for the fuzz crate.
+///
+/// Enabled only by the `fuzz` feature; the production API is `ObjectDb`.
+#[cfg(feature = "fuzz")]
+pub mod fuzz {
+    use etymon_core::oid::Oid;
+
+    use crate::{chunking, compression};
+
+    /// Decodes a chunk manifest and returns its declared length and chunks.
+    pub fn decode_chunk_manifest(bytes: &[u8]) -> Result<(usize, Vec<(Oid, usize)>), String> {
+        chunking::decode(bytes)
+    }
+
+    /// Decodes a compressed object frame with an optional dictionary.
+    pub fn decode_compression_frame(
+        bytes: &[u8],
+        dictionary: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        compression::decode(bytes, dictionary)
+    }
+
+    /// Returns the dictionary id recorded in a compressed frame.
+    #[must_use]
+    pub fn dictionary_id(bytes: &[u8]) -> Option<u32> {
+        compression::dictionary_id(bytes)
+    }
+
+    /// Splits a payload with the production FastCDC parameters.
+    #[must_use]
+    pub fn split_chunks(data: &[u8]) -> usize {
+        chunking::split(data).len()
     }
 }
 

@@ -105,9 +105,13 @@ are all closed; what remains is design detail to settle as the code lands.
       one-pass path. Automatic training is not enabled; a threshold would have to
       be justified by a measured workload. `dictionary --prune` removes files no
       frame names and that are not current.
-- [ ] Chunk parameters: the 64 KiB / 256 KiB / 1 MiB FastCDC window is fixed in
-      the format. Measure other windows before changing it; a change is a format
-      version change because it moves chunk boundaries.
+- [x] Chunk parameters: the 64 KiB / 256 KiB / 1 MiB FastCDC window is fixed in
+      the format. `benches/chunk-params.sh` compared four windows on the same
+      large-file edit workload. A 32 KiB window is 17.2% smaller but creates
+      62.5% more chunk objects; a 128 KiB window creates 23% fewer objects and
+      costs 11.9% more bytes. `fsck` is within run-to-run noise at this scale.
+      The current window is retained; a change moves chunk boundaries and is a
+      format version change, never a compatibility switch.
 - [x] Repack cost and old chunks: measured with `benches/repack-scale.sh`: a
       1 GiB raw store with 131 objects repacks to 3 241 chunk objects in 4.3 s
       with max RSS under 2 MiB, because it streams one object at a time. No

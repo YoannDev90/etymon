@@ -13,11 +13,19 @@ etymon-auth = { path = "../crates/etymon-auth" }
 etymon-cas = { path = "../crates/etymon-cas" }
 etymon-core = { path = "../crates/etymon-core" }
 etymon-log = { path = "../crates/etymon-log" }
+etymon-odb = { path = "../crates/etymon-odb", features = ["fuzz"] }
 etymon-transport = { path = "../crates/etymon-transport" }
 
 [[bin]]
 name = "parsers"
 path = "fuzz_targets/parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format3"
+path = "fuzz_targets/format3.rs"
 test = false
 doc = false
 bench = false

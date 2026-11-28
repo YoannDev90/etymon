@@ -19,6 +19,44 @@ const MASK: u64 = (1 << 18) - 1;
 const MAX_CHUNKS: u64 = 1 << 20;
 const MAX_TOTAL: u64 = 1 << 30;
 
+/// The cut window. Kept in one place so a measurement can override it without
+/// changing the production defaults.
+#[derive(Clone, Copy)]
+struct Parameters {
+    min: usize,
+    max: usize,
+    mask: u64,
+}
+
+fn default_parameters() -> Parameters {
+    Parameters {
+        min: MIN_SIZE,
+        max: MAX_SIZE,
+        mask: MASK,
+    }
+}
+
+#[cfg(feature = "chunk-params")]
+fn parameters() -> Parameters {
+    use std::env;
+
+    let read =
+        |name: &str| -> Option<usize> { env::var(name).ok().and_then(|value| value.parse().ok()) };
+    let min = read("ETYMON_CHUNK_MIN").unwrap_or(MIN_SIZE);
+    let average = read("ETYMON_CHUNK_AVG").unwrap_or((MASK as usize) + 1);
+    let max = read("ETYMON_CHUNK_MAX").unwrap_or(MAX_SIZE);
+    if min == 0 || average == 0 || max < min || max > MAX_SIZE || average > max {
+        return default_parameters();
+    }
+    let mask = average.next_power_of_two().saturating_sub(1) as u64;
+    Parameters { min, max, mask }
+}
+
+#[cfg(not(feature = "chunk-params"))]
+fn parameters() -> Parameters {
+    default_parameters()
+}
+
 /// Returns true when `bytes` start with the chunk-manifest magic.
 pub(crate) fn is_chunked(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAGIC)
@@ -30,6 +68,10 @@ pub(crate) fn is_chunked(bytes: &[u8]) -> bool {
 /// content, so inserting bytes near the start of a file does not move every
 /// later chunk.
 pub(crate) fn split(data: &[u8]) -> Vec<&[u8]> {
+    split_with(data, parameters())
+}
+
+fn split_with(data: &[u8], parameters: Parameters) -> Vec<&[u8]> {
     if data.is_empty() {
         return Vec::new();
     }
@@ -40,7 +82,7 @@ pub(crate) fn split(data: &[u8]) -> Vec<&[u8]> {
     for (index, byte) in data.iter().enumerate() {
         hash = (hash << 1).wrapping_add(gear[usize::from(*byte)]);
         let length = index + 1 - start;
-        if length >= MIN_SIZE && ((hash & MASK) == 0 || length >= MAX_SIZE) {
+        if length >= parameters.min && ((hash & parameters.mask) == 0 || length >= parameters.max) {
             chunks.push(&data[start..=index]);
             start = index + 1;
             hash = 0;
@@ -193,5 +235,76 @@ mod tests {
 
         let bad_total = encode(101, &chunks);
         assert!(decode(&bad_total).is_err());
+    }
+
+    fn raw_manifest(total: u64, chunks: &[(Oid, u64)]) -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        varint::write(&mut out, total);
+        varint::write(&mut out, chunks.len() as u64);
+        for (oid, length) in chunks {
+            out.extend_from_slice(oid.as_bytes());
+            varint::write(&mut out, *length);
+        }
+        out
+    }
+
+    #[test]
+    fn a_truncated_manifest_is_rejected_at_every_field() {
+        let chunk = Oid::from_bytes([1; 32]);
+        let bytes = encode(100, &[(chunk, 100)]);
+        for end in 0..bytes.len() {
+            assert!(
+                decode(&bytes[..end]).is_err(),
+                "accepted a manifest truncated at {end}"
+            );
+        }
+        assert!(decode(&bytes).is_ok());
+    }
+
+    #[test]
+    fn manifest_limits_are_enforced() {
+        let chunk = Oid::from_bytes([1; 32]);
+        assert!(decode(&raw_manifest(MAX_TOTAL + 1, &[])).is_err());
+        assert!(decode(&raw_manifest(0, &[])).is_err());
+        assert!(decode(&raw_manifest(0, &[(Oid::ZERO, 0)])).is_err());
+        assert!(decode(&raw_manifest(0, &[(chunk, 0)])).is_err());
+        assert!(decode(&raw_manifest(0, &[(chunk, MAX_SIZE as u64 + 1)])).is_err());
+        assert!(decode(&raw_manifest(1, &[(chunk, 2)])).is_err());
+    }
+
+    #[test]
+    fn duplicate_chunk_references_are_canonical() {
+        let chunk = Oid::from_bytes([1; 32]);
+        let bytes = raw_manifest(200, &[(chunk, 100), (chunk, 100)]);
+        let (total, chunks) = decode(&bytes).expect("duplicate references are allowed");
+        assert_eq!(total, 200);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].0, chunks[1].0);
+    }
+
+    #[test]
+    fn alternative_parameters_still_cover_the_input() {
+        let data: Vec<u8> = (0..(2 << 20)).map(|index| (index % 251) as u8).collect();
+        for parameters in [
+            Parameters {
+                min: 32 * 1024,
+                max: 512 * 1024,
+                mask: (1 << 17) - 1,
+            },
+            Parameters {
+                min: 128 * 1024,
+                max: MAX_SIZE,
+                mask: (1 << 19) - 1,
+            },
+        ] {
+            let chunks = split_with(&data, parameters);
+            assert!(chunks.len() > 1);
+            let joined: Vec<u8> = chunks
+                .iter()
+                .flat_map(|chunk| chunk.iter().copied())
+                .collect();
+            assert_eq!(joined, data);
+            assert!(chunks.iter().all(|chunk| chunk.len() <= parameters.max));
+        }
     }
 }

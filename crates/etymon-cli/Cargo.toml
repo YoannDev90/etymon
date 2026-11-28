@@ -33,6 +33,10 @@ etymon-semantic = { path = "../etymon-semantic", version = "0.0.0" }
 etymon-storage = { path = "../etymon-storage", version = "0.0.0" }
 etymon-workspace = { path = "../etymon-workspace", version = "0.0.0" }
 
+[features]
+# Measurement-only FastCDC window overrides; never enable for a release binary.
+chunk-params = ["etymon-odb/chunk-params"]
+
 [dev-dependencies]
 tempfile = "3"
 
