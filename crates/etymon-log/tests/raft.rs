@@ -28,6 +28,60 @@ fn single_members() -> BTreeMap<u64, BasicNode> {
     BTreeMap::from([(1, BasicNode::new("memory"))])
 }
 
+fn leader(nodes: &[RaftNode]) -> Option<u64> {
+    nodes
+        .iter()
+        .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
+        .map(RaftNode::id)
+}
+
+fn append_with_retry(nodes: &[RaftNode], entry: Entry, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        for node in nodes {
+            match node.append(entry.clone()) {
+                Ok(()) => return,
+                Err(etymon_log::RaftError::NotLeader { .. }) => {}
+                Err(error) => panic!("append failed: {error}"),
+            }
+        }
+        assert!(Instant::now() < deadline, "append found no leader");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn append_from_follower(nodes: &[RaftNode], entry: Entry, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(leader) = leader(nodes)
+            && let Some(follower) = nodes.iter().find(|node| node.id() != leader)
+        {
+            match follower.append(entry.clone()) {
+                Ok(()) => return,
+                Err(etymon_log::RaftError::NotLeader { .. }) => {}
+                Err(error) => panic!("forwarded append failed: {error}"),
+            }
+        }
+        assert!(Instant::now() < deadline, "no follower with a leader");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_convergence(nodes: &[RaftNode], timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let states: Vec<_> = nodes.iter().map(RaftNode::state).collect();
+        if states.windows(2).all(|pair| pair[0] == pair[1]) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nodes did not converge: {states:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_single_node_appends_and_replays_through_raft() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -119,6 +173,7 @@ fn three_nodes_elect_one_leader_and_replicate() {
     let members: BTreeMap<u64, BasicNode> = (1..=3)
         .map(|id| (id, BasicNode::new(format!("memory-{id}"))))
         .collect();
+    let timeout = Duration::from_secs(10);
 
     let mut nodes = Vec::new();
     for id in 1..=3 {
@@ -140,37 +195,15 @@ fn three_nodes_elect_one_leader_and_replicate() {
 
     nodes[0].initialize(members.clone()).expect("initialize");
     for node in &nodes {
-        node.wait_for_leader(Duration::from_secs(5))
-            .expect("leader");
+        node.wait_for_leader(timeout).expect("leader");
     }
 
-    let leader = nodes
-        .iter()
-        .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
-        .expect("a leader");
-    leader.append(entry("refs/heads/main", 3)).expect("append");
-
-    let follower = nodes
-        .iter()
-        .find(|node| node.raft().metrics().borrow_watched().state != ServerState::Leader)
-        .expect("a follower");
-    follower
-        .append(entry("refs/heads/forwarded", 4))
-        .expect("forward to leader");
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline
-        && nodes.iter().any(|node| {
-            !node.state().refs.contains_key("refs/heads/main")
-                || !node.state().refs.contains_key("refs/heads/forwarded")
-        })
-    {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(leader(&nodes).is_some(), "a leader");
+    append_with_retry(&nodes, entry("refs/heads/main", 3), timeout);
+    append_from_follower(&nodes, entry("refs/heads/forwarded", 4), timeout);
+    wait_for_convergence(&nodes, timeout);
 
     let states: Vec<_> = nodes.iter().map(RaftNode::state).collect();
     assert!(states[0].refs.contains_key("refs/heads/main"));
     assert!(states[0].refs.contains_key("refs/heads/forwarded"));
-    assert_eq!(states[0], states[1]);
-    assert_eq!(states[0], states[2]);
 }

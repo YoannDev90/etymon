@@ -34,6 +34,15 @@ const MAX_RESPONSE: usize = MAX_OBJECT_SIZE as usize;
 /// Environment variable naming the object-plane request rate limit.
 const RATE_LIMIT_ENV: &str = "ETYMON_CAS_RATE_LIMIT";
 
+/// Time allowed for one socket write.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Time allowed for the server to finish and answer a request.
+///
+/// A `PUT` is acknowledged only after the store flushes the filesystem, which
+/// can take longer than a short idle timeout on a shared or loaded disk.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Errors from the object plane.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -625,8 +634,8 @@ impl Client {
             headers.push(("authorization".to_string(), format!("Bearer {token}")));
         }
         let tcp = TcpStream::connect(self.addr)?;
-        tcp.set_read_timeout(Some(Duration::from_secs(60)))?;
-        tcp.set_write_timeout(Some(Duration::from_secs(60)))?;
+        tcp.set_read_timeout(Some(RESPONSE_TIMEOUT))?;
+        tcp.set_write_timeout(Some(REQUEST_TIMEOUT))?;
         let mut stream: Box<dyn ReadWrite> = match &self.tls {
             Some((config, server_name)) => {
                 let connection = ClientConnection::new(config.clone(), server_name.clone())?;

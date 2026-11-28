@@ -108,8 +108,63 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo deny check
+cargo +1.89.0 test --workspace --locked
 ```
 
 The fuzz targets are in `fuzz/` and are not part of the workspace because they
 need a nightly toolchain and `libfuzzer-sys`. Run `cargo +nightly fuzz run
 parsers` and `cargo +nightly fuzz run format3` separately.
+
+## Release checklist
+
+Run this from a clean tree at the commit to tag. A release is not ready while
+one item is unchecked.
+
+1. **Version.** Every `Cargo.toml` has the same package version, every internal
+   dependency names that version, `Cargo.lock` agrees, and `CHANGELOG.md` has a
+   section for it.
+2. **Local gates.** Run the four commands above, plus `cargo build --release
+   --locked`.
+3. **Remote gates.** CI is green on `main` for `Format`, `Clippy`, `Test`,
+   `MSRV 1.89`, `Dependencies` and `btrfs backend`. Branch protection should
+   require those six contexts.
+4. **CLI smoke test.** The two binaries agree on the version, and a repository
+   can be created, committed, backed up, restored and checked:
+
+   ```sh
+   etymon --version
+   etyemond --version
+
+   tmp=$(mktemp -d)
+   cd "$tmp"
+   etymon init
+   printf 'release smoke\n' > smoke.txt
+   etymon commit -m smoke
+   etymon backup "$tmp/snapshot"
+   etymon restore "$tmp/snapshot" "$tmp/restored"
+   cd "$tmp/restored"
+   etymon fsck
+   etymon rev-parse HEAD
+   ```
+
+   `restore` must print `fsck clean`, and `fsck` must succeed in the restored
+   repository.
+5. **Format upgrade.** On a format-1 or format-2 fixture, `etymon repack
+   --dry-run` reports work, `etymon repack` upgrades it, and `etymon fsck`
+   succeeds afterwards. Repeat `etymon repack` and check that it is a no-op.
+6. **Daemon and backup.** `etymond <repo>` serves the local socket; `etymon
+   daemon --stop` stops it; `etymon backup --stop-daemon` takes a snapshot
+   while the daemon is running.
+7. **Raft transport.** The opt-in suite starts real daemons, pauses a quorum and
+   kills a leader:
+
+   ```sh
+   cargo test -p etymon-daemon --features chaos --test chaos -- --nocapture
+   ```
+
+8. **Artifact.** After the Release workflow, download the tarball and its
+   checksum from the release page, verify `sha256sum -c`, extract it and run
+   `./etymon --version`. The version must match the tag.
+
+Publish the tag only after items 1–7 pass. A tag containing `-rc.`, `-beta.` or
+`-alpha.` is a prerelease; a stable tag such as `v0.1.0` is the public release.

@@ -6,9 +6,41 @@ use std::process::ExitCode;
 use etymon_repo::Repo;
 
 fn main() -> ExitCode {
-    let target = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
+    let mut args = std::env::args().skip(1);
+    let Some(argument) = args.next() else {
+        return serve(".");
+    };
+    match argument.as_str() {
+        "--version" | "-V" => {
+            if let Some(extra) = args.next() {
+                return unexpected(extra);
+            }
+            println!("etyemond {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        "--help" | "-h" => {
+            if let Some(extra) = args.next() {
+                return unexpected(extra);
+            }
+            help();
+            ExitCode::SUCCESS
+        }
+        target => {
+            if let Some(extra) = args.next() {
+                return unexpected(extra);
+            }
+            serve(target)
+        }
+    }
+}
 
-    let repo = match Repo::discover(Path::new(&target)) {
+fn unexpected(argument: String) -> ExitCode {
+    eprintln!("etyemond: unexpected argument {argument:?}");
+    ExitCode::FAILURE
+}
+
+fn serve(target: &str) -> ExitCode {
+    let repo = match Repo::discover(Path::new(target)) {
         Ok(repo) => repo,
         Err(error) => {
             eprintln!("etyemond: {error}");
@@ -26,4 +58,21 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn help() {
+    println!(
+        "etyemond {}\n\
+         Serve one repository over its Unix socket.\n\
+         \n\
+         Usage: etyemond [REPOSITORY]\n\
+         \n\
+         Arguments:\n\
+           REPOSITORY  Repository root, or a directory inside one (default: .)\n\
+         \n\
+         Options:\n\
+           -h, --help     Print this help\n\
+           -V, --version  Print the version",
+        env!("CARGO_PKG_VERSION")
+    );
 }

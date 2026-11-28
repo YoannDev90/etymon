@@ -46,7 +46,8 @@ verification removes the partial file rather than leaving a poisoned upload.
 
 The answer is sent only after the object directory has been synced. A partial
 chunk is synced before its `202`, so a retry can trust the offset the server
-reports.
+reports. Because that flush can be slow on a shared disk, the client waits up to
+five minutes for the answer; a write has a shorter two-minute socket timeout.
 
 Limits are 1 GiB per object and 64 MiB per request body. A larger object must be
 published with `PATCH` chunks.
