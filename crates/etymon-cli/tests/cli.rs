@@ -2946,6 +2946,88 @@ fn json_errors_and_limits_are_structured() {
 }
 
 #[test]
+fn workspace_exec_runs_in_the_root_and_propagates_the_exit_code() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"a\n").expect("write");
+    assert!(run(repo, &["commit", "-m", "first"]).status.success());
+
+    let workspace = repo.join("runner");
+    let checkout = run(repo, &["checkout", "main", workspace.to_str().unwrap()]);
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    let found = etymon_workspace::Workspace::find(&workspace)
+        .expect("find")
+        .expect("workspace");
+    let id = found.id().to_hex();
+
+    let output = run(
+        &workspace,
+        &[
+            "workspace",
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            "printf '%s\\n' \"$PWD\" \"$ETYMON_WORKSPACE\" \"$ETYMON_AGENT\" \"$ETYMON_BASE\"",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output_text = stdout(&output);
+    let lines: Vec<&str> = output_text.lines().collect();
+    assert_eq!(
+        Path::new(lines[0]).canonicalize().expect("canonical root"),
+        workspace.canonicalize().expect("canonical workspace")
+    );
+    assert_eq!(lines[1], id);
+    assert_eq!(lines[2], found.agent());
+    assert_eq!(lines[3], found.base().to_hex());
+
+    let by_id = run(
+        repo,
+        &[
+            "workspace",
+            "exec",
+            &id,
+            "--",
+            "sh",
+            "-c",
+            "printf '%s' \"$ETYMON_WORKSPACE\"",
+        ],
+    );
+    assert!(
+        by_id.status.success(),
+        "{}",
+        String::from_utf8_lossy(&by_id.stderr)
+    );
+    assert_eq!(stdout(&by_id), id);
+
+    let failure = run(
+        &workspace,
+        &["workspace", "exec", "--", "sh", "-c", "exit 7"],
+    );
+    assert_eq!(failure.status.code(), Some(7));
+
+    let outside = tempfile::tempdir().expect("tempdir");
+    let refused = run(outside.path(), &["workspace", "exec", "--", "true"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not inside a workspace"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}
+
+#[test]
 fn workspace_list_refuses_active_removal_and_force_cleans_state() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path();

@@ -295,6 +295,11 @@ authorization, and `etymon gc` roots.
   stay). `etymon daemon --stop` asks it to leave now.
 - A connection that fails is the client's problem, not the daemon's: `serve` logs and
   carries on, and a client that hangs up before the answer is ignored.
+- `etymon workspace exec [id] -- <program> [args...]` runs a command with the
+  workspace root as its directory, sets `ETYMON_WORKSPACE`, `ETYMON_AGENT`,
+  `ETYMON_BASE` and `ETYMON_BRANCH`, and exits with the child's status. It is a
+  runner, not a sandbox: no mounts, network namespaces or resource limits. Without
+  an id it uses the workspace containing the current directory.
 - Workspaces are watched on request: `Watching` and `Dirty` carry the tree root in
   the frame body, empty meaning the repository's own directory. `Watches` keeps up to
   64 trees, least recently asked dropped first. A workspace's stamps and its marker

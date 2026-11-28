@@ -95,6 +95,14 @@ pub enum WorkspaceAction {
         #[arg(long)]
         force: bool,
     },
+    /// Run a command in a workspace.
+    Exec {
+        /// Workspace identifier; defaults to the workspace containing the current directory.
+        id: Option<String>,
+        /// Program and arguments, after `--`.
+        #[arg(last = true, required = true, num_args = 1..)]
+        command: Vec<String>,
+    },
 }
 
 /// What to do with an advisory path claim.

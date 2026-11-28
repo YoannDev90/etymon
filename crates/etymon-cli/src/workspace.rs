@@ -27,6 +27,50 @@ pub fn workspace(action: WorkspaceAction) -> Result<()> {
     match action {
         WorkspaceAction::List => list(),
         WorkspaceAction::Remove { id, force } => remove(&id, force),
+        WorkspaceAction::Exec { id, command } => exec(id.as_deref(), &command),
+    }
+}
+
+fn exec(id: Option<&str>, command: &[String]) -> Result<()> {
+    let Some((program, arguments)) = command.split_first() else {
+        bail!("name a command after --");
+    };
+
+    let workspace = match id {
+        Some(raw) => {
+            let id = etymon_core::id::Id128::from_hex(raw)
+                .with_context(|| format!("{raw} is not a workspace identifier"))?;
+            let repo = discover()?;
+            let info = list_workspaces(&repo, ttl_from_env())?
+                .into_iter()
+                .find(|info| info.id == id)
+                .ok_or_else(|| anyhow!("unknown workspace {raw}"))?;
+            if info.stale {
+                bail!("workspace {raw} is stale");
+            }
+            let root = info
+                .root
+                .ok_or_else(|| anyhow!("workspace {raw} has no working directory"))?;
+            Workspace::find(&root)?.ok_or_else(|| anyhow!("workspace {raw} is no longer there"))?
+        }
+        None => Workspace::find(Path::new("."))?
+            .ok_or_else(|| anyhow!("the current directory is not inside a workspace"))?,
+    };
+
+    let status = std::process::Command::new(program)
+        .args(arguments)
+        .current_dir(workspace.root())
+        .env("ETYMON_WORKSPACE", workspace.id().to_hex())
+        .env("ETYMON_AGENT", workspace.agent())
+        .env("ETYMON_BASE", workspace.base().to_hex())
+        .env("ETYMON_BRANCH", workspace.branch())
+        .status()
+        .with_context(|| format!("run {program}"))?;
+
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(code) => std::process::exit(code),
+        None => bail!("{program} was terminated by a signal"),
     }
 }
 

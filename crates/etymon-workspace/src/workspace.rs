@@ -319,6 +319,12 @@ impl Workspace {
         &self.repo
     }
 
+    /// Returns the workspace identifier.
+    #[must_use]
+    pub fn id(&self) -> Id128 {
+        self.overlay.workspace
+    }
+
     /// Returns the working directory.
     #[must_use]
     pub fn root(&self) -> &Path {
