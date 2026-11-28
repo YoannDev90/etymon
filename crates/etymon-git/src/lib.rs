@@ -293,7 +293,8 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
     };
 
     let refs = read_refs(&git_dir, hash)?;
-    if refs.is_empty() {
+    let source_empty = refs.is_empty();
+    if source_empty && !existing {
         return Err(Error::Unsupported(
             "the Git repository has no refs".to_string(),
         ));
@@ -325,7 +326,7 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
             }
         }
     }
-    if imported_refs.is_empty() {
+    if imported_refs.is_empty() && !source_empty {
         return Err(Error::Unsupported("no ref could be imported".to_string()));
     }
 
@@ -342,7 +343,7 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
     }
     if existing {
         for name in &sidecar.refs {
-            if imported_refs.contains_key(name) {
+            if refs.contains_key(name) || imported_refs.contains_key(name) {
                 continue;
             }
             let old = log.state().refs.get(name).copied().unwrap_or(Oid::ZERO);
