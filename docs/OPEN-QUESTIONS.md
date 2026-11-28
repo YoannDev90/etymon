@@ -318,7 +318,8 @@ are all closed; what remains is design detail to settle as the code lands.
       label each edge.
 - [x] Both. The qualified name and kind are the identity; the token fingerprint
       (name omitted) and the sketch carry identity across a move or rename. The
-      comparison pairs names first, then exact fingerprints, then similarity.
+      comparison tries unique fingerprints first (using path and name to break
+      ambiguous bodies), then name, then sketch similarity.
 - [x] `callers` is one hop; `impact` is the transitive closure to a fixpoint,
       including test files, with no depth cap. The review screen's `reach` is the
       bounded three-step view. Unresolved calls are excluded, which is the tolerated

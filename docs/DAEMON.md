@@ -163,6 +163,14 @@ after authentication and before the request is dispatched, so an over-limit
 caller receives `rate limit exceeded` without touching the log or leases. An
 invalid value stops the daemon rather than being ignored.
 
+## Probes
+
+After authentication, `ping` answers `pong`, `leader` returns the current Raft
+leader id and `epoch` returns the lease epoch. These three are the observability
+surface of v1, together with stderr diagnostics and the versioned JSON output of
+commands. There is no metrics exporter or trace collector; a deployment that needs
+one scrapes the process from outside.
+
 ## What the daemon does not do
 
 It does not compute commits, trees or merges. Clients do that locally, because
