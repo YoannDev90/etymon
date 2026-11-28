@@ -121,10 +121,9 @@ pub fn restore(source: &Path, target: &Path, json_output: bool) -> Result<()> {
             "restore target already has .etymon content"
         );
     }
-    fs::create_dir_all(&metadata)?;
 
     let mut seen = BTreeSet::new();
-    let mut entries = 0u64;
+    let mut verified = Vec::new();
     let mut bytes = 0u64;
     for line in body.lines() {
         if line.is_empty() {
@@ -161,20 +160,34 @@ pub fn restore(source: &Path, target: &Path, json_output: bool) -> Result<()> {
             "backup file has the wrong digest: {path}"
         );
         bytes = bytes.saturating_add(length);
-        entries += 1;
-        let destination = metadata.join(&relative);
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(&stored, &destination)
-            .with_context(|| format!("restore {}", relative.display()))?;
+        verified.push((relative, stored));
     }
     ensure!(
-        entries == expected_entries,
+        verified.len() as u64 == expected_entries,
         "backup entry count does not match"
     );
     ensure!(bytes == expected_bytes, "backup byte count does not match");
 
+    fs::create_dir_all(&target)?;
+    let staging = target.join(".etymon.restore");
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    fs::create_dir_all(&staging)?;
+    for (relative, stored) in &verified {
+        let destination = staging.join(relative);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(stored, &destination)
+            .with_context(|| format!("restore {}", relative.display()))?;
+    }
+    if metadata.exists() {
+        fs::remove_dir(&metadata)?;
+    }
+    fs::rename(&staging, &metadata)?;
+
+    let entries = verified.len() as u64;
     if json_output {
         json::emit(&json::value(
             "restore",

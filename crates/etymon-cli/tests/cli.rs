@@ -3006,6 +3006,7 @@ fn backup_and_restore_verify_the_durable_state() {
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
+    assert!(!tampered.join(".etymon").exists());
 }
 
 #[test]
