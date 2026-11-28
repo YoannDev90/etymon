@@ -218,9 +218,7 @@ fn three_tls_nodes_elect_a_leader_and_replicate() {
         .iter()
         .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
         .expect("a leader");
-    leader
-        .append(entry("refs/heads/tls", 4))
-        .expect("append over TLS");
+    append(leader, entry("refs/heads/tls", 4));
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline

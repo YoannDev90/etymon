@@ -59,10 +59,11 @@ are all closed; what remains is design detail to settle as the code lands.
 
 - [x] Tree ordering: plain unsigned byte order, not Git's trailing-slash rule.
       The rule is documented in `docs/FORMAT.md` and tested.
-- [x] Format versioning: `etymon: 1` is a major version. Unknown header keys are
-      preserved; unknown object types, tree modes and log operations are rejected.
-      There are no feature-flag bits in v1; a newer major is refused rather than
-      guessed. A future feature flag needs a format version change.
+- [x] Format versioning: `etymon: 2` is the current major version (`etymon: 1`
+      remains readable). Unknown header keys are preserved; unknown object types,
+      tree modes and log operations are rejected. There are no feature-flag bits;
+      a newer major is refused rather than guessed. A future feature flag needs a
+      format version change.
 - [x] Path encoding: tree entry names are raw bytes, header text is UTF-8. v1 is
       Linux-only; case-insensitive filesystems are not supported and must be
       rejected before checkout.
@@ -83,8 +84,12 @@ are all closed; what remains is design detail to settle as the code lands.
       root directory, not a global namespace: a repository uses `.etymon`, and a
       shared store is just another root. The object id is the only key; there is
       no repository identity in the path.
-- [x] Compression policy: none in v1. Objects are stored exactly as hashed, so
-      a stored file can be verified with one hash. Compression is deferred.
+- [x] Compression policy: format 2 may store an object in a zstd envelope
+      (`00 44 5a 01`, raw length, frame) when that is strictly smaller; smaller
+      objects stay raw. The oid is always checked against the decompressed bytes.
+      Format 1 keeps writing raw objects. A trained dictionary is a follow-up:
+      a dictionary changes the frame and needs a stored, versioned dictionary id
+      before old objects can still be read after a retraining.
 - [x] Chunking: none in v1. One object is one payload. The object plane chunks
       uploads for resumability, not storage; FastCDC and manifests are deferred.
 - [x] Remote CAS: protocol, integrity, resumability, authentication, caching.

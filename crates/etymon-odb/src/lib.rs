@@ -15,6 +15,8 @@ use etymon_core::oid::Oid;
 use etymon_core::varint;
 use etymon_storage::atomic_write_relaxed;
 
+mod compression;
+
 /// Errors from the object database.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -41,6 +43,17 @@ pub enum Error {
     /// The object is not a blob.
     #[error("object {0} is not a blob")]
     NotABlob(Oid),
+    /// A compressed object has no contiguous payload span.
+    #[error("object {0} is compressed; it has no payload span")]
+    Compressed(Oid),
+    /// A compressed object frame is malformed.
+    #[error("object {oid} has a corrupt compression frame: {message}")]
+    Compression {
+        /// Identifier the object was requested by.
+        oid: Oid,
+        /// Detail from the frame decoder.
+        message: String,
+    },
     /// An encoding error.
     #[error(transparent)]
     Core(#[from] CoreError),
@@ -53,13 +66,29 @@ pub enum Error {
 #[derive(Clone, Debug)]
 pub struct ObjectDb {
     root: PathBuf,
+    compression: bool,
 }
 
 impl ObjectDb {
     /// Opens the database rooted at `root`. The directory is created on first write.
     #[must_use]
     pub fn open(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            compression: true,
+        }
+    }
+
+    /// Opens the database with an explicit stored-object compression setting.
+    ///
+    /// A format-1 repository passes `false` so new objects keep the v1 byte
+    /// representation; a format-2 repository passes `true`.
+    #[must_use]
+    pub fn open_with_compression(root: impl Into<PathBuf>, compression: bool) -> Self {
+        Self {
+            root: root.into(),
+            compression,
+        }
     }
 
     /// Returns the directory holding the database.
@@ -79,9 +108,26 @@ impl ObjectDb {
     ///
     /// Only the header is read; callers that clone the payload must still trust
     /// the store or verify the result. The span is checked against the file size.
+    /// A compressed object has no contiguous span and returns `Error::Compressed`.
     pub fn payload_span(&self, oid: Oid) -> Result<(ObjectType, PathBuf, u64, u64), Error> {
+        if self.is_compressed(oid)? {
+            return Err(Error::Compressed(oid));
+        }
         let (kind, _, offset, length) = self.open_payload(oid)?;
         Ok((kind, self.path_for(oid), offset, length))
+    }
+
+    fn is_compressed(&self, oid: Oid) -> Result<bool, Error> {
+        let mut file = File::open(self.path_for(oid)).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Error::NotFound(oid)
+            } else {
+                Error::Io(error)
+            }
+        })?;
+        let mut head = [0u8; 4];
+        let read = file.read(&mut head)?;
+        Ok(read == head.len() && compression::is_compressed(&head))
     }
 
     /// Materialises a blob payload with the chosen path.
@@ -114,6 +160,9 @@ impl ObjectDb {
         oid: Oid,
         direct: bool,
     ) -> Result<Option<(etymon_storage::CloneKind, u64)>, Error> {
+        if self.is_compressed(oid)? {
+            return Ok(None);
+        }
         let (kind, source, offset, length) = self.open_payload(oid)?;
         if kind != ObjectType::Blob {
             return Err(Error::NotABlob(oid));
@@ -186,7 +235,13 @@ impl ObjectDb {
         if self.contains(oid) {
             return Ok(oid);
         }
-        atomic_write_relaxed(&self.path_for(oid), &encode_object(kind, payload))?;
+        let raw = encode_object(kind, payload);
+        let stored = if self.compression {
+            compression::encode(&raw)?
+        } else {
+            raw
+        };
+        atomic_write_relaxed(&self.path_for(oid), &stored)?;
         Ok(oid)
     }
 
@@ -253,6 +308,11 @@ impl ObjectDb {
                 return Err(Error::NotFound(oid));
             }
             Err(error) => return Err(Error::Io(error)),
+        };
+        let bytes = if compression::is_compressed(&bytes) {
+            compression::decode(&bytes).map_err(|message| Error::Compression { oid, message })?
+        } else {
+            bytes
         };
         let (kind, payload) =
             decode_object(&bytes).map_err(|source| Error::Corrupt { oid, source })?;

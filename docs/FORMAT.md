@@ -1,6 +1,6 @@
 # etymon on-disk format
 
-Normative specification, format version 1. Anything that writes bytes to a
+Normative specification, format version 2. Anything that writes bytes to a
 repository must follow this document. The wire protocol is specified separately.
 
 ## 1. Scope
@@ -31,6 +31,7 @@ oid = BLAKE3( type || varint(payload_len) || payload )
 
 | value | type   |
 | ----- | ------ |
+| 0     | reserved: compressed-object envelope |
 | 1     | blob   |
 | 2     | tree   |
 | 3     | commit |
@@ -40,9 +41,30 @@ The type and the length are hashed with the payload, so a blob and a tree with
 identical payloads never collide. The length is the payload length, excluding
 the type byte and the length itself.
 
-A stored object file contains **exactly the hashed bytes**: the type byte, the
-varint length, then the payload. Verifying an object is therefore a single hash
-of the file content, and the length is checked against the file size.
+A format-1 object file contains **exactly the hashed bytes**:
+
+```
+raw = type || varint(payload_len) || payload
+```
+
+A format-2 writer may store the same object inside a compressed envelope:
+
+```
+stored = 00 44 5a 01 || varint(len(raw)) || zstd_frame(raw)
+```
+
+The envelope magic starts with `00`, which is not a valid object type, so a raw
+file can never be mistaken for a compressed one. `len(raw)` is the length of the
+complete `raw` block, not the payload alone. The frame is a standard zstd frame;
+this revision does not use a dictionary.
+
+Compression is a storage detail, not part of object identity. The oid is always
+computed over `raw`. A reader accepts both forms, decompresses before decoding,
+and checks the oid against the decompressed bytes. A writer stores the envelope
+only when it is strictly smaller than `raw`; objects below 256 bytes stay raw.
+A compressed file is not canonical in the object-identity sense: two writers
+using different zstd versions may produce different frames for the same oid.
+Canonicality applies to `raw` and to the decoded object model.
 
 The hash algorithm is recorded in the repository header. Changing it is a format
 version change, never a silent switch.
@@ -276,7 +298,7 @@ the leader it names, up to three hops.
 `.etymon/repo` is a header block:
 
 ```
-etymon: 1
+etymon: 2
 hash: blake3
 id: <uuidv7 hex>
 created: <unix-seconds>
@@ -346,30 +368,33 @@ parents, a commit carrying an unknown header, a signed commit with a multi-line
 - Unknown log operations make an entry unreadable by design, which is why a new
   operation may only be written once every node understands it.
 
-## 12. v1 scope
+## 12. v2 scope
 
-`etymon: 1` is the major format version. There are no minor versions or feature
-flag bits in v1. A reader refuses a newer major version; it never guesses what a
-newer object means.
+`etymon: 2` is the current major format version. Format 1 remains readable: its
+objects are always raw, and a writer opened on a format-1 repository keeps
+writing raw objects. There are no minor versions or feature flag bits. A reader
+refuses a newer major version; it never guesses what a newer object means.
 
 Unknown header keys are preserved and re-emitted in their original order. Unknown
 object types, tree modes and log operations are rejected. An encoder must be
 updated together with this document and the golden vectors.
 
-The format makes these v1 scope choices:
+The format makes these v2 scope choices:
 
 - Tree entries sort by unsigned byte order, not by Git's trailing-slash rule.
 - Tree entry names are raw bytes; header text is UTF-8.
 - Regular files, executables, symlinks, gitlinks and subtrees are encoded.
   Gitlinks are preserved but not materialised. Empty directories are not
   represented. Submodules are not supported.
-- One object holds one whole payload, up to 1 GiB. v1 does not chunk objects or
+- One object holds one whole payload, up to 1 GiB. v2 does not chunk objects or
   offload them to external storage. The object plane accepts 64 MiB per request
   and uses `PATCH` for larger uploads.
-- Case-insensitive filesystems are not supported in v1. A checkout on such a
+- A format-2 object may be stored raw or in the compressed envelope. v1 had no
+  compression; a v1 reader cannot read a format-2 compressed object.
+- Case-insensitive filesystems are not supported. A checkout on such a
   filesystem is unsupported; it is not a compatibility target.
-- The snapshot format is not part of v1 yet; it is defined by the snapshot work
-  tracked separately.
+- The snapshot format is not part of the object format; it is defined by the
+  snapshot work tracked separately.
 
 ## 13. State snapshots
 

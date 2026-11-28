@@ -34,7 +34,7 @@ pub use tree_builder::{Change, PathChanges, TreeStore, fold};
 pub use worktree::{ObjectStore, diff};
 
 /// Current on-disk format version.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Hash algorithm recorded in the header.
 pub const HASH_ALGORITHM: &str = "blake3";
@@ -150,7 +150,7 @@ impl RepoHeader {
             .ok_or(Error::MissingField("etymon"))?
             .parse::<u32>()
             .map_err(|_| Error::UnsupportedFormat(0))?;
-        if format != FORMAT_VERSION {
+        if !(1..=FORMAT_VERSION).contains(&format) {
             return Err(Error::UnsupportedFormat(format));
         }
         let hash = block.get("hash").ok_or(Error::MissingField("hash"))?;
@@ -243,7 +243,7 @@ impl Repo {
 
         Ok(Self {
             root: root.to_path_buf(),
-            objects: ObjectDb::open(meta.join("objects")),
+            objects: ObjectDb::open_with_compression(meta.join("objects"), header.format >= 2),
             header,
             graph: Arc::new(Mutex::new(None)),
         })
@@ -274,10 +274,11 @@ impl Repo {
             }
             Err(error) => return Err(Error::Io(error)),
         };
+        let header = RepoHeader::decode(&bytes)?;
         Ok(Self {
             root: root.to_path_buf(),
-            header: RepoHeader::decode(&bytes)?,
-            objects: ObjectDb::open(meta.join("objects")),
+            objects: ObjectDb::open_with_compression(meta.join("objects"), header.format >= 2),
+            header,
             graph: Arc::new(Mutex::new(None)),
         })
     }

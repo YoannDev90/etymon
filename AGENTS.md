@@ -289,6 +289,10 @@ authorization, and `etymon gc` roots.
   a commit advances the base because the upper already holds every difference.
   Removal uses a lazy unmount, and `prune_lowers` deletes a lower once no
   workspace state references it (under the exclusive collection guard).
+- Format 2 stores objects larger than 256 bytes in a zstd envelope
+  (`00 44 5a 01`, raw length, frame) when it is strictly smaller; the oid is
+  always verified against the decompressed bytes. Format 1 repositories are still
+  readable and keep writing raw objects. A dictionary is not used yet.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

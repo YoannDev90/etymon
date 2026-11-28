@@ -300,9 +300,12 @@ Each item here is an experiment with a measurable outcome, not a default.
   below a threshold are stored inline. Each chunked blob needs an immutable
   manifest object mapping it to ordered chunk IDs and lengths. Evaluate whether
   chunking replaces delta compression rather than adding to it.
-- **Compression.** `zstd`, with a dictionary trained on the repository's own small
-  objects. This is the highest-leverage win for repositories full of small files.
-  Already-compressed content is detected and stored as-is.
+- **Compression.** `zstd` level 3 in a format-2 object envelope, with raw storage
+  when the frame is not smaller (`docs/FORMAT.md`). A dictionary trained on the
+  repository's own small objects is the next step: it needs a stored dictionary
+  id and a retraining path before old frames remain readable. A frame is kept only
+  when it is strictly smaller, so already-compressed payloads tend to stay raw;
+  explicit content sniffing is still future work.
 - **Memory-mapped reads.** Read-only `mmap` for hashing and scanning, with
   `madvise(MADV_SEQUENTIAL)` on large files, and a documented SIGBUS hazard when
   a file is truncated concurrently. Benchmarked against a reused read buffer,
@@ -442,8 +445,9 @@ topological generation numbers, rejects cycles, and answers merge-base and
 ancestry queries. `Repo` caches the graph for the lifetime of a handle and
 rebuilds it when a queried tip is not already present. `benches/graph.sh` measures
 the build and the cached query against a fresh object walk; the crossover is the
-second query. Phases 3 and 5 to 7 remain
-as described below.
+second query. Format 2 stores large objects in a zstd envelope, and
+`benches/compress.sh` compares it with the raw format-1 representation. Phases 3
+and 5 to 7 remain as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the
 `etyemond` daemon. The review screen is implemented, but it is not part of the

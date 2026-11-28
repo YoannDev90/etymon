@@ -38,6 +38,8 @@ Two shapes were measured:
 | Objects | 2.5M | 1.3M |
 | Extract cache | 2.4M | 756K |
 
+The disk table predates format 2 compression and reports raw object bytes.
+
 ## Commit graph
 
 ```sh
@@ -92,6 +94,24 @@ filesystem that can host an upper directory. It was exercised manually on ext4
 with a two-file tree: `checkout --backend overlayfs main <dir>` mounted the
 shared lower, `status` observed two changes, and `commit` advanced the branch
 without remounting. The 10 ms creation target on COW is still not measured.
+
+## Object compression
+
+Measured 2026-11-26 on the same ext4 volume, release build, five runs per line,
+with the generated shape from `benches/generate.sh`: 1000 modules and 50 commits,
+1407 objects. `benches/compress.sh` builds the same tree once with the format-1
+raw representation and once with format 2.
+
+| Format | Objects | Bytes | `fsck` mean |
+|---|---|---|---|
+| 1, raw | 1407 | 2 571 614 | 58.8 ms |
+| 2, zstd level 3 | 1407 | 2 158 262 | 59.6 ms |
+
+Format 2 saves 16.1% of the object bytes and costs 1.4% on the full `fsck` scan,
+which reads and decompresses every object. These are small generated source
+files, where zstd has little inter-file history to exploit; the envelope is
+skipped for objects below 256 bytes and when the frame is not strictly smaller.
+A trained dictionary is the next measurement, not a claim yet.
 
 ## What the numbers say
 

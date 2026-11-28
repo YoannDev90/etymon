@@ -49,7 +49,11 @@ fn rejects_an_unknown_format_version() {
 
     let path = dir.path().join(".etymon/repo");
     let text = std::fs::read_to_string(&path).expect("read");
-    std::fs::write(&path, text.replace("etymon: 1", "etymon: 99")).expect("write");
+    std::fs::write(
+        &path,
+        text.replace(&format!("etymon: {FORMAT_VERSION}"), "etymon: 99"),
+    )
+    .expect("write");
 
     assert!(matches!(
         Repo::open(dir.path()),
@@ -96,4 +100,31 @@ fn a_ready_list_survives_a_round_trip_and_ignores_junk() {
     bytes.extend_from_slice(b"not an entry\nshort\n");
     std::fs::write(repo.ready_path(), bytes).expect("write file");
     assert_eq!(repo.read_ready().expect("read"), ready);
+}
+
+#[test]
+fn format_two_compresses_large_objects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+    let blob = Object::Blob(vec![b'a'; 64 * 1024]);
+    let oid = repo.write_object(&blob).expect("write");
+    let bytes = std::fs::read(repo.objects().path_for(oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'D', b'Z', 0x01]);
+    assert!(bytes.len() < 64 * 1024);
+    assert_eq!(repo.read_object(oid).expect("read"), blob);
+}
+
+#[test]
+fn a_version_one_repository_still_writes_raw_objects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _repo = Repo::init(dir.path()).expect("init");
+    let header = dir.path().join(".etymon/repo");
+    let text = std::fs::read_to_string(&header).expect("header");
+    std::fs::write(&header, text.replace("etymon: 2", "etymon: 1")).expect("rewrite");
+    let repo = Repo::open(dir.path()).expect("open v1");
+    let blob = Object::Blob(vec![b'a'; 64 * 1024]);
+    let oid = repo.write_object(&blob).expect("write");
+    let bytes = std::fs::read(repo.objects().path_for(oid)).expect("read file");
+    assert_eq!(bytes[0], 1);
+    assert_eq!(repo.read_object(oid).expect("read"), blob);
 }

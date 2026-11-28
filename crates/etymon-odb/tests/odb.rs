@@ -185,3 +185,67 @@ fn a_payload_span_points_at_the_bytes_after_the_header() {
     let bytes = std::fs::read(path).expect("read");
     assert_eq!(&bytes[offset as usize..], b"payload");
 }
+
+#[test]
+fn compresses_a_repetitive_blob_and_verifies_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let blob = Object::Blob(vec![b'a'; 64 * 1024]);
+    let oid = db.write_object(&blob).expect("write");
+    let bytes = std::fs::read(db.path_for(oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'D', b'Z', 0x01]);
+    assert!(bytes.len() < 64 * 1024);
+    assert_eq!(db.read(oid).expect("read"), blob);
+    assert_eq!(db.read_raw(oid).expect("raw").1, vec![b'a'; 64 * 1024]);
+}
+
+#[test]
+fn a_compressed_object_has_no_payload_span_and_no_clone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let oid = db
+        .write_object(&Object::Blob(vec![b'a'; 64 * 1024]))
+        .expect("write");
+    assert!(matches!(db.payload_span(oid), Err(Error::Compressed(_))));
+    let target = dir.path().join("clone");
+    assert_eq!(
+        db.clone_payload(etymon_storage::CloneMode::Copy, &target, oid)
+            .expect("clone"),
+        None
+    );
+    assert!(!target.exists());
+}
+
+#[test]
+fn a_format_one_database_keeps_the_raw_representation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = ObjectDb::open_with_compression(dir.path().join("objects"), false);
+    let oid = db
+        .write_object(&Object::Blob(vec![b'a'; 64 * 1024]))
+        .expect("write");
+    let bytes = std::fs::read(db.path_for(oid)).expect("read file");
+    assert_eq!(bytes[0], ObjectType::Blob.as_byte());
+    assert_eq!(bytes.len(), 4 + 64 * 1024);
+    assert_eq!(
+        db.read(oid).expect("read"),
+        Object::Blob(vec![b'a'; 64 * 1024])
+    );
+}
+
+#[test]
+fn a_corrupt_compressed_frame_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let oid = db
+        .write_object(&Object::Blob(vec![b'a'; 64 * 1024]))
+        .expect("write");
+    let path = db.path_for(oid);
+    let mut bytes = std::fs::read(&path).expect("read file");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&path, bytes).expect("write corrupt");
+    assert!(matches!(
+        db.read(oid),
+        Err(Error::Compression { .. } | Error::Corrupt { .. } | Error::Mismatch(_))
+    ));
+}
