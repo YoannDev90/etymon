@@ -13,7 +13,9 @@ use etymon_core::tree::{EntryMode, Tree, TreeEntry};
 use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{ObjectStore, Stamp};
 use etymon_repo::{Repo, create_commit, materialize};
-use etymon_workspace::{Backend, Overlay, Stats, Workspace, ensure_lower, lower_path};
+use etymon_workspace::{
+    Backend, Overlay, Stats, Workspace, ensure_lower, lower_path, prune_lowers,
+};
 
 fn setup() -> (tempfile::TempDir, Repo, Oid) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -65,6 +67,25 @@ fn overlay_round_trips() {
     assert_eq!(decoded.branch, "refs/heads/main");
     assert_eq!(decoded.backend, Backend::Overlay);
     assert_eq!(decoded.lower_base, Oid::from_bytes([9; 32]));
+}
+
+#[test]
+fn unreferenced_lowers_are_pruned() {
+    let (_dir, repo, commit) = setup();
+    let lower = ensure_lower(&repo, commit).expect("lower");
+    let id = Id128::now();
+    let state_dir = repo.workspaces_dir().join(id.to_hex());
+    fs::create_dir_all(&state_dir).expect("state dir");
+    let mut overlay = Overlay::new(id, "refs/heads/main", commit);
+    overlay.backend = Backend::Overlay;
+    fs::write(state_dir.join("state"), overlay.encode().expect("encode")).expect("state");
+
+    prune_lowers(&repo).expect("keep referenced");
+    assert!(lower.is_dir());
+
+    fs::remove_dir_all(&state_dir).expect("remove state");
+    prune_lowers(&repo).expect("prune");
+    assert!(!lower.exists());
 }
 
 #[test]

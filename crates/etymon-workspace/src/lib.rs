@@ -20,7 +20,7 @@ pub use marker::Marker;
 pub use overlay::Overlay;
 pub use workspace::{
     DEFAULT_MAX, DEFAULT_TTL, Info, Status, Workspace, agent_from_env, enforce_limit, list,
-    max_from_env, remove, tokens_of, ttl_from_env,
+    max_from_env, prune_lowers, remove, tokens_of, ttl_from_env,
 };
 
 /// Errors from the workspace layer.

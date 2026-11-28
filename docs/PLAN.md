@@ -265,8 +265,8 @@ merge.
   is materialised once into `.etymon/workspaces/lower/<commit>` and each
   workspace mounts an empty upper over it. It needs `CAP_SYS_ADMIN` and is never
   selected implicitly. A commit advances the base without remounting, because the
-  upper carries every difference from the lower. btrfs subvolumes are still
-  deferred. Every benchmark records the filesystem and the backend counts.
+  upper carries every difference from the lower. Checkout and removal prune lower
+  trees that no workspace state references. btrfs subvolumes are still deferred. Every benchmark records the filesystem and the backend counts.
 - **Lazy fetch.** The base tree is fetched on demand and in batches.
 - **Early conflict detection.** At write time, from leases and from the semantic
   graph, not at merge time.

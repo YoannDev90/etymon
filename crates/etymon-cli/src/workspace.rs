@@ -14,7 +14,7 @@ use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{diff_reusing, flatten};
 use etymon_workspace::{
     Backend, Stats, Status, Workspace, agent_from_env, enforce_limit, list as list_workspaces,
-    max_from_env, remove as remove_workspace, tokens_of, ttl_from_env,
+    max_from_env, prune_lowers, remove as remove_workspace, tokens_of, ttl_from_env,
 };
 use serde_json::json;
 
@@ -77,6 +77,8 @@ fn remove(raw: &str, force: bool) -> Result<()> {
             }
         }
     }
+    drop(_gc);
+    let _ = prune_lowers(&repo);
     let state = if info.stale { "stale" } else { "active" };
     println!(
         "removed workspace {} ({}), released {} lease/claim token(s)",
@@ -107,6 +109,8 @@ pub fn checkout(reference: &str, directory: &Path, backend: Option<&str>) -> Res
         }
         Workspace::create_overlay(&repo, directory, commit_oid, &branch)
             .with_context(|| format!("create overlay workspace in {}", directory.display()))?;
+        drop(_gc);
+        let _ = prune_lowers(&repo);
         println!(
             "checked out {} into {}: overlayfs over a shared lower tree for {}",
             &commit_oid.to_hex()[..16],
@@ -120,6 +124,8 @@ pub fn checkout(reference: &str, directory: &Path, backend: Option<&str>) -> Res
         .with_context(|| format!("materialize {}", directory.display()))?;
     Workspace::create(&repo, directory, commit_oid, &branch)
         .with_context(|| format!("create workspace in {}", directory.display()))?;
+    drop(_gc);
+    let _ = prune_lowers(&repo);
 
     let filesystem = etymon_storage::filesystem(directory).map_or("unknown", |kind| kind.as_str());
     println!(

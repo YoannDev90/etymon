@@ -573,6 +573,61 @@ pub fn remove(repo: &Repo, id: Id128, force: bool, ttl: u64) -> Result<Info, Err
     Ok(info)
 }
 
+/// Removes lower trees that no workspace state references.
+///
+/// The caller must not already hold the collection guard: this takes it
+/// exclusively, so a checkout or removal cannot be half-way through while a
+/// lower is deleted. State files that are missing or unreadable abort the
+/// cleanup instead of guessing what they use.
+pub fn prune_lowers(repo: &Repo) -> Result<(), Error> {
+    let _gc = repo.lock_gc_exclusive()?;
+    let mut referenced = BTreeSet::new();
+    let workspace_root = repo.workspaces_dir();
+    if workspace_root.exists() {
+        for entry in fs::read_dir(&workspace_root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if Id128::from_hex(&name).is_err() {
+                continue;
+            }
+            let state = entry.path().join("state");
+            let bytes = match fs::read(&state) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            let overlay = match Overlay::decode(&bytes) {
+                Ok(overlay) => overlay,
+                Err(_) => return Ok(()),
+            };
+            if overlay.backend == Backend::Overlay {
+                referenced.insert(overlay.lower_base);
+            }
+        }
+    }
+    let lower_root = workspace_root.join("lower");
+    if !lower_root.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&lower_root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(base) = Oid::from_hex(&name) else {
+            continue;
+        };
+        if !referenced.contains(&base) {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Removes stale workspaces and refuses a new one past the per-agent limit.
 pub fn enforce_limit(repo: &Repo, agent: &str, ttl: u64, max: usize) -> Result<(), Error> {
     for info in list(repo, ttl)? {

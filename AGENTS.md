@@ -287,7 +287,8 @@ authorization, and `etymon gc` roots.
   overlay materialises each base once under `.etymon/workspaces/lower/<commit>`,
   mounts an empty upper and work per workspace, and keeps the original lower when
   a commit advances the base because the upper already holds every difference.
-  Removal uses a lazy unmount; lower trees are not pruned yet.
+  Removal uses a lazy unmount, and `prune_lowers` deletes a lower once no
+  workspace state references it (under the exclusive collection guard).
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

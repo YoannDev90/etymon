@@ -164,9 +164,10 @@ are all closed; what remains is design detail to settle as the code lands.
       `CAP_SYS_ADMIN`, so it is never selected implicitly. The upper and work
       directories live under the workspace state, the lower is keyed by the base
       commit, and a commit keeps the original lower because the upper already
-      carries every difference. Measured manually on ext4 with a two-file tree;
-      the 10 ms creation target is still not quoted for COW, and lower pruning
-      after the last workspace on a base is not implemented.
+      carries every difference. `workspace remove` and `checkout` prune lowers
+      that no workspace state references, under the exclusive collection guard.
+      Measured manually on ext4 with a two-file tree; the 10 ms creation target
+      is still not quoted for COW.
 - [ ] #9 follow-up: add the `btrfs` subvolume backend. This sandbox has no loop
       device and no btrfs module; overlayfs was exercised with passwordless
       `sudo`. A normal agent process does not have mount privileges, so the
