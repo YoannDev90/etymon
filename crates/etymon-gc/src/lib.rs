@@ -241,7 +241,9 @@ pub fn reachable(db: &ObjectDb, roots: &[Oid]) -> Result<BTreeSet<Oid>, Error> {
             other => Error::Odb(other),
         })?;
         match object {
-            Object::Blob(_) => {}
+            Object::Blob(_) => {
+                queue.extend(db.chunk_oids(oid)?);
+            }
             Object::Tree(tree) => {
                 queue.extend(tree.entries().iter().map(|entry| entry.oid));
             }
@@ -532,8 +534,9 @@ mod roots_tests {
     use etymon_core::id::Id128;
     use etymon_core::object::Object;
     use etymon_core::oid::Oid;
-    use etymon_core::tree::Tree;
+    use etymon_core::tree::{EntryMode, Tree, TreeEntry};
     use etymon_log::{ChangeId, Entry, EntryId, Log, Operation};
+    use etymon_odb::ObjectDb;
     use etymon_refs::Head;
     use etymon_repo::{Ready, Repo, create_commit};
     use etymon_workspace::Workspace;
@@ -798,5 +801,56 @@ mod roots_tests {
         assert!(plan(repo.objects(), &[Oid::ZERO]).is_err());
         assert!(collect(repo.objects(), &[Oid::ZERO]).is_err());
         assert!(repo.objects().contains(orphan));
+    }
+
+    #[test]
+    fn a_chunked_blob_keeps_its_chunks_alive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = ObjectDb::open(dir.path());
+        let payload: Vec<u8> = (0..(4 << 20)).map(|index| (index % 251) as u8).collect();
+        let blob = db
+            .write_object(&Object::Blob(payload.clone()))
+            .expect("write chunked");
+        let chunks = db.chunk_oids(blob).expect("chunks");
+        assert!(!chunks.is_empty());
+        let tree = Tree::new(vec![
+            TreeEntry::new(EntryMode::File, b"big", blob).expect("entry"),
+        ])
+        .expect("tree");
+        let root = db.write_object(&Object::Tree(tree)).expect("write tree");
+
+        let report = collect(&db, &[root]).expect("collect");
+        assert!(db.contains(blob));
+        for chunk in &chunks {
+            assert!(db.contains(*chunk), "chunk {chunk} was collected");
+        }
+        assert_eq!(report.removed.len(), 0);
+        assert_eq!(
+            db.read(blob)
+                .expect("read")
+                .encode_payload()
+                .expect("payload"),
+            payload
+        );
+    }
+
+    #[test]
+    fn an_unreachable_chunked_blob_and_its_chunks_are_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = ObjectDb::open(dir.path());
+        let payload: Vec<u8> = (0..(4 << 20)).map(|index| (index % 251) as u8).collect();
+        let orphan = db.write_object(&Object::Blob(payload)).expect("write");
+        let chunks = db.chunk_oids(orphan).expect("chunks");
+        assert!(!chunks.is_empty());
+        let root = db
+            .write_object(&Object::Tree(Tree::new(Vec::new()).expect("tree")))
+            .expect("root");
+
+        let report = collect(&db, &[root]).expect("collect");
+        assert!(report.removed.contains(&orphan));
+        assert!(!db.contains(orphan));
+        for chunk in chunks {
+            assert!(!db.contains(chunk));
+        }
     }
 }

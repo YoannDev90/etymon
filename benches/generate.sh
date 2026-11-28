@@ -67,6 +67,9 @@ for big in 1 2 3; do
 done
 
 "$etymon" commit -m "first" >/dev/null
+if [ "${TRAIN_DICTIONARY:-0}" = 1 ]; then
+  "$etymon" dictionary --train ${DICTIONARY_FLAGS:-} >/dev/null
+fi
 "$etymon" branch before >/dev/null
 
 for step in $(seq 1 "$commits"); do

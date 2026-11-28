@@ -87,11 +87,27 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Compression policy: format 2 may store an object in a zstd envelope
       (`00 44 5a 01`, raw length, frame) when that is strictly smaller; smaller
       objects stay raw. The oid is always checked against the decompressed bytes.
-      Format 1 keeps writing raw objects. A trained dictionary is a follow-up:
-      a dictionary changes the frame and needs a stored, versioned dictionary id
-      before old objects can still be read after a retraining.
-- [x] Chunking: none in v1. One object is one payload. The object plane chunks
-      uploads for resumability, not storage; FastCDC and manifests are deferred.
+      Format 1 keeps writing raw objects. Format 3 adds versioned dictionaries:
+      `dicts/<id>.dict` files, a `dicts/current` pointer, and a frame dictionary
+      id so a retraining leaves old frames readable. The encoder compares frames
+      with and without the current dictionary. `etymon dictionary --train`
+      creates one; `etymon repack` applies it to existing objects.
+- [x] Chunking: implemented for format 3. One logical object is still one
+      payload; a blob of 1 MiB or more is stored as an immutable manifest of
+      FastCDC chunk oids and lengths, and the chunks are ordinary blobs. The
+      collector and `fsck` follow the manifest. Format 1 and 2 stay unchunked.
+- [ ] Dictionary value: `benches/compress.sh` shows that a dictionary trained
+      mid-history can cost more than it saves on a small generated tree, while
+      training and then repacking cuts the existing store. The follow-up is to
+      tune sample selection and decide whether training should happen after a
+      fixed number of objects rather than on request.
+- [ ] Chunk parameters: the 64 KiB / 256 KiB / 1 MiB FastCDC window is fixed in
+      the format. Measure other windows before changing it; a change is a format
+      version change because it moves chunk boundaries.
+- [ ] Repack cost and old chunks: `etymon repack` walks every object under the
+      collection lock. Measure it on a large store and decide whether it should
+      run in a worker or reclaim superseded chunks itself instead of leaving
+      that to `gc`.
 - [x] Remote CAS: protocol, integrity, resumability, authentication, caching.
       HTTP/1.1 `GET`/`HEAD`/`PUT`/`PATCH` on `/objects/{oid}`. The id is the
       `ETag`; every put is decoded, hashed and canonicalised before it is
@@ -241,7 +257,9 @@ are all closed; what remains is design detail to settle as the code lands.
 - [ ] Deployment: one daemon per machine, per team, or per repository? How do
       agents on a laptop reach a shared daemon?
 - [ ] Multi-tenancy: how many repositories per daemon?
-- [ ] Upgrades: rolling upgrade, format migration, mixed versions.
+- [ ] Upgrades: rolling upgrade, format migration, mixed versions. A local
+      `etymon repack` upgrades the header and rewrites objects in place; rolling
+      upgrades across a replicated cluster remain open.
 - [ ] Observability: which metrics, traces and logs are the minimum?
 - [ ] Disaster recovery: what is backed up, and how is a restore verified?
 - [ ] Resource limits: memory per connection, maximum object and log entry size.

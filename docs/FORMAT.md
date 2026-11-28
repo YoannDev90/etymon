@@ -1,6 +1,6 @@
 # etymon on-disk format
 
-Normative specification, format version 2. Anything that writes bytes to a
+Normative specification, format version 3. Anything that writes bytes to a
 repository must follow this document. The wire protocol is specified separately.
 
 ## 1. Scope
@@ -31,7 +31,7 @@ oid = BLAKE3( type || varint(payload_len) || payload )
 
 | value | type   |
 | ----- | ------ |
-| 0     | reserved: compressed-object envelope |
+| 0     | reserved: storage envelope |
 | 1     | blob   |
 | 2     | tree   |
 | 3     | commit |
@@ -47,7 +47,7 @@ A format-1 object file contains **exactly the hashed bytes**:
 raw = type || varint(payload_len) || payload
 ```
 
-A format-2 writer may store the same object inside a compressed envelope:
+A format-2 or format-3 writer may store the same object inside a compressed envelope:
 
 ```
 stored = 00 44 5a 01 || varint(len(raw)) || zstd_frame(raw)
@@ -55,8 +55,7 @@ stored = 00 44 5a 01 || varint(len(raw)) || zstd_frame(raw)
 
 The envelope magic starts with `00`, which is not a valid object type, so a raw
 file can never be mistaken for a compressed one. `len(raw)` is the length of the
-complete `raw` block, not the payload alone. The frame is a standard zstd frame;
-this revision does not use a dictionary.
+complete `raw` block, not the payload alone. The frame is a standard zstd frame.
 
 Compression is a storage detail, not part of object identity. The oid is always
 computed over `raw`. A reader accepts both forms, decompresses before decoding,
@@ -66,8 +65,55 @@ A compressed file is not canonical in the object-identity sense: two writers
 using different zstd versions may produce different frames for the same oid.
 Canonicality applies to `raw` and to the decoded object model.
 
+### Dictionary
+
+A format-3 writer may compress with one of the dictionaries stored in
+`.etymon/dicts/<id>.dict`, where `<id>` is the eight-hex zstd dictionary id. The
+`dicts/current` file names the dictionary used for new frames. The dictionary
+bytes are immutable once written; retraining adds a new id, and old frames keep
+naming the old id, so a reader that has both files decodes both.
+
+The encoder tries the frame both with and without the current dictionary and
+keeps the smaller one, so a dictionary never makes an object file larger. The
+frame records its dictionary id; a reader selects the matching file. A frame
+whose dictionary id is not available is an error, not a guess. A format-2
+repository does not load dictionaries; the feature belongs to format 3.
+
+`etymon dictionary --train` writes one new dictionary and points `current` at it.
+`etymon repack` rewrites existing objects with the current dictionary after a
+training run. The dictionary files are not objects and are not removed by `gc`.
+
 The hash algorithm is recorded in the repository header. Changing it is a format
 version change, never a silent switch.
+
+### Chunked blobs
+
+A format-3 writer may store a blob of 1 MiB or more as a chunk manifest. The
+manifest is the stored file for the outer blob; the blob's identity is still the
+BLAKE3 of the whole `raw` block.
+
+```
+stored = 00 43 4b 01 || varint(total_len) || varint(count)
+         || count * (32-byte chunk_oid || varint(chunk_len))
+```
+
+`total_len` is the payload length, not the raw block length. Each chunk is an
+ordinary blob object: `chunk_oid = BLAKE3( 01 || varint(chunk_len) || chunk )`.
+The chunks are stored in the same object database and may themselves be raw or
+compressed. The reader verifies every chunk against its oid, checks its declared
+length, concatenates them in manifest order, checks the total, and then verifies
+the outer oid against the payload.
+
+Chunk boundaries are content-defined FastCDC: minimum 64 KiB, target 256 KiB,
+maximum 1 MiB. The gear table is deterministic, so the same bytes produce the
+same boundaries on every machine. A manifest with a count above 2^20, a zero
+chunk, a length sum that does not match `total_len`, or trailing bytes is
+rejected.
+
+The manifest is not compressed. The outer object is still a blob in the object
+graph: a tree entry points at its oid, and a reader does not need to know that it
+was chunked. The collector and `fsck` follow the manifest to keep and validate
+the chunk objects.
 
 ### Display
 
@@ -298,7 +344,7 @@ the leader it names, up to three hops.
 `.etymon/repo` is a header block:
 
 ```
-etymon: 2
+etymon: 3
 hash: blake3
 id: <uuidv7 hex>
 created: <unix-seconds>
@@ -329,6 +375,12 @@ branch in its overlay, and does not need a `HEAD` file of its own.
 | limit                     | value      |
 | ------------------------- | ---------- |
 | maximum object payload    | 1 GiB      |
+| maximum dictionary         | 128 KiB    |
+| maximum chunk manifest    | 1 GiB      |
+| maximum chunks             | 2^20       |
+| minimum chunk             | 64 KiB     |
+| target chunk              | 256 KiB    |
+| maximum chunk             | 1 MiB      |
 | maximum tree entry name   | 255 bytes  |
 | maximum header block      | 1 MiB      |
 | maximum tree entries      | 2^32 - 1   |
@@ -343,7 +395,10 @@ A decoder that exceeds a limit returns an error rather than allocating.
 - every tree is sorted, has unique names, and uses only known modes;
 - every tree entry's oid resolves to an object of the expected type;
 - every commit's tree and parents resolve, and no commit is conflicted;
-- every header block is canonical.
+- every header block is canonical;
+- every chunk manifest has ordered, non-zero chunk references whose lengths sum
+  to the declared total, and every chunk hashes to its oid;
+- every compressed frame that names a dictionary has that dictionary available.
 
 ## 10. Test vectors
 
@@ -368,31 +423,40 @@ parents, a commit carrying an unknown header, a signed commit with a multi-line
 - Unknown log operations make an entry unreadable by design, which is why a new
   operation may only be written once every node understands it.
 
-## 12. v2 scope
+## 12. v3 scope
 
-`etymon: 2` is the current major format version. Format 1 remains readable: its
-objects are always raw, and a writer opened on a format-1 repository keeps
-writing raw objects. There are no minor versions or feature flag bits. A reader
-refuses a newer major version; it never guesses what a newer object means.
+`etymon: 3` is the current major format version. Formats 1 and 2 remain readable:
+format 1 objects are always raw and format 2 objects are raw or compressed, never
+chunked. A writer opened on a format-1 or format-2 repository keeps that
+representation, except for the explicit migration `etymon repack`, which writes
+the new header first and then rewrites the objects. There are no minor versions
+or feature flag bits. A reader refuses a newer major version; it never guesses
+what a newer object means.
 
 Unknown header keys are preserved and re-emitted in their original order. Unknown
 object types, tree modes and log operations are rejected. An encoder must be
 updated together with this document and the golden vectors.
 
-The format makes these v2 scope choices:
+The format makes these v3 scope choices:
 
 - Tree entries sort by unsigned byte order, not by Git's trailing-slash rule.
 - Tree entry names are raw bytes; header text is UTF-8.
 - Regular files, executables, symlinks, gitlinks and subtrees are encoded.
   Gitlinks are preserved but not materialised. Empty directories are not
   represented. Submodules are not supported.
-- One object holds one whole payload, up to 1 GiB. v2 does not chunk objects or
-  offload them to external storage. The object plane accepts 64 MiB per request
-  and uses `PATCH` for larger uploads.
-- A format-2 object may be stored raw or in the compressed envelope. v1 had no
-  compression; a v1 reader cannot read a format-2 compressed object.
+- One logical object holds one whole payload, up to 1 GiB. Format 3 chunks large
+  blobs for storage, but the object identity and the tree entry still name the
+  whole payload; no object is offloaded to external storage. The object plane
+  accepts 64 MiB per request and uses `PATCH` for larger uploads.
+- A format-2 object may be stored raw or in the compressed envelope. A format-3
+  blob of 1 MiB or more may also be stored as a chunk manifest, and a format-3
+  frame may use a versioned dictionary. A format-1 reader cannot read a
+  compressed or chunked object; a format-2 reader cannot read a chunked or
+  dictionary frame.
 - Case-insensitive filesystems are not supported. A checkout on such a
   filesystem is unsupported; it is not a compatibility target.
+- A format-3 chunk manifest is not a new object type. Chunks are ordinary blobs,
+  so the object graph and the existing tree modes do not change.
 - The snapshot format is not part of the object format; it is defined by the
   snapshot work tracked separately.
 

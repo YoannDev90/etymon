@@ -25,7 +25,15 @@ pub fn run(limit: usize, json_output: bool) -> Result<()> {
     let mut edges = BTreeMap::new();
     for (oid, object) in &objects {
         match object {
-            Object::Blob(_) => {}
+            Object::Blob(_) => {
+                let chunks = repo
+                    .objects()
+                    .chunk_oids(*oid)
+                    .with_context(|| format!("read chunks of {oid}"))?;
+                if !chunks.is_empty() {
+                    edges.entry(*oid).or_insert_with(Vec::new).extend(chunks);
+                }
+            }
             Object::Tree(tree) => {
                 for entry in tree.entries() {
                     let expected = if entry.mode == EntryMode::Tree {

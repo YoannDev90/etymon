@@ -4,9 +4,11 @@
 //! verified against the identifier it was requested by, so a damaged file is an
 //! error and never silent corruption.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use etymon_core::error::Error as CoreError;
 use etymon_core::hash::{decode_object, encode_object, hash_payload};
@@ -15,7 +17,11 @@ use etymon_core::oid::Oid;
 use etymon_core::varint;
 use etymon_storage::atomic_write_relaxed;
 
+mod chunking;
 mod compression;
+
+/// Maximum bytes a trained dictionary may contain.
+pub const MAX_DICTIONARY_SIZE: usize = 128 * 1024;
 
 /// Errors from the object database.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +52,9 @@ pub enum Error {
     /// A compressed object has no contiguous payload span.
     #[error("object {0} is compressed; it has no payload span")]
     Compressed(Oid),
+    /// A chunked object has no contiguous payload span.
+    #[error("object {0} is chunked; it has no payload span")]
+    Chunked(Oid),
     /// A compressed object frame is malformed.
     #[error("object {oid} has a corrupt compression frame: {message}")]
     Compression {
@@ -54,6 +63,17 @@ pub enum Error {
         /// Detail from the frame decoder.
         message: String,
     },
+    /// A chunk manifest is malformed or a chunk is missing or wrong.
+    #[error("object {oid} has a corrupt chunk manifest: {message}")]
+    Chunking {
+        /// Identifier the object was requested by.
+        oid: Oid,
+        /// Detail from the manifest or chunk reader.
+        message: String,
+    },
+    /// A dictionary could not be trained.
+    #[error("cannot train a dictionary: {0}")]
+    Dictionary(String),
     /// An encoding error.
     #[error(transparent)]
     Core(#[from] CoreError),
@@ -62,33 +82,124 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
+type Dictionaries = Arc<HashMap<u32, Arc<[u8]>>>;
+
 /// A content-addressed object database rooted at a directory.
 #[derive(Clone, Debug)]
 pub struct ObjectDb {
     root: PathBuf,
     compression: bool,
+    chunking: bool,
+    dictionary: Option<Arc<[u8]>>,
+    dictionaries: Dictionaries,
 }
 
 impl ObjectDb {
     /// Opens the database rooted at `root`. The directory is created on first write.
+    ///
+    /// Compression and chunking are enabled, and a dictionary next to the object
+    /// directory is loaded when present.
     #[must_use]
     pub fn open(root: impl Into<PathBuf>) -> Self {
-        Self {
-            root: root.into(),
-            compression: true,
-        }
+        Self::open_with_options(root, true, true)
     }
 
     /// Opens the database with an explicit stored-object compression setting.
     ///
     /// A format-1 repository passes `false` so new objects keep the v1 byte
-    /// representation; a format-2 repository passes `true`.
+    /// representation and are never chunked.
     #[must_use]
     pub fn open_with_compression(root: impl Into<PathBuf>, compression: bool) -> Self {
+        Self::open_with_options(root, compression, false)
+    }
+
+    /// Opens the database with explicit compression, chunking and dictionary settings.
+    ///
+    /// Versioned dictionaries are read from `dicts/` next to the object
+    /// directory when both compression and chunking are enabled, which is what
+    /// a format-3 repository does.
+    #[must_use]
+    pub fn open_with_options(root: impl Into<PathBuf>, compression: bool, chunking: bool) -> Self {
+        let root = root.into();
+        let (dictionary, dictionaries) = if compression && chunking {
+            load_dictionaries(&root)
+        } else {
+            (None, Arc::new(HashMap::new()))
+        };
         Self {
-            root: root.into(),
+            root,
             compression,
+            chunking,
+            dictionary,
+            dictionaries,
         }
+    }
+
+    /// Returns the directory holding versioned dictionaries.
+    #[must_use]
+    pub fn dictionary_dir(&self) -> PathBuf {
+        dictionary_dir(&self.root)
+    }
+
+    /// Returns the dictionary bytes used for new frames, when there is one.
+    #[must_use]
+    pub fn dictionary(&self) -> Option<&[u8]> {
+        self.dictionary.as_deref()
+    }
+
+    /// Returns the versioned dictionaries this database can read.
+    #[must_use]
+    pub fn dictionaries(&self) -> &HashMap<u32, Arc<[u8]>> {
+        &self.dictionaries
+    }
+
+    /// Trains a dictionary from the raw blocks already in the database.
+    ///
+    /// Only objects between 64 bytes and 64 KiB are sampled. The result is
+    /// returned with its zstd id, without writing it: the caller stores it under
+    /// `dicts/<id>.dict` and points `dicts/current` at it. A frame records the
+    /// id, so older dictionaries stay readable after a new one is trained.
+    pub fn train_dictionary(&self, size: usize) -> Result<(u32, Vec<u8>), Error> {
+        if size == 0 || size > MAX_DICTIONARY_SIZE {
+            return Err(Error::Dictionary(format!(
+                "size {size} is not between 1 and {MAX_DICTIONARY_SIZE}"
+            )));
+        }
+        let mut samples = Vec::new();
+        let mut total = 0usize;
+        for oid in self.oids()? {
+            if samples.len() >= 512 || total >= 16 * 1024 * 1024 {
+                break;
+            }
+            // A chunked outer object is large by construction; its chunks are
+            // sampled instead, and assembling it just to discard it would cost
+            // the whole payload.
+            if !self.chunk_oids(oid)?.is_empty() {
+                continue;
+            }
+            let (kind, payload) = match self.read_raw(oid) {
+                Ok(object) => object,
+                Err(_) => continue,
+            };
+            let raw = encode_object(kind, &payload);
+            if !(64..=64 * 1024).contains(&raw.len()) {
+                continue;
+            }
+            total += raw.len();
+            samples.push(raw);
+        }
+        if samples.len() < 8 {
+            return Err(Error::Dictionary(format!(
+                "found {} samples, need 8",
+                samples.len()
+            )));
+        }
+        let dictionary = zstd::dict::from_samples(&samples, size)
+            .map_err(|error| Error::Dictionary(error.to_string()))?;
+        let id = zstd::zstd_safe::get_dict_id_from_dict(&dictionary)
+            .ok_or_else(|| Error::Dictionary("trained dictionary has no id".to_string()))?
+            .get();
+        Ok((id, dictionary))
     }
 
     /// Returns the directory holding the database.
@@ -108,8 +219,12 @@ impl ObjectDb {
     ///
     /// Only the header is read; callers that clone the payload must still trust
     /// the store or verify the result. The span is checked against the file size.
-    /// A compressed object has no contiguous span and returns `Error::Compressed`.
+    /// A compressed object returns `Error::Compressed`; a chunked one returns
+    /// `Error::Chunked`, because neither has the payload contiguously on disk.
     pub fn payload_span(&self, oid: Oid) -> Result<(ObjectType, PathBuf, u64, u64), Error> {
+        if self.is_chunked(oid)? {
+            return Err(Error::Chunked(oid));
+        }
         if self.is_compressed(oid)? {
             return Err(Error::Compressed(oid));
         }
@@ -118,6 +233,18 @@ impl ObjectDb {
     }
 
     fn is_compressed(&self, oid: Oid) -> Result<bool, Error> {
+        Ok(self
+            .stored_head(oid)?
+            .is_some_and(|head| compression::is_compressed(&head)))
+    }
+
+    fn is_chunked(&self, oid: Oid) -> Result<bool, Error> {
+        Ok(self
+            .stored_head(oid)?
+            .is_some_and(|head| chunking::is_chunked(&head)))
+    }
+
+    fn stored_head(&self, oid: Oid) -> Result<Option<[u8; 4]>, Error> {
         let mut file = File::open(self.path_for(oid)).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 Error::NotFound(oid)
@@ -127,7 +254,7 @@ impl ObjectDb {
         })?;
         let mut head = [0u8; 4];
         let read = file.read(&mut head)?;
-        Ok(read == head.len() && compression::is_compressed(&head))
+        Ok((read == head.len()).then_some(head))
     }
 
     /// Materialises a blob payload with the chosen path.
@@ -160,7 +287,7 @@ impl ObjectDb {
         oid: Oid,
         direct: bool,
     ) -> Result<Option<(etymon_storage::CloneKind, u64)>, Error> {
-        if self.is_compressed(oid)? {
+        if self.is_chunked(oid)? || self.is_compressed(oid)? {
             return Ok(None);
         }
         let (kind, source, offset, length) = self.open_payload(oid)?;
@@ -225,24 +352,94 @@ impl ObjectDb {
 
     /// Writes a payload, rejecting anything that is not canonical.
     pub fn write_raw(&self, kind: ObjectType, payload: &[u8]) -> Result<Oid, Error> {
+        self.write_raw_inner(kind, payload, true)
+    }
+
+    fn write_raw_inner(
+        &self,
+        kind: ObjectType,
+        payload: &[u8],
+        allow_chunking: bool,
+    ) -> Result<Oid, Error> {
+        let oid = hash_payload(kind, payload);
+        if self.contains(oid) {
+            return Ok(oid);
+        }
+        let stored = self.encode_stored(kind, payload, allow_chunking)?;
+        atomic_write_relaxed(&self.path_for(oid), &stored)?;
+        Ok(oid)
+    }
+
+    fn encode_stored(
+        &self,
+        kind: ObjectType,
+        payload: &[u8],
+        allow_chunking: bool,
+    ) -> Result<Vec<u8>, Error> {
         if kind != ObjectType::Blob {
             let canonical = Object::decode(kind, payload)?.encode_payload()?;
             if canonical != payload {
                 return Err(Error::NonCanonical { kind });
             }
         }
-        let oid = hash_payload(kind, payload);
-        if self.contains(oid) {
-            return Ok(oid);
+        if allow_chunking
+            && self.chunking
+            && kind == ObjectType::Blob
+            && payload.len() >= chunking::THRESHOLD
+        {
+            let parts = chunking::split(payload);
+            if parts.len() > 1 {
+                let mut chunks = Vec::with_capacity(parts.len());
+                for part in parts {
+                    let chunk = self.write_raw_inner(ObjectType::Blob, part, false)?;
+                    chunks.push((chunk, part.len()));
+                }
+                return Ok(chunking::encode(payload.len(), &chunks));
+            }
         }
         let raw = encode_object(kind, payload);
-        let stored = if self.compression {
-            compression::encode(&raw)?
+        if self.compression {
+            Ok(compression::encode(&raw, self.dictionary.as_deref())?)
         } else {
-            raw
+            Ok(raw)
+        }
+    }
+
+    /// Rewrites one object with the database's current storage settings.
+    ///
+    /// The payload and its oid do not change. Returns true when the file was
+    /// replaced, false when it already had the desired representation. The
+    /// caller must hold the collection lock exclusively.
+    pub fn repack(&self, oid: Oid) -> Result<bool, Error> {
+        let (kind, payload) = self.read_raw(oid)?;
+        let stored = self.encode_stored(kind, &payload, true)?;
+        let path = self.path_for(oid);
+        let current = fs::read(&path)?;
+        if current == stored {
+            return Ok(false);
+        }
+        atomic_write_relaxed(&path, &stored)?;
+        Ok(true)
+    }
+
+    /// Returns the identifiers in a chunked blob's manifest, in order.
+    ///
+    /// A blob that is stored raw or compressed has no chunks and returns an
+    /// empty list. This is the read path the collector uses to keep chunks alive.
+    pub fn chunk_oids(&self, oid: Oid) -> Result<Vec<Oid>, Error> {
+        let bytes = match fs::read(self.path_for(oid)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::NotFound(oid));
+            }
+            Err(error) => return Err(Error::Io(error)),
         };
-        atomic_write_relaxed(&self.path_for(oid), &stored)?;
-        Ok(oid)
+        if !chunking::is_chunked(&bytes) {
+            return Ok(Vec::new());
+        }
+        let (_, chunks) =
+            chunking::decode(&bytes).map_err(|message| Error::Chunking { oid, message })?;
+        Ok(chunks.into_iter().map(|(oid, _)| oid).collect())
     }
 
     /// Lists every object in the database, in identifier order.
@@ -309,8 +506,18 @@ impl ObjectDb {
             }
             Err(error) => return Err(Error::Io(error)),
         };
-        let bytes = if compression::is_compressed(&bytes) {
-            compression::decode(&bytes).map_err(|message| Error::Compression { oid, message })?
+        let bytes = if chunking::is_chunked(&bytes) {
+            self.assemble_chunked(oid, &bytes)?
+        } else if compression::is_compressed(&bytes) {
+            let dictionary = match compression::dictionary_id(&bytes) {
+                Some(id) => self
+                    .dictionaries
+                    .get(&id)
+                    .map(|dictionary| dictionary.as_ref()),
+                None => None,
+            };
+            compression::decode(&bytes, dictionary)
+                .map_err(|message| Error::Compression { oid, message })?
         } else {
             bytes
         };
@@ -321,4 +528,80 @@ impl ObjectDb {
         }
         Ok((kind, payload.to_vec()))
     }
+
+    fn assemble_chunked(&self, oid: Oid, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        let (total, chunks) =
+            chunking::decode(bytes).map_err(|message| Error::Chunking { oid, message })?;
+        let mut payload = Vec::with_capacity(total);
+        for (chunk_oid, length) in chunks {
+            let (kind, chunk) = self.read_raw(chunk_oid).map_err(|error| Error::Chunking {
+                oid,
+                message: format!("chunk {chunk_oid}: {error}"),
+            })?;
+            if kind != ObjectType::Blob {
+                return Err(Error::Chunking {
+                    oid,
+                    message: format!("chunk {chunk_oid} is not a blob"),
+                });
+            }
+            if chunk.len() != length {
+                return Err(Error::Chunking {
+                    oid,
+                    message: format!(
+                        "chunk {chunk_oid} has {} bytes, manifest says {length}",
+                        chunk.len()
+                    ),
+                });
+            }
+            payload.extend_from_slice(&chunk);
+        }
+        if payload.len() != total {
+            return Err(Error::Chunking {
+                oid,
+                message: format!(
+                    "chunks assembled {} bytes, manifest says {total}",
+                    payload.len()
+                ),
+            });
+        }
+        Ok(encode_object(ObjectType::Blob, &payload))
+    }
+}
+
+fn dictionary_dir(root: &Path) -> PathBuf {
+    root.parent().unwrap_or(root).join("dicts")
+}
+
+fn load_dictionaries(root: &Path) -> (Option<Arc<[u8]>>, Dictionaries) {
+    let mut map = HashMap::new();
+    let directory = dictionary_dir(root);
+    if let Ok(entries) = fs::read_dir(&directory) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.ends_with(".dict") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(metadata) = path.metadata() else {
+                continue;
+            };
+            if metadata.len() as usize > MAX_DICTIONARY_SIZE {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&path) {
+                let Some(id) = zstd::zstd_safe::get_dict_id_from_dict(&bytes) else {
+                    continue;
+                };
+                map.insert(id.get(), Arc::<[u8]>::from(bytes));
+            }
+        }
+    }
+    let current = fs::read_to_string(directory.join("current"))
+        .ok()
+        .and_then(|text| u32::from_str_radix(text.trim(), 16).ok())
+        .and_then(|id| map.get(&id).cloned());
+    (current, Arc::new(map))
 }

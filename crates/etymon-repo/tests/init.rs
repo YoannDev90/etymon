@@ -120,11 +120,78 @@ fn a_version_one_repository_still_writes_raw_objects() {
     let _repo = Repo::init(dir.path()).expect("init");
     let header = dir.path().join(".etymon/repo");
     let text = std::fs::read_to_string(&header).expect("header");
-    std::fs::write(&header, text.replace("etymon: 2", "etymon: 1")).expect("rewrite");
+    std::fs::write(
+        &header,
+        text.replace(&format!("etymon: {FORMAT_VERSION}"), "etymon: 1"),
+    )
+    .expect("rewrite");
     let repo = Repo::open(dir.path()).expect("open v1");
     let blob = Object::Blob(vec![b'a'; 64 * 1024]);
     let oid = repo.write_object(&blob).expect("write");
     let bytes = std::fs::read(repo.objects().path_for(oid)).expect("read file");
     assert_eq!(bytes[0], 1);
     assert_eq!(repo.read_object(oid).expect("read"), blob);
+}
+
+#[test]
+fn format_three_chunks_large_blobs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+    let payload = vec![b'a'; 4 << 20];
+    let oid = repo
+        .write_object(&Object::Blob(payload.clone()))
+        .expect("write");
+    let bytes = std::fs::read(repo.objects().path_for(oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'C', b'K', 0x01]);
+    assert_eq!(repo.read_object(oid).expect("read"), Object::Blob(payload));
+}
+
+#[test]
+fn a_version_two_repository_compresses_without_chunking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _repo = Repo::init(dir.path()).expect("init");
+    let header = dir.path().join(".etymon/repo");
+    let text = std::fs::read_to_string(&header).expect("header");
+    std::fs::write(&header, text.replace("etymon: 3", "etymon: 2")).expect("rewrite");
+    let repo = Repo::open(dir.path()).expect("open v2");
+    let payload = vec![b'a'; 4 << 20];
+    let oid = repo
+        .write_object(&Object::Blob(payload.clone()))
+        .expect("write");
+    let bytes = std::fs::read(repo.objects().path_for(oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'D', b'Z', 0x01]);
+    assert_eq!(repo.read_object(oid).expect("read"), Object::Blob(payload));
+}
+
+#[test]
+fn upgrading_the_header_reopens_the_store_with_new_storage_settings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+    drop(repo);
+    let header = dir.path().join(".etymon/repo");
+    let text = std::fs::read_to_string(&header).expect("header");
+    std::fs::write(&header, text.replace("etymon: 3", "etymon: 1")).expect("rewrite");
+    let mut repo = Repo::open(dir.path()).expect("open v1");
+    repo.set_format(2).expect("format 2");
+    assert_eq!(repo.header().format, 2);
+    let payload = b"header upgrade ".repeat(8192);
+    let oid = repo
+        .write_object(&Object::Blob(payload.clone()))
+        .expect("write");
+    let bytes = std::fs::read(repo.objects().path_for(oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'D', b'Z', 0x01]);
+
+    repo.set_format(3).expect("format 3");
+    assert_eq!(repo.header().format, 3);
+    let large = vec![b'a'; 4 << 20];
+    let large_oid = repo
+        .write_object(&Object::Blob(large.clone()))
+        .expect("write");
+    let bytes = std::fs::read(repo.objects().path_for(large_oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'C', b'K', 0x01]);
+    assert_eq!(
+        repo.read_object(large_oid).expect("read"),
+        Object::Blob(large)
+    );
+    assert!(repo.set_format(2).is_err());
 }

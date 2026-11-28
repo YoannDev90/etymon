@@ -30,24 +30,56 @@ pub(crate) fn is_compressed(bytes: &[u8]) -> bool {
 }
 
 /// Encodes `raw` as a compressed file, or returns it unchanged when compression
-/// would not make it smaller.
-pub(crate) fn encode(raw: &[u8]) -> std::io::Result<Vec<u8>> {
+/// would not make it smaller. A dictionary is optional; a frame written with one
+/// records its id and needs the same dictionary to be read.
+pub(crate) fn encode(raw: &[u8], dictionary: Option<&[u8]>) -> std::io::Result<Vec<u8>> {
     if raw.len() < MIN_SIZE {
         return Ok(raw.to_vec());
     }
-    let compressed = zstd::bulk::compress(raw, LEVEL)?;
+    let plain = compress_frame(raw, None)?;
+    let stored = match dictionary.filter(|dict| !dict.is_empty()) {
+        Some(dictionary) => {
+            let with = compress_frame(raw, Some(dictionary))?;
+            if with.len() < plain.len() {
+                with
+            } else {
+                plain
+            }
+        }
+        None => plain,
+    };
+    if stored.len() >= raw.len() {
+        return Ok(raw.to_vec());
+    }
+    Ok(stored)
+}
+
+fn compress_frame(raw: &[u8], dictionary: Option<&[u8]>) -> std::io::Result<Vec<u8>> {
+    let compressed = match dictionary {
+        Some(dictionary) => {
+            zstd::bulk::Compressor::with_dictionary(LEVEL, dictionary)?.compress(raw)?
+        }
+        None => zstd::bulk::compress(raw, LEVEL)?,
+    };
     let mut out = Vec::with_capacity(MAGIC.len() + 10 + compressed.len());
     out.extend_from_slice(&MAGIC);
     varint::write(&mut out, raw.len() as u64);
     out.extend_from_slice(&compressed);
-    if out.len() >= raw.len() {
-        return Ok(raw.to_vec());
-    }
     Ok(out)
 }
 
+/// Returns the dictionary id recorded in a compressed envelope, when any.
+pub(crate) fn dictionary_id(bytes: &[u8]) -> Option<u32> {
+    if !is_compressed(bytes) {
+        return None;
+    }
+    let rest = &bytes[MAGIC.len()..];
+    let (_, used) = varint::read(rest).ok()?;
+    zstd::zstd_safe::get_dict_id_from_frame(&rest[used..]).map(|id| id.get())
+}
+
 /// Decodes a compressed file into the hashed bytes.
-pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn decode(bytes: &[u8], dictionary: Option<&[u8]>) -> Result<Vec<u8>, String> {
     if !is_compressed(bytes) {
         return Err("missing compressed-object magic".to_string());
     }
@@ -61,7 +93,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if frame.is_empty() {
         return Err("empty compression frame".to_string());
     }
-    let raw = zstd::bulk::decompress(frame, length).map_err(|error| error.to_string())?;
+    let raw = match dictionary.filter(|dict| !dict.is_empty()) {
+        Some(dictionary) => zstd::bulk::Decompressor::with_dictionary(dictionary)
+            .and_then(|mut decoder| decoder.decompress(frame, length))
+            .map_err(|error| error.to_string())?,
+        None => zstd::bulk::decompress(frame, length).map_err(|error| error.to_string())?,
+    };
     if raw.len() != length {
         return Err(format!(
             "decompressed {} bytes, declared {length}",
@@ -78,16 +115,33 @@ mod tests {
     #[test]
     fn small_inputs_stay_raw() {
         let raw = vec![7u8; MIN_SIZE - 1];
-        assert_eq!(encode(&raw).expect("encode"), raw);
+        assert_eq!(encode(&raw, None).expect("encode"), raw);
     }
 
     #[test]
     fn repetitive_inputs_shrink_and_round_trip() {
         let raw = vec![7u8; 64 * 1024];
-        let encoded = encode(&raw).expect("encode");
+        let encoded = encode(&raw, None).expect("encode");
         assert!(is_compressed(&encoded));
         assert!(encoded.len() < raw.len());
-        assert_eq!(decode(&encoded).expect("decode"), raw);
+        assert_eq!(decode(&encoded, None).expect("decode"), raw);
+    }
+
+    #[test]
+    fn a_dictionary_round_trips() {
+        let samples: Vec<Vec<u8>> = (0..64)
+            .map(|index| {
+                format!("etymon object sample {index} ")
+                    .repeat(16)
+                    .into_bytes()
+            })
+            .collect();
+        let dictionary = zstd::dict::from_samples(&samples, 2048).expect("train");
+        let raw = b"etymon dictionary sample ".repeat(4096);
+        let encoded = encode(&raw, Some(&dictionary)).expect("encode");
+        assert!(is_compressed(&encoded));
+        assert_eq!(decode(&encoded, Some(&dictionary)).expect("decode"), raw);
+        assert!(decode(&encoded, None).is_err());
     }
 
     #[test]
@@ -100,7 +154,7 @@ mod tests {
             state ^= state << 5;
             raw.push(state as u8);
         }
-        let encoded = encode(&raw).expect("encode");
+        let encoded = encode(&raw, None).expect("encode");
         assert_eq!(encoded, raw);
     }
 }

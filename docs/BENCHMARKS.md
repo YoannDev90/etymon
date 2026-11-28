@@ -95,23 +95,60 @@ with a two-file tree: `checkout --backend overlayfs main <dir>` mounted the
 shared lower, `status` observed two changes, and `commit` advanced the branch
 without remounting. The 10 ms creation target on COW is still not measured.
 
-## Object compression
+## Object compression and dictionaries
 
-Measured 2026-11-26 on the same ext4 volume, release build, five runs per line,
-with the generated shape from `benches/generate.sh`: 1000 modules and 50 commits,
-1407 objects. `benches/compress.sh` builds the same tree once with the format-1
-raw representation and once with format 2.
+Measured 2026-11-26 on the same ext4 volume, release build, five `fsck` runs per
+line, with the shape from `benches/generate.sh`: 1000 modules and 50 commits,
+1407 objects. `benches/compress.sh MODULES=1000 COMMITS=50` builds the same tree
+four times: format 1 raw, format 2 zstd, format 3 zstd, and format 3 with a
+16 KiB dictionary trained after the first commit. Dictionary bytes are counted
+separately because they live in `.etymon/dicts`, not in the object fanout.
 
-| Format | Objects | Bytes | `fsck` mean |
+| Format | Objects | Object bytes | Dictionary bytes | Total bytes | `fsck` mean |
+|---|---|---|---|---|---|
+| 1, raw | 1407 | 2 571 614 | 0 | 2 571 614 | 79.4 ms |
+| 2, zstd level 3 | 1407 | 2 158 264 | 0 | 2 158 264 | 81.4 ms |
+| 3, zstd level 3 | 1407 | 2 158 244 | 0 | 2 158 244 | 80.2 ms |
+| 3, zstd + 16 KiB dictionary | 1407 | 2 158 262 | 16 384 | 2 174 646 | 79.0 ms |
+
+Format 3 saves 16.1% of the object bytes against raw and costs about 1% on the
+full `fsck` scan, which reads and verifies every object; the format-2 line costs
+2.5%. These are small generated
+source files, where zstd has little inter-file history to exploit. A dictionary
+trained mid-history does not help this shape: the later objects differ enough
+that the frame saved on each one does not repay the dictionary file. The encoder
+compares the dictionary and plain frames and keeps the smaller, so the object
+bytes never grow.
+
+`benches/repack.sh MODULES=1000 COMMITS=50` measures the two-step migration:
+
+| Case | Objects | Before | After objects | Dictionary | After total |
+|---|---|---|---|---|---|
+| format 1 raw -> format 3 | 1407 | 2 571 614 | 2 158 264 | 0 | 2 158 264 |
+| format 3, train then repack | 1407 | 2 158 253 | 1 455 842 | 16 384 | 1 472 226 |
+
+Training on the whole store and then repacking it is 31.8% smaller than the
+no-dictionary compressed store and 42.7% smaller than raw. This is the case the
+dictionary is for: many small objects that share the repository's own vocabulary.
+It is not evidence that a dictionary trained before the objects exist will help
+future commits; the first table says the opposite for this workload.
+
+## Content-defined chunking
+
+Measured 2026-11-26 with `benches/chunk.sh`: four 4 MiB files, three commits, with
+4 KiB edited in two files at two offsets between commits. The files are
+incompressible, so the saving is chunk reuse rather than zstd.
+
+| Format | Objects | Bytes | `fsck` |
 |---|---|---|---|
-| 1, raw | 1407 | 2 571 614 | 58.8 ms |
-| 2, zstd level 3 | 1407 | 2 158 262 | 59.6 ms |
+| 2, whole blobs | 18 | 50 332 812 | 109 ms |
+| 3, chunked | 88 | 26 961 445 | 111 ms |
 
-Format 2 saves 16.1% of the object bytes and costs 1.4% on the full `fsck` scan,
-which reads and decompresses every object. These are small generated source
-files, where zstd has little inter-file history to exploit; the envelope is
-skipped for objects below 256 bytes and when the frame is not strictly smaller.
-A trained dictionary is the next measurement, not a claim yet.
+Chunking saves 46.4% of the stored bytes across the three revisions and leaves
+`fsck` within 2%. The extra object count is the chunks; the format-3 manifest
+files are small. A single commit of the same files has the same size in both
+formats apart from manifest overhead, so the gain comes from revisions that share
+content.
 
 ## What the numbers say
 

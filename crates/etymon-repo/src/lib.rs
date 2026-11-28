@@ -34,7 +34,7 @@ pub use tree_builder::{Change, PathChanges, TreeStore, fold};
 pub use worktree::{ObjectStore, diff};
 
 /// Current on-disk format version.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Hash algorithm recorded in the header.
 pub const HASH_ALGORITHM: &str = "blake3";
@@ -243,7 +243,11 @@ impl Repo {
 
         Ok(Self {
             root: root.to_path_buf(),
-            objects: ObjectDb::open_with_compression(meta.join("objects"), header.format >= 2),
+            objects: ObjectDb::open_with_options(
+                meta.join("objects"),
+                header.format >= 2,
+                header.format >= 3,
+            ),
             header,
             graph: Arc::new(Mutex::new(None)),
         })
@@ -277,7 +281,11 @@ impl Repo {
         let header = RepoHeader::decode(&bytes)?;
         Ok(Self {
             root: root.to_path_buf(),
-            objects: ObjectDb::open_with_compression(meta.join("objects"), header.format >= 2),
+            objects: ObjectDb::open_with_options(
+                meta.join("objects"),
+                header.format >= 2,
+                header.format >= 3,
+            ),
             header,
             graph: Arc::new(Mutex::new(None)),
         })
@@ -293,6 +301,33 @@ impl Repo {
     #[must_use]
     pub fn header(&self) -> &RepoHeader {
         &self.header
+    }
+
+    /// Rewrites the repository header in a newer format and reopens the object
+    /// database with that format's storage settings.
+    ///
+    /// A newer format always accepts older object representations, so a caller
+    /// can switch the header before rewriting the objects: a crash leaves a
+    /// valid mixed repository, never a v1 header naming compressed objects.
+    /// The caller must hold the collection lock exclusively.
+    pub fn set_format(&mut self, format: u32) -> Result<(), Error> {
+        if format < self.header.format || format > FORMAT_VERSION {
+            return Err(Error::UnsupportedFormat(format));
+        }
+        let meta = Self::metadata_dir(&self.root);
+        if format != self.header.format {
+            let mut header = self.header.clone();
+            header.format = format;
+            atomic_write(&meta.join("repo"), &header.encode()?)?;
+            self.header = header;
+        }
+        self.objects = ObjectDb::open_with_options(
+            meta.join("objects"),
+            self.header.format >= 2,
+            self.header.format >= 3,
+        );
+        self.graph = Arc::new(Mutex::new(None));
+        Ok(())
     }
 
     /// Returns the directory holding workspace state.

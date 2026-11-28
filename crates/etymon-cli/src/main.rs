@@ -373,6 +373,17 @@ enum Command {
         #[command(subcommand)]
         action: Option<GcAction>,
     },
+    /// Inspect or train the zstd dictionary used for object compression.
+    Dictionary {
+        /// Train a dictionary from the repository's existing objects.
+        #[arg(long)]
+        train: bool,
+        /// Maximum dictionary size, in bytes.
+        #[arg(long, default_value_t = 16_384)]
+        size: usize,
+    },
+    /// Recompress every object with the current format and dictionary.
+    Repack,
     /// Serve this repository so other agents can write to it.
     Daemon {
         /// Stop the daemon that is serving this repository.
@@ -520,6 +531,8 @@ fn run_json(command: Command) -> Result<()> {
             limit,
             action,
         } => gc::run(dry_run, action, limit, true),
+        Command::Dictionary { .. } => Err(json::unsupported()),
+        Command::Repack => Err(json::unsupported()),
         _ => Err(json::unsupported()),
     }
 }
@@ -601,6 +614,8 @@ fn run_human(command: Command) -> Result<()> {
             limit,
             action,
         } => gc::run(dry_run, action, limit, false),
+        Command::Dictionary { train, size } => objects::dictionary(train, size),
+        Command::Repack => objects::repack(),
         Command::Daemon {
             stop,
             listen,

@@ -54,8 +54,9 @@ authorization, and `etymon gc` roots.
   measured. Update it when a measurement changes; never quote a number without it.
 - `docs/REVIEW.md` describes the review screen: impact, changes, queue.
 - `docs/CAS.md` describes the HTTP object plane, its ranges and resumable uploads.
-- `benches/daemon.sh` measures agents committing at once; `docs/BENCHMARKS.md` has
-  the numbers.
+- `benches/daemon.sh` measures agents committing at once; `benches/compress.sh`,
+  `benches/chunk.sh` and `benches/repack.sh` measure compression, chunk reuse and
+  the migration. `docs/BENCHMARKS.md` has the numbers and the shape of each run.
 
 ## Conventions
 
@@ -108,8 +109,9 @@ authorization, and `etymon gc` roots.
   and `truncated` bound `log`, `semantic-diff`, `fsck` and `gc`.
 - Encoders are canonical: one logical value, one byte representation. Decoders
   reject anything that is not canonical. The v1 compatibility choices live in
-  `docs/FORMAT.md` §12: no feature flags, raw-byte tree names, Linux-only,
-  no packing, compression or chunking.
+  `docs/FORMAT.md` §12: no feature flags, raw-byte tree names, Linux-only, and a
+  format-1 store stays raw and unchunked. Format 3 adds compression, versioned
+  dictionaries and chunking without changing object types.
 - `State::hash` hashes the replayed log state canonically; deterministic replay
   tests compare it. It is a state name, not an object id.
 - Lease and session rules for the single daemon are written in `docs/DAEMON.md`;
@@ -289,10 +291,20 @@ authorization, and `etymon gc` roots.
   a commit advances the base because the upper already holds every difference.
   Removal uses a lazy unmount, and `prune_lowers` deletes a lower once no
   workspace state references it (under the exclusive collection guard).
-- Format 2 stores objects larger than 256 bytes in a zstd envelope
+- Format 3 stores objects larger than 256 bytes in a zstd envelope
   (`00 44 5a 01`, raw length, frame) when it is strictly smaller; the oid is
-  always verified against the decompressed bytes. Format 1 repositories are still
-  readable and keep writing raw objects. A dictionary is not used yet.
+  always verified against the decompressed bytes. Format 1 and 2 repositories
+  are still readable and keep their representation. A blob of 1 MiB or more is
+  stored as a FastCDC manifest (`00 43 4b 01`, total, ordered chunk oids and
+  lengths); chunks are ordinary blob objects, so trees and object types do not
+  change. `gc` and `fsck` follow the manifest.
+- Format-3 compressed frames may name a dictionary from `.etymon/dicts/<id>.dict`;
+  `dicts/current` names the one used for new frames. Dictionaries are immutable
+  and old ids stay on disk, so retraining keeps older frames readable. The
+  encoder tries with and without the current dictionary and keeps the smaller.
+  `etymon dictionary --train` adds a dictionary; `etymon repack` rewrites every
+  object with the current format and dictionary, and upgrades the header to
+  format 3 first so a crash never leaves a v1 header naming compressed objects.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

@@ -3071,3 +3071,120 @@ fn removing_a_workspace_releases_its_leases_and_claims() {
     assert!(stdout(&run(repo, &["claim", "list"])).contains("no claims"));
     drop(daemon);
 }
+
+#[test]
+fn dictionary_training_and_chunked_objects_round_trip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    for index in 0..20 {
+        fs::write(
+            root.join(format!("sample-{index}.txt")),
+            format!("sample object {index}\n").repeat(8),
+        )
+        .expect("write sample");
+    }
+    assert!(run(root, &["commit", "-m", "samples"]).status.success());
+
+    let trained = run(root, &["dictionary", "--train"]);
+    assert!(
+        trained.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trained.stderr)
+    );
+    assert!(root.join(".etymon/dicts/current").is_file());
+
+    let payload = vec![b'a'; 4 << 20];
+    fs::write(root.join("big.bin"), &payload).expect("write big");
+    let oid = stdout(&run(root, &["hash-object", "-w", "big.bin"]))
+        .trim()
+        .to_string();
+    let object = run(root, &["cat-file", "-p", &oid]);
+    assert!(object.status.success());
+    assert_eq!(object.stdout, payload);
+    assert!(run(root, &["commit", "-m", "big"]).status.success());
+    let repack = run(root, &["repack"]);
+    assert!(
+        repack.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repack.stderr)
+    );
+    assert_eq!(run(root, &["cat-file", "-p", &oid]).stdout, payload);
+    let check = run(root, &["fsck"]);
+    assert!(check.status.success());
+    assert!(
+        !stdout(&check).contains("dangling"),
+        "chunked objects should not be dangling: {}",
+        stdout(&check)
+    );
+}
+
+#[test]
+fn repack_upgrades_a_version_one_store_and_keeps_objects_readable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    let header = root.join(".etymon/repo");
+    let text = fs::read_to_string(&header).expect("header");
+    fs::write(&header, text.replace("etymon: 3", "etymon: 1")).expect("rewrite");
+    let payload = b"repack this object ".repeat(4096);
+    fs::write(root.join("large.txt"), &payload).expect("write");
+    let oid = stdout(&run(root, &["hash-object", "-w", "large.txt"]))
+        .trim()
+        .to_string();
+    assert!(run(root, &["commit", "-m", "v1"]).status.success());
+
+    let repack = run(root, &["repack"]);
+    assert!(
+        repack.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repack.stderr)
+    );
+    let header = fs::read_to_string(&header).expect("header");
+    assert!(header.contains("etymon: 3"), "{header}");
+    assert!(run(root, &["fsck"]).status.success());
+    assert_eq!(run(root, &["cat-file", "-p", &oid]).stdout, payload);
+}
+
+#[test]
+fn fsck_reports_a_missing_chunk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    let mut state = 0x1234_5678u32;
+    let payload: Vec<u8> = (0..(4 << 20))
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        })
+        .collect();
+    fs::write(root.join("large.bin"), &payload).expect("write");
+    assert!(run(root, &["commit", "-m", "chunked"]).status.success());
+
+    let mut chunks = Vec::new();
+    for fanout in fs::read_dir(root.join(".etymon/objects")).expect("fanout") {
+        for entry in fs::read_dir(fanout.expect("fanout").path()).expect("objects") {
+            let path = entry.expect("object").path();
+            if path
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() >= 64 * 1024)
+            {
+                chunks.push(path);
+            }
+        }
+    }
+    chunks.sort();
+    assert!(!chunks.is_empty());
+    fs::remove_file(&chunks[0]).expect("remove chunk");
+
+    let check = run(root, &["fsck"]);
+    assert!(!check.status.success());
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(text.contains("chunk"), "{text}");
+}

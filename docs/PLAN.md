@@ -295,17 +295,22 @@ Each item here is an experiment with a measurable outcome, not a default.
   Artifacts are immutable and keyed by `(kind, subject object ID, schema
   version)`, which is what makes them shareable across clones, machines and
   agents without locking.
-- **Content-defined chunking.** FastCDC with a fixed gear-table seed so chunk
-  boundaries are identical across machines. Chunk before compressing. Small blobs
-  below a threshold are stored inline. Each chunked blob needs an immutable
-  manifest object mapping it to ordered chunk IDs and lengths. Evaluate whether
-  chunking replaces delta compression rather than adding to it.
-- **Compression.** `zstd` level 3 in a format-2 object envelope, with raw storage
-  when the frame is not smaller (`docs/FORMAT.md`). A dictionary trained on the
-  repository's own small objects is the next step: it needs a stored dictionary
-  id and a retraining path before old frames remain readable. A frame is kept only
-  when it is strictly smaller, so already-compressed payloads tend to stay raw;
-  explicit content sniffing is still future work.
+- **Content-defined chunking.** Implemented for format 3: FastCDC with a fixed
+  gear-table seed, a 64 KiB minimum, a 256 KiB target and a 1 MiB maximum. Blobs
+  below 1 MiB stay inline. A chunked blob is a normal blob whose stored file is
+  an immutable manifest of ordered chunk oids and lengths; chunks are ordinary
+  blob objects, so trees do not change. The collector and `fsck` follow the
+  manifest. `benches/chunk.sh` measures the saving on large files that change
+  between commits. Delta compression is not added: chunk reuse is the mechanism.
+- **Compression and dictionaries.** `zstd` level 3 in a format-2 envelope, with
+  raw storage when the frame is not smaller (`docs/FORMAT.md`). Format 3 adds
+  versioned dictionaries in `dicts/<id>.dict`, a `dicts/current` pointer, and a
+  frame dictionary id so old frames keep decoding after a retraining. The encoder
+  tries both frames and keeps the smaller one. `etymon dictionary --train` and
+  `etymon repack` turn a trained dictionary into a smaller existing store;
+  `benches/repack.sh` measures both stages. A frame is kept only when it is
+  strictly smaller, so already-compressed payloads tend to stay raw; explicit
+  content sniffing is still future work.
 - **Memory-mapped reads.** Read-only `mmap` for hashing and scanning, with
   `madvise(MADV_SEQUENTIAL)` on large files, and a documented SIGBUS hazard when
   a file is truncated concurrently. Benchmarked against a reused read buffer,
@@ -445,9 +450,10 @@ topological generation numbers, rejects cycles, and answers merge-base and
 ancestry queries. `Repo` caches the graph for the lifetime of a handle and
 rebuilds it when a queried tip is not already present. `benches/graph.sh` measures
 the build and the cached query against a fresh object walk; the crossover is the
-second query. Format 2 stores large objects in a zstd envelope, and
-`benches/compress.sh` compares it with the raw format-1 representation. Phases 3
-and 5 to 7 remain as described below.
+second query. Format 3 stores large objects in a zstd envelope, may chunk blobs of 1 MiB or
+more, and may use a versioned dictionary; `benches/compress.sh`,
+`benches/chunk.sh` and `benches/repack.sh` measure the representation, the chunk
+reuse and the recompression. Phases 3 and 5 to 7 remain as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the
 `etyemond` daemon. The review screen is implemented, but it is not part of the

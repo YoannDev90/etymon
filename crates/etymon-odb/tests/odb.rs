@@ -249,3 +249,142 @@ fn a_corrupt_compressed_frame_is_an_error() {
         Err(Error::Compression { .. } | Error::Corrupt { .. } | Error::Mismatch(_))
     ));
 }
+
+#[test]
+fn chunking_round_trips_and_exposes_the_manifest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let payload: Vec<u8> = (0..(4 << 20)).map(|index| (index % 251) as u8).collect();
+    let blob = Object::Blob(payload.clone());
+    let oid = db.write_object(&blob).expect("write");
+    let bytes = std::fs::read(db.path_for(oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'C', b'K', 0x01]);
+    let chunks = db.chunk_oids(oid).expect("chunks");
+    assert!(chunks.len() > 1);
+    for chunk in &chunks {
+        assert!(db.contains(*chunk));
+    }
+    assert_eq!(db.read(oid).expect("read"), blob);
+    assert!(matches!(db.payload_span(oid), Err(Error::Chunked(_))));
+    assert_eq!(
+        db.clone_payload(
+            etymon_storage::CloneMode::Copy,
+            &dir.path().join("clone"),
+            oid
+        )
+        .expect("clone"),
+        None
+    );
+}
+
+#[test]
+fn a_format_two_database_compresses_but_does_not_chunk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = ObjectDb::open_with_options(dir.path().join("objects"), true, false);
+    let payload = vec![b'a'; 4 << 20];
+    let oid = db
+        .write_object(&Object::Blob(payload.clone()))
+        .expect("write");
+    let bytes = std::fs::read(db.path_for(oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'D', b'Z', 0x01]);
+    assert!(db.chunk_oids(oid).expect("chunks").is_empty());
+    assert_eq!(db.read(oid).expect("read"), Object::Blob(payload));
+}
+
+#[test]
+fn a_dictionary_is_loaded_from_next_to_the_object_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    for index in 0..16 {
+        db.write_object(&Object::Blob(
+            format!("sample object {index} ").repeat(16).into_bytes(),
+        ))
+        .expect("sample");
+    }
+    let (id, dictionary) = db.train_dictionary(1024).expect("train");
+    let directory = db.dictionary_dir();
+    std::fs::create_dir_all(&directory).expect("dictionary directory");
+    std::fs::write(directory.join(format!("{id:08x}.dict")), &dictionary).expect("dictionary");
+    std::fs::write(directory.join("current"), format!("{id:08x}\n")).expect("current");
+    let reopened = db_after_dictionary(&dir);
+    assert_eq!(reopened.dictionary(), Some(dictionary.as_slice()));
+    let payload = b"dictionary-compressed object ".repeat(4096);
+    let oid = reopened
+        .write_object(&Object::Blob(payload.clone()))
+        .expect("write");
+    let bytes = std::fs::read(reopened.path_for(oid)).expect("read file");
+    assert_eq!(&bytes[..4], &[0x00, b'D', b'Z', 0x01]);
+    assert_eq!(reopened.read(oid).expect("read"), Object::Blob(payload));
+}
+
+fn db_after_dictionary(dir: &tempfile::TempDir) -> ObjectDb {
+    ObjectDb::open(dir.path().join("objects"))
+}
+
+#[test]
+fn an_old_dictionary_still_decodes_after_a_new_one_is_trained() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    for index in 0..16 {
+        db.write_object(&Object::Blob(
+            format!("sample object {index} ").repeat(16).into_bytes(),
+        ))
+        .expect("sample");
+    }
+    let (first_id, first) = db.train_dictionary(1024).expect("first dictionary");
+    let directory = db.dictionary_dir();
+    std::fs::create_dir_all(&directory).expect("dictionary directory");
+    std::fs::write(directory.join(format!("{first_id:08x}.dict")), &first).expect("first");
+    std::fs::write(directory.join("current"), format!("{first_id:08x}\n")).expect("current");
+
+    let with_first = db_after_dictionary(&dir);
+    let old = with_first
+        .write_object(&Object::Blob(
+            b"written with the first dictionary ".repeat(512),
+        ))
+        .expect("old");
+    assert!(with_first.read(old).is_ok());
+
+    let (second_id, second) = with_first
+        .train_dictionary(2048)
+        .expect("second dictionary");
+    assert_ne!(first_id, second_id);
+    std::fs::write(directory.join(format!("{second_id:08x}.dict")), &second).expect("second");
+    std::fs::write(directory.join("current"), format!("{second_id:08x}\n")).expect("current");
+
+    let with_second = db_after_dictionary(&dir);
+    assert!(with_second.dictionaries().len() >= 2);
+    assert_eq!(
+        with_second.read(old).expect("read old"),
+        Object::Blob(b"written with the first dictionary ".repeat(512))
+    );
+    let new = with_second
+        .write_object(&Object::Blob(
+            b"written with the second dictionary ".repeat(512),
+        ))
+        .expect("new");
+    assert!(with_second.read(new).is_ok());
+}
+
+#[test]
+fn repack_rewrites_a_raw_object_without_changing_its_oid() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let raw = ObjectDb::open_with_compression(dir.path().join("objects"), false);
+    let payload = b"repack me ".repeat(8192);
+    let oid = raw
+        .write_object(&Object::Blob(payload.clone()))
+        .expect("write raw");
+    assert_ne!(
+        &std::fs::read(raw.path_for(oid)).expect("raw file")[..4],
+        &[0x00, b'D', b'Z', 0x01]
+    );
+
+    let compressed = ObjectDb::open_with_options(dir.path().join("objects"), true, false);
+    assert!(compressed.repack(oid).expect("repack"));
+    assert_eq!(
+        &std::fs::read(compressed.path_for(oid)).expect("compressed file")[..4],
+        &[0x00, b'D', b'Z', 0x01]
+    );
+    assert_eq!(compressed.read(oid).expect("read"), Object::Blob(payload));
+    assert!(!compressed.repack(oid).expect("second repack"));
+}
