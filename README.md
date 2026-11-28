@@ -41,13 +41,15 @@ sharing of derived intelligence.
 
 - [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
 - [docs/SEMANTIC.md](docs/SEMANTIC.md) — extraction, symbols, call graph and cache.
+- [docs/GIT.md](docs/GIT.md) — Git import/export bridge, fidelity report and limits.
 - [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.
 - [docs/RELEASE.md](docs/RELEASE.md) — format-3 compatibility, migration and limits.
 
 ## Status
 
 Early, and working: object store, atomic log, daemon, workspaces, semantic diff and
-call graph across 20 languages, and a review screen.
+call graph across 20 languages, a review screen, and a first Git import/export
+bridge for loose SHA-1 objects.
 
 ## License
 

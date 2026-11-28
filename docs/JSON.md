@@ -63,6 +63,17 @@ is the safe way to see its size first.
 
 Paths are rendered lossily as UTF-8, like the human output.
 
+### `git import` and `git export`
+
+```json
+{"blobs": 4, "trees": 3, "commits": 2, "tags": 1, "refs": 2,
+ "skipped": ["refs/pull/1/head: object is missing"],
+ "clean": false}
+```
+
+`clean` is true when `skipped` is empty. The two commands share the schema; the
+`command` field says `git-import` or `git-export`.
+
 ### `branch`
 
 Listing:

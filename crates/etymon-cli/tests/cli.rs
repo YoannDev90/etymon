@@ -3386,3 +3386,127 @@ fn dictionary_train_apply_and_prune_round_trip() {
             .contains(&id)
     );
 }
+
+#[test]
+fn git_import_and_export_round_trip() {
+    let source = tempfile::tempdir().expect("tempdir");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(source.path())
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Etymon Test"]);
+    git(&["config", "user.email", "etymon@example.test"]);
+    fs::write(source.path().join("file.txt"), b"hello\n").expect("write");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["tag", "-a", "v1", "-m", "tag"]);
+
+    let etymon = tempfile::tempdir().expect("tempdir");
+    assert!(run(etymon.path(), &["init"]).status.success());
+    let imported = run(
+        etymon.path(),
+        &["git", "import", source.path().to_str().expect("path")],
+    );
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(stdout(&imported).contains("2 refs"));
+    let fsck = run(etymon.path(), &["fsck"]);
+    assert!(
+        fsck.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fsck.stderr)
+    );
+
+    let destination = tempfile::tempdir().expect("tempdir").path().join("git");
+    let exported = run(
+        etymon.path(),
+        &["git", "export", destination.to_str().expect("path")],
+    );
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let exported_main = Command::new("git")
+        .args([
+            "-C",
+            destination.to_str().expect("path"),
+            "rev-parse",
+            "refs/heads/main",
+        ])
+        .output()
+        .expect("run git");
+    assert!(exported_main.status.success());
+    assert_eq!(
+        git(&["rev-parse", "refs/heads/main"]).trim(),
+        String::from_utf8(exported_main.stdout)
+            .expect("utf8")
+            .trim()
+    );
+}
+
+#[test]
+fn a_native_etymon_history_can_be_exported_to_git() {
+    let etymon = tempfile::tempdir().expect("tempdir");
+    assert!(run(etymon.path(), &["init"]).status.success());
+    fs::write(etymon.path().join("file.txt"), b"native\n").expect("write");
+    let commit = run(etymon.path(), &["commit", "-m", "native commit"]);
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    let destination = etymon.path().join("exported");
+    let exported = run(
+        etymon.path(),
+        &["git", "export", destination.to_str().expect("path")],
+    );
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let fsck = Command::new("git")
+        .args([
+            "-C",
+            destination.to_str().expect("path"),
+            "fsck",
+            "--full",
+            "--no-progress",
+        ])
+        .output()
+        .expect("run git");
+    assert!(
+        fsck.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fsck.stderr)
+    );
+    let log = Command::new("git")
+        .args([
+            "-C",
+            destination.to_str().expect("path"),
+            "log",
+            "--format=%s",
+            "-1",
+        ])
+        .output()
+        .expect("run git");
+    assert_eq!(
+        String::from_utf8(log.stdout).expect("utf8").trim(),
+        "native commit"
+    );
+}

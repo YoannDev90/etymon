@@ -1,0 +1,366 @@
+//! Round-trip tests against the real Git command-line tool.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Stdio};
+
+use etymon_git::{export, import};
+use etymon_repo::Repo;
+use tempfile::tempdir;
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn git_with_input(dir: &std::path::Path, args: &[&str], input: &str) -> String {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write git input");
+    let output = child.wait_with_output().expect("wait git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn init_git(dir: &std::path::Path) {
+    fs::create_dir_all(dir).expect("create git worktree");
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "Etymon Test"]);
+    git(dir, &["config", "user.email", "etymon@example.test"]);
+}
+
+fn write(dir: &std::path::Path, path: &str, bytes: &[u8]) {
+    let path = dir.join(path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("mkdir");
+    }
+    fs::write(path, bytes).expect("write");
+}
+
+fn object_set(dir: &std::path::Path) -> BTreeSet<String> {
+    git(dir, &["rev-list", "--objects", "--all"])
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
+}
+
+fn ref_value(dir: &std::path::Path, name: &str) -> String {
+    git(dir, &["rev-parse", name]).trim().to_string()
+}
+
+#[test]
+fn import_export_round_trips_a_git_repository() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "src/lib.rs", b"pub fn tokenize() {}\n");
+    write(source.path(), "README.md", b"# fixture\n");
+    write(source.path(), "foo.txt", b"file beside a directory\n");
+    write(source.path(), "foo/inside.txt", b"inside\n");
+    write(source.path(), "bin/run", b"#!/bin/sh\nexit 0\n");
+    fs::set_permissions(
+        source.path().join("bin/run"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod");
+    std::os::unix::fs::symlink("src/lib.rs", source.path().join("lib-link")).expect("symlink");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "first"]);
+    git(source.path(), &["tag", "-a", "v1", "-m", "first tag"]);
+
+    write(
+        source.path(),
+        "src/lib.rs",
+        b"pub fn tokenize() { let _ = 1; }\n",
+    );
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "second"]);
+    // The refs are packed; the objects stay loose, so both ref readers are exercised.
+    git(source.path(), &["pack-refs", "--all", "--prune"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    let imported = import(&repo, source.path()).expect("import");
+    assert_eq!(imported.refs, 2);
+    assert!(imported.commits >= 2);
+    assert!(imported.tags >= 1);
+    assert!(imported.is_clean(), "{:?}", imported.skipped);
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    git(
+        destination.parent().expect("parent"),
+        &["init", "-q", destination.to_str().expect("path")],
+    );
+    let exported = export(&repo, &destination).expect("export into an empty Git repository");
+    assert_eq!(exported.refs, 2);
+    assert!(exported.is_clean(), "{:?}", exported.skipped);
+
+    assert_eq!(object_set(source.path()), object_set(&destination));
+    assert_eq!(
+        ref_value(source.path(), "refs/heads/main"),
+        ref_value(&destination, "refs/heads/main")
+    );
+    assert_eq!(
+        ref_value(source.path(), "refs/tags/v1"),
+        ref_value(&destination, "refs/tags/v1")
+    );
+    git(&destination, &["fsck", "--full", "--no-progress"]);
+}
+
+#[test]
+fn import_keeps_unknown_when_exporting() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "file.txt", b"hello\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    let tree = ref_value(source.path(), "HEAD^{tree}");
+    let parent = ref_value(source.path(), "HEAD");
+    let raw = format!(
+        "tree {tree}\nparent {parent}\nauthor A <a@example.test> 1700000000 +0000\ncommitter C <c@example.test> 1700000001 +0000\nx-unknown preserved\ngpgsig -----BEGIN PGP SIGNATURE-----\n version test\n \n abcdef\n -----END PGP SIGNATURE-----\n\nmessage\n"
+    );
+    let commit = git_with_input(
+        source.path(),
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        &raw,
+    )
+    .trim()
+    .to_string();
+    git(source.path(), &["update-ref", "refs/heads/main", &commit]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import");
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+    assert_eq!(
+        ref_value(source.path(), "refs/heads/main"),
+        ref_value(&destination, "refs/heads/main")
+    );
+    assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn a_non_empty_target_is_refused() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "file.txt", b"hello\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import");
+
+    let occupied = tempdir().expect("occupied");
+    fs::create_dir_all(occupied.path().join(".git/refs/heads")).expect("mkdir .git");
+    fs::write(occupied.path().join(".git/refs/heads/main"), b"deadbeef\n").expect("write ref");
+    assert!(export(&repo, occupied.path()).is_err());
+}
+
+#[test]
+fn a_merge_commit_and_a_gitlink_round_trip() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "base.txt", b"base\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+
+    git(source.path(), &["checkout", "-q", "-b", "side"]);
+    write(source.path(), "side.txt", b"side\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "side"]);
+    git(source.path(), &["checkout", "-q", "main"]);
+    write(source.path(), "main.txt", b"main\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "main"]);
+    git(
+        source.path(),
+        &["merge", "-q", "--no-ff", "-m", "merge", "side"],
+    );
+
+    let gitlink = "0123456789abcdef0123456789abcdef01234567";
+    git(
+        source.path(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{gitlink},sub"),
+        ],
+    );
+    git(source.path(), &["commit", "-q", "-m", "gitlink"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import");
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+
+    assert_eq!(
+        ref_value(source.path(), "refs/heads/main"),
+        ref_value(&destination, "refs/heads/main")
+    );
+    assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn a_sha256_repository_is_refused() {
+    let source = tempdir().expect("source");
+    fs::create_dir_all(source.path()).expect("mkdir");
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(source.path())
+        .args(["init", "-q", "-b", "main", "--object-format=sha256"])
+        .output()
+        .expect("run git");
+    if !output.status.success() {
+        return;
+    }
+    git(source.path(), &["config", "user.name", "Etymon Test"]);
+    git(
+        source.path(),
+        &["config", "user.email", "etymon@example.test"],
+    );
+    write(source.path(), "file.txt", b"hello\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    let error = import(&repo, source.path()).expect_err("SHA-256 must be refused");
+    assert!(
+        error.to_string().contains("SHA-256") || error.to_string().contains("sha256"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_detached_head_round_trips() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "file.txt", b"hello\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    let head = ref_value(source.path(), "HEAD");
+    git(source.path(), &["checkout", "-q", "--detach", &head]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import");
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+    assert_eq!(
+        ref_value(source.path(), "HEAD"),
+        ref_value(&destination, "HEAD")
+    );
+    assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn importing_twice_is_refused() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "file.txt", b"hello\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("first import");
+    let error = import(&repo, source.path()).expect_err("second import must fail");
+    assert!(error.to_string().contains("already has history"), "{error}");
+}
+
+#[test]
+fn a_second_import_and_export_is_stable() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "src/lib.rs", b"pub fn walk() {}\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    git(source.path(), &["tag", "-a", "v1", "-m", "tag"]);
+
+    let first = tempdir().expect("first etymon");
+    let first_repo = Repo::init(first.path()).expect("init first");
+    import(&first_repo, source.path()).expect("first import");
+    let first_git = tempdir().expect("first git");
+    let first_git = first_git.path().join("git");
+    export(&first_repo, &first_git).expect("first export");
+
+    let second = tempdir().expect("second etymon");
+    let second_repo = Repo::init(second.path()).expect("init second");
+    import(&second_repo, &first_git).expect("second import");
+    let second_git = tempdir().expect("second git");
+    let second_git = second_git.path().join("git");
+    export(&second_repo, &second_git).expect("second export");
+
+    assert_eq!(object_set(&first_git), object_set(&second_git));
+    assert_eq!(
+        ref_value(&first_git, "refs/heads/main"),
+        ref_value(&second_git, "refs/heads/main")
+    );
+}
+
+#[test]
+fn export_can_fill_an_empty_bare_repository() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "file.txt", b"hello\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import");
+    let destination = tempdir().expect("destination");
+    git(
+        destination.path(),
+        &[
+            "init",
+            "-q",
+            "--bare",
+            destination.path().to_str().expect("path"),
+        ],
+    );
+    export(&repo, destination.path()).expect("export into empty bare repo");
+    assert_eq!(
+        ref_value(source.path(), "refs/heads/main"),
+        ref_value(destination.path(), "refs/heads/main")
+    );
+    git(destination.path(), &["fsck", "--full", "--no-progress"]);
+}

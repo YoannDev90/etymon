@@ -1,5 +1,980 @@
-//! # etymon-git
-//!
 //! Import and export bridge to Git repositories.
 //!
-//! Roadmap: phase 6. Not implemented yet.
+//! This first slice reads and writes loose objects and refs with SHA-1 object
+//! identifiers. A Git object is translated into its Etymon peer; export rebuilds
+//! the Git bytes from the Etymon object, so an imported repository round-trips
+//! without a side table. Packfiles, SHA-256 repositories and incremental import
+//! are reported as unsupported rather than guessed at.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use etymon_core::commit::{Commit, Identity};
+use etymon_core::id::Id128;
+use etymon_core::object::{Object, ObjectType};
+use etymon_core::oid::Oid;
+use etymon_core::tag::Tag;
+use etymon_core::tree::{EntryMode, Tree, TreeEntry};
+use etymon_log::{Entry, Log, Operation, validate_ref_name};
+use etymon_refs::Head;
+use etymon_repo::Repo;
+use etymon_storage::atomic_write_relaxed;
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use sha1::{Digest, Sha1};
+
+/// Length of a SHA-1 Git object identifier.
+pub const GIT_OID_LEN: usize = 20;
+
+/// Errors from the Git bridge.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A file could not be read or written.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// An Etymon object could not be encoded or decoded.
+    #[error(transparent)]
+    Core(#[from] etymon_core::Error),
+    /// The Etymon repository failed.
+    #[error(transparent)]
+    Repo(#[from] etymon_repo::Error),
+    /// The operation log failed.
+    #[error(transparent)]
+    Log(#[from] etymon_log::Error),
+    /// A ref could not be written.
+    #[error(transparent)]
+    Refs(#[from] etymon_refs::Error),
+    /// A Git object is malformed.
+    #[error("malformed Git object: {0}")]
+    Malformed(String),
+    /// A Git object is referenced but not present as a loose object.
+    #[error("Git object {0} is missing from the loose object store")]
+    MissingObject(String),
+    /// The source uses a feature this slice does not implement.
+    #[error("unsupported Git feature: {0}")]
+    Unsupported(String),
+    /// The target already holds something the bridge must not overwrite.
+    #[error("target is not empty: {0}")]
+    NotEmpty(PathBuf),
+    /// The Etymon repository already has history.
+    #[error("the Etymon repository already has history")]
+    EtymonNotEmpty,
+}
+
+/// A SHA-1 Git object identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GitOid([u8; GIT_OID_LEN]);
+
+impl std::fmt::Display for GitOid {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.to_hex())
+    }
+}
+
+impl GitOid {
+    /// Parses 40 hexadecimal characters.
+    pub fn from_hex(text: &str) -> Result<Self, Error> {
+        let bytes = text.as_bytes();
+        if bytes.len() != GIT_OID_LEN * 2 {
+            return Err(Error::Malformed(format!("invalid Git object id {text:?}")));
+        }
+        let mut out = [0u8; GIT_OID_LEN];
+        for (index, slot) in out.iter_mut().enumerate() {
+            let high = hex_value(bytes[index * 2])?;
+            let low = hex_value(bytes[index * 2 + 1])?;
+            *slot = (high << 4) | low;
+        }
+        Ok(Self(out))
+    }
+
+    /// Builds an identifier from raw bytes.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; GIT_OID_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the raw bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; GIT_OID_LEN] {
+        &self.0
+    }
+
+    /// Renders the identifier as lowercase hexadecimal.
+    #[must_use]
+    pub fn to_hex(self) -> String {
+        let mut out = String::with_capacity(GIT_OID_LEN * 2);
+        for byte in self.0 {
+            out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+            out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+        }
+        out
+    }
+}
+
+fn hex_value(byte: u8) -> Result<u8, Error> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(Error::Malformed(format!(
+            "invalid Git object id byte {:?}",
+            char::from(byte)
+        ))),
+    }
+}
+
+/// What an import or export did, including what it refused to guess at.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Blobs imported or exported.
+    pub blobs: usize,
+    /// Trees imported or exported.
+    pub trees: usize,
+    /// Commits imported or exported.
+    pub commits: usize,
+    /// Tags imported or exported.
+    pub tags: usize,
+    /// Refs imported or exported.
+    pub refs: usize,
+    /// Refs or objects deliberately skipped, with the reason.
+    pub skipped: Vec<String>,
+}
+
+impl Report {
+    /// Returns true when nothing was skipped.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.skipped.is_empty()
+    }
+}
+
+/// Imports every loose Git object reachable from a ref into `repo`.
+///
+/// `worktree` may be a Git worktree (containing `.git`) or a bare repository
+/// directory. The Etymon repository must be empty, so an import never merges two
+/// unrelated histories by accident.
+pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
+    let git_dir = resolve_git_dir(worktree)?;
+    reject_sha256(&git_dir)?;
+    let mut log = Log::open_writer(repo.log_dir())?;
+    if log.state().sequence != 0 {
+        return Err(Error::EtymonNotEmpty);
+    }
+
+    let refs = read_refs(&git_dir)?;
+    if refs.is_empty() {
+        return Err(Error::Unsupported(
+            "the Git repository has no refs".to_string(),
+        ));
+    }
+    let mut importer = Importer {
+        repo,
+        git_dir,
+        objects: HashMap::new(),
+        report: Report::default(),
+    };
+    let mut imported_refs = BTreeMap::new();
+    for (name, git_oid) in &refs {
+        if validate_ref_name(name).is_err() {
+            importer
+                .report
+                .skipped
+                .push(format!("{name}: ref name is not representable"));
+            continue;
+        }
+        match importer.import_object(*git_oid) {
+            Ok(oid) => {
+                imported_refs.insert(name.clone(), oid);
+            }
+            Err(error) => {
+                importer.report.skipped.push(format!("{name}: {error}"));
+            }
+        }
+    }
+    if imported_refs.is_empty() {
+        return Err(Error::Unsupported(
+            "no ref could be imported; the Git objects may be packed".to_string(),
+        ));
+    }
+
+    let operations = imported_refs
+        .iter()
+        .map(|(name, oid)| Operation::RefUpdated {
+            name: name.clone(),
+            old: Oid::ZERO,
+            new: *oid,
+        })
+        .collect::<Vec<_>>();
+    let entry = Entry {
+        id: Id128::now(),
+        actor: "git-import".to_string(),
+        epoch: 1,
+        sequence: 1,
+        time: now_seconds(),
+        operations,
+    };
+    log.append_exclusive(entry)?;
+    importer.report.refs = imported_refs.len();
+
+    let head = read_head(&importer.git_dir, &refs)?;
+    let head = match head {
+        Some(HeadValue::Symbolic(name)) if imported_refs.contains_key(&name) => {
+            Head::Symbolic(name)
+        }
+        Some(HeadValue::Detached(git_oid)) => match importer.objects.get(&git_oid) {
+            Some(oid) => Head::Detached(*oid),
+            None => Head::Symbolic(etymon_refs::MAIN.to_string()),
+        },
+        _ => Head::Symbolic(etymon_refs::MAIN.to_string()),
+    };
+    head.write(&repo.head_path())?;
+
+    Ok(importer.report)
+}
+
+/// Exports every head and tag ref of `repo` into a new or empty Git worktree.
+///
+/// An existing `.git` is accepted only when it holds no objects, refs or reflogs;
+/// the bridge writes loose objects only and leaves packing to Git.
+pub fn export(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
+    let git_dir = if worktree.join(".git").exists()
+        || !(worktree.join("objects").is_dir() && worktree.join("HEAD").is_file())
+    {
+        worktree.join(".git")
+    } else {
+        worktree.to_path_buf()
+    };
+    let bare = git_dir == worktree;
+    if git_dir.exists() {
+        ensure_empty_git_dir(&git_dir)?;
+    }
+    fs::create_dir_all(worktree)?;
+
+    let log = Log::open(repo.log_dir())?;
+    let candidates = log
+        .state()
+        .refs
+        .iter()
+        .filter(|(name, _)| !name.starts_with(etymon_gc_prefix()))
+        .map(|(name, oid)| (name.clone(), *oid))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Err(Error::Unsupported(
+            "the Etymon repository has no refs".to_string(),
+        ));
+    }
+
+    let mut exporter = Exporter {
+        repo,
+        git_dir: git_dir.clone(),
+        objects: HashMap::new(),
+        report: Report::default(),
+    };
+    let mut exported_refs = BTreeMap::new();
+    for (name, oid) in &candidates {
+        if validate_ref_name(name).is_err() {
+            exporter
+                .report
+                .skipped
+                .push(format!("{name}: ref name is not representable in Git"));
+            continue;
+        }
+        match exporter.export_object(*oid) {
+            Ok(git_oid) => {
+                exported_refs.insert(name.clone(), git_oid);
+            }
+            Err(error) => {
+                exporter.report.skipped.push(format!("{name}: {error}"));
+            }
+        }
+    }
+    if exported_refs.is_empty() {
+        return Err(Error::Unsupported(
+            "no object could be exported".to_string(),
+        ));
+    }
+
+    fs::create_dir_all(git_dir.join("objects"))?;
+    fs::create_dir_all(git_dir.join("refs").join("heads"))?;
+    fs::create_dir_all(git_dir.join("refs").join("tags"))?;
+    let config = if bare {
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n"
+    } else {
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"
+    };
+    fs::write(git_dir.join("config"), config)?;
+
+    for (name, git_oid) in &exported_refs {
+        write_ref(&git_dir, name, *git_oid)?;
+    }
+    exporter.report.refs = exported_refs.len();
+
+    let head = Head::read_or_default(&repo.head_path())?;
+    match head {
+        Head::Symbolic(name) => {
+            if exported_refs.contains_key(&name) {
+                fs::write(git_dir.join("HEAD"), format!("ref: {name}\n"))?;
+            } else {
+                exporter
+                    .report
+                    .skipped
+                    .push(format!("{name}: HEAD target was not exported"));
+                if let Some((fallback, _)) = exported_refs
+                    .iter()
+                    .find(|(name, _)| name.starts_with("refs/heads/"))
+                {
+                    fs::write(git_dir.join("HEAD"), format!("ref: {fallback}\n"))?;
+                } else if let Some((_, git_oid)) = exported_refs.iter().next() {
+                    fs::write(git_dir.join("HEAD"), format!("{}\n", git_oid.to_hex()))?;
+                }
+            }
+        }
+        Head::Detached(oid) => match exporter.objects.get(&oid) {
+            Some(git_oid) => {
+                fs::write(git_dir.join("HEAD"), format!("{}\n", git_oid.to_hex()))?;
+            }
+            None => exporter
+                .report
+                .skipped
+                .push("HEAD points at an object that was not exported".to_string()),
+        },
+    }
+
+    Ok(exporter.report)
+}
+
+fn etymon_gc_prefix() -> &'static str {
+    "refs/etymon/"
+}
+
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitKind {
+    Blob,
+    Tree,
+    Commit,
+    Tag,
+}
+
+impl GitKind {
+    fn parse(text: &str) -> Result<Self, Error> {
+        match text {
+            "blob" => Ok(Self::Blob),
+            "tree" => Ok(Self::Tree),
+            "commit" => Ok(Self::Commit),
+            "tag" => Ok(Self::Tag),
+            other => Err(Error::Unsupported(format!("Git object type {other}"))),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Blob => "blob",
+            Self::Tree => "tree",
+            Self::Commit => "commit",
+            Self::Tag => "tag",
+        }
+    }
+}
+
+struct GitObject {
+    kind: GitKind,
+    payload: Vec<u8>,
+}
+
+struct Importer<'a> {
+    repo: &'a Repo,
+    git_dir: PathBuf,
+    objects: HashMap<GitOid, Oid>,
+    report: Report,
+}
+
+impl Importer<'_> {
+    fn import_object(&mut self, git_oid: GitOid) -> Result<Oid, Error> {
+        if let Some(oid) = self.objects.get(&git_oid) {
+            return Ok(*oid);
+        }
+        let object = read_loose(&self.git_dir, git_oid)?;
+        let oid = match object.kind {
+            GitKind::Blob => {
+                self.report.blobs += 1;
+                self.repo.write_object(&Object::Blob(object.payload))?
+            }
+            GitKind::Tree => {
+                self.report.trees += 1;
+                let tree = self.import_tree(&object.payload)?;
+                self.repo.write_object(&Object::Tree(tree))?
+            }
+            GitKind::Commit => {
+                self.report.commits += 1;
+                let commit = self.import_commit(&object.payload)?;
+                self.repo.write_object(&Object::Commit(commit))?
+            }
+            GitKind::Tag => {
+                self.report.tags += 1;
+                let tag = self.import_tag(&object.payload)?;
+                self.repo.write_object(&Object::Tag(tag))?
+            }
+        };
+        self.objects.insert(git_oid, oid);
+        Ok(oid)
+    }
+
+    fn import_tree(&mut self, payload: &[u8]) -> Result<Tree, Error> {
+        let mut entries = Vec::new();
+        let mut pos = 0;
+        while pos < payload.len() {
+            let space = payload[pos..]
+                .iter()
+                .position(|&byte| byte == b' ')
+                .ok_or_else(|| Error::Malformed("tree entry has no mode".to_string()))?;
+            let mode = std::str::from_utf8(&payload[pos..pos + space])
+                .map_err(|_| Error::Malformed("tree mode is not UTF-8".to_string()))?;
+            pos += space + 1;
+            let nul = payload[pos..]
+                .iter()
+                .position(|&byte| byte == 0)
+                .ok_or_else(|| Error::Malformed("tree entry has no NUL".to_string()))?;
+            let name = payload[pos..pos + nul].to_vec();
+            pos += nul + 1;
+            let target: [u8; GIT_OID_LEN] = payload
+                .get(pos..pos + GIT_OID_LEN)
+                .ok_or_else(|| Error::Malformed("tree entry is truncated".to_string()))?
+                .try_into()
+                .expect("length checked");
+            pos += GIT_OID_LEN;
+            let target = GitOid::from_bytes(target);
+            let (mode, oid) = match mode {
+                "100644" => (EntryMode::File, self.import_object(target)?),
+                "100755" => (EntryMode::Executable, self.import_object(target)?),
+                "120000" => (EntryMode::Symlink, self.import_object(target)?),
+                "40000" | "040000" => (EntryMode::Tree, self.import_object(target)?),
+                "160000" => (EntryMode::Gitlink, gitlink_oid(target)),
+                other => {
+                    return Err(Error::Unsupported(format!(
+                        "Git tree mode {other} (entry {:?})",
+                        String::from_utf8_lossy(&name)
+                    )));
+                }
+            };
+            entries.push(TreeEntry::new(mode, name, oid)?);
+        }
+        Ok(Tree::new(entries)?)
+    }
+
+    fn import_commit(&mut self, payload: &[u8]) -> Result<Commit, Error> {
+        let (headers, message) = parse_git_headers(payload)?;
+        let mut tree = None;
+        let mut parents = Vec::new();
+        let mut author = None;
+        let mut committer = None;
+        let mut extra = Vec::new();
+        for (key, value) in headers {
+            match key.as_str() {
+                "tree" => tree = Some(self.import_object(GitOid::from_hex(&value)?)?),
+                "parent" => parents.push(self.import_object(GitOid::from_hex(&value)?)?),
+                "author" => author = Some(Identity::parse(&value)?),
+                "committer" => committer = Some(Identity::parse(&value)?),
+                _ => extra.push((key, value)),
+            }
+        }
+        Ok(Commit {
+            tree: tree.ok_or_else(|| Error::Malformed("commit has no tree".to_string()))?,
+            parents,
+            author: author.ok_or_else(|| Error::Malformed("commit has no author".to_string()))?,
+            committer: committer
+                .ok_or_else(|| Error::Malformed("commit has no committer".to_string()))?,
+            extra,
+            message,
+        })
+    }
+
+    fn import_tag(&mut self, payload: &[u8]) -> Result<Tag, Error> {
+        let (headers, message) = parse_git_headers(payload)?;
+        let mut object = None;
+        let mut target_type = None;
+        let mut name = None;
+        let mut tagger = None;
+        let mut extra = Vec::new();
+        for (key, value) in headers {
+            match key.as_str() {
+                "object" => object = Some(self.import_object(GitOid::from_hex(&value)?)?),
+                "type" => target_type = Some(ObjectType::from_name(&value)?),
+                "tag" => name = Some(value),
+                "tagger" => tagger = Some(Identity::parse(&value)?),
+                _ => extra.push((key, value)),
+            }
+        }
+        Ok(Tag {
+            object: object.ok_or_else(|| Error::Malformed("tag has no object".to_string()))?,
+            target_type: target_type
+                .ok_or_else(|| Error::Malformed("tag has no type".to_string()))?,
+            name: name.ok_or_else(|| Error::Malformed("tag has no name".to_string()))?,
+            tagger,
+            extra,
+            message,
+        })
+    }
+}
+
+struct Exporter<'a> {
+    repo: &'a Repo,
+    git_dir: PathBuf,
+    objects: HashMap<Oid, GitOid>,
+    report: Report,
+}
+
+impl Exporter<'_> {
+    fn export_object(&mut self, oid: Oid) -> Result<GitOid, Error> {
+        if let Some(git_oid) = self.objects.get(&oid) {
+            return Ok(*git_oid);
+        }
+        let object = self.repo.read_object(oid)?;
+        let (kind, payload) = match object {
+            Object::Blob(bytes) => {
+                self.report.blobs += 1;
+                (GitKind::Blob, bytes)
+            }
+            Object::Tree(tree) => {
+                self.report.trees += 1;
+                (GitKind::Tree, self.export_tree(&tree)?)
+            }
+            Object::Commit(commit) => {
+                self.report.commits += 1;
+                (GitKind::Commit, self.export_commit(&commit)?)
+            }
+            Object::Tag(tag) => {
+                self.report.tags += 1;
+                (GitKind::Tag, self.export_tag(&tag)?)
+            }
+        };
+        let git_oid = write_loose(&self.git_dir, kind, &payload)?;
+        self.objects.insert(oid, git_oid);
+        Ok(git_oid)
+    }
+
+    fn export_tree(&mut self, tree: &Tree) -> Result<Vec<u8>, Error> {
+        let mut entries = Vec::with_capacity(tree.entries().len());
+        for entry in tree.entries() {
+            let mode = match entry.mode {
+                EntryMode::File => "100644",
+                EntryMode::Executable => "100755",
+                EntryMode::Symlink => "120000",
+                EntryMode::Gitlink => "160000",
+                EntryMode::Tree => "40000",
+            };
+            let git_oid = if entry.mode == EntryMode::Gitlink {
+                gitlink_git_oid(entry.oid)?
+            } else {
+                self.export_object(entry.oid)?
+            };
+            entries.push((
+                git_tree_key(entry.mode, &entry.name),
+                mode,
+                entry.name.clone(),
+                git_oid,
+            ));
+        }
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut out = Vec::new();
+        for (_, mode, name, git_oid) in entries {
+            out.extend_from_slice(mode.as_bytes());
+            out.push(b' ');
+            out.extend_from_slice(&name);
+            out.push(0);
+            out.extend_from_slice(git_oid.as_bytes());
+        }
+        Ok(out)
+    }
+
+    fn export_commit(&mut self, commit: &Commit) -> Result<Vec<u8>, Error> {
+        let tree = self.export_object(commit.tree)?;
+        let parents = commit
+            .parents
+            .iter()
+            .map(|parent| self.export_object(*parent))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::new();
+        push_git_header(&mut out, "tree", &tree.to_hex());
+        for parent in parents {
+            push_git_header(&mut out, "parent", &parent.to_hex());
+        }
+        push_git_header(&mut out, "author", &commit.author.encode());
+        push_git_header(&mut out, "committer", &commit.committer.encode());
+        for (key, value) in &commit.extra {
+            push_git_header(&mut out, key, value);
+        }
+        out.push(b'\n');
+        out.extend_from_slice(&commit.message);
+        Ok(out)
+    }
+
+    fn export_tag(&mut self, tag: &Tag) -> Result<Vec<u8>, Error> {
+        let object = self.export_object(tag.object)?;
+        let mut out = Vec::new();
+        push_git_header(&mut out, "object", &object.to_hex());
+        push_git_header(&mut out, "type", tag.target_type.name());
+        push_git_header(&mut out, "tag", &tag.name);
+        if let Some(tagger) = &tag.tagger {
+            push_git_header(&mut out, "tagger", &tagger.encode());
+        }
+        for (key, value) in &tag.extra {
+            push_git_header(&mut out, key, value);
+        }
+        out.push(b'\n');
+        out.extend_from_slice(&tag.message);
+        Ok(out)
+    }
+}
+
+fn git_tree_key(mode: EntryMode, name: &[u8]) -> Vec<u8> {
+    let mut key = name.to_vec();
+    if mode == EntryMode::Tree {
+        key.push(b'/');
+    }
+    key
+}
+
+fn gitlink_oid(git_oid: GitOid) -> Oid {
+    let mut bytes = [0u8; etymon_core::oid::OID_LEN];
+    bytes[..GIT_OID_LEN].copy_from_slice(git_oid.as_bytes());
+    Oid::from_bytes(bytes)
+}
+
+fn gitlink_git_oid(oid: Oid) -> Result<GitOid, Error> {
+    let bytes = oid.as_bytes();
+    if bytes[GIT_OID_LEN..].iter().any(|&byte| byte != 0) {
+        return Err(Error::Unsupported(
+            "a gitlink does not carry a raw Git SHA-1".to_string(),
+        ));
+    }
+    let mut sha = [0u8; GIT_OID_LEN];
+    sha.copy_from_slice(&bytes[..GIT_OID_LEN]);
+    Ok(GitOid::from_bytes(sha))
+}
+
+fn push_git_header(out: &mut Vec<u8>, key: &str, value: &str) {
+    out.extend_from_slice(key.as_bytes());
+    out.push(b' ');
+    for (index, line) in value.split('\n').enumerate() {
+        if index > 0 {
+            out.push(b'\n');
+            out.push(b' ');
+        }
+        out.extend_from_slice(line.as_bytes());
+    }
+    out.push(b'\n');
+}
+
+type GitHeaders = Vec<(String, String)>;
+
+fn parse_git_headers(payload: &[u8]) -> Result<(GitHeaders, Vec<u8>), Error> {
+    let mut headers = Vec::new();
+    let mut pending: Option<(String, String)> = None;
+    let mut pos = 0;
+    while pos < payload.len() {
+        let end = payload[pos..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .ok_or_else(|| Error::Malformed("header block has no final newline".to_string()))?
+            + pos;
+        let line = &payload[pos..end];
+        pos = end + 1;
+        if line.is_empty() {
+            if let Some(header) = pending.take() {
+                headers.push(header);
+            }
+            return Ok((headers, payload[pos..].to_vec()));
+        }
+        if let Some(rest) = line.strip_prefix(b" ") {
+            let Some((_, value)) = pending.as_mut() else {
+                return Err(Error::Malformed(
+                    "continuation line before a header".to_string(),
+                ));
+            };
+            let text = std::str::from_utf8(rest)
+                .map_err(|_| Error::Malformed("Git header is not UTF-8".to_string()))?;
+            value.push('\n');
+            value.push_str(text);
+            continue;
+        }
+        if let Some(header) = pending.take() {
+            headers.push(header);
+        }
+        let space = line
+            .iter()
+            .position(|&byte| byte == b' ')
+            .ok_or_else(|| Error::Malformed("Git header has no value".to_string()))?;
+        let key = std::str::from_utf8(&line[..space])
+            .map_err(|_| Error::Malformed("Git header key is not UTF-8".to_string()))?;
+        let value = std::str::from_utf8(&line[space + 1..])
+            .map_err(|_| Error::Malformed("Git header value is not UTF-8".to_string()))?;
+        if key.is_empty() || value.is_empty() {
+            return Err(Error::Malformed(
+                "Git header has an empty key or value".to_string(),
+            ));
+        }
+        pending = Some((key.to_string(), value.to_string()));
+    }
+    Err(Error::Malformed(
+        "Git header block has no blank line".to_string(),
+    ))
+}
+
+fn reject_sha256(git_dir: &Path) -> Result<(), Error> {
+    let config = fs::read_to_string(git_dir.join("config")).unwrap_or_default();
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("objectformat")
+            && !value.trim().eq_ignore_ascii_case("sha1")
+        {
+            return Err(Error::Unsupported(format!(
+                "Git object format {} (only SHA-1 is implemented)",
+                value.trim()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_empty_git_dir(git_dir: &Path) -> Result<(), Error> {
+    if !git_dir.is_dir() {
+        return Err(Error::NotEmpty(git_dir.to_path_buf()));
+    }
+    if git_dir.join("packed-refs").is_file()
+        || directory_has_files(&git_dir.join("objects"))?
+        || directory_has_files(&git_dir.join("refs"))?
+        || directory_has_files(&git_dir.join("logs"))?
+    {
+        return Err(Error::NotEmpty(git_dir.to_path_buf()));
+    }
+    Ok(())
+}
+
+fn directory_has_files(path: &Path) -> Result<bool, Error> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            if directory_has_files(&path)? {
+                return Ok(true);
+            }
+        } else {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn resolve_git_dir(worktree: &Path) -> Result<PathBuf, Error> {
+    let dot_git = worktree.join(".git");
+    if dot_git.is_dir() {
+        return Ok(dot_git);
+    }
+    if dot_git.is_file() {
+        let content = fs::read_to_string(&dot_git)?;
+        if let Some(path) = content.trim().strip_prefix("gitdir:") {
+            let path = Path::new(path.trim());
+            return Ok(if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                worktree.join(path)
+            });
+        }
+    }
+    if worktree.join("objects").is_dir() && worktree.join("HEAD").is_file() {
+        return Ok(worktree.to_path_buf());
+    }
+    Err(Error::Unsupported(format!(
+        "{} is not a Git worktree or bare repository",
+        worktree.display()
+    )))
+}
+
+fn read_loose(git_dir: &Path, oid: GitOid) -> Result<GitObject, Error> {
+    let hex = oid.to_hex();
+    let path = git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
+    let compressed = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::MissingObject(hex));
+        }
+        Err(error) => return Err(Error::Io(error)),
+    };
+    let mut decoder = ZlibDecoder::new(&compressed[..]);
+    let mut raw = Vec::new();
+    decoder.read_to_end(&mut raw)?;
+    let digest: [u8; GIT_OID_LEN] = <Sha1 as Digest>::digest(&raw).into();
+    if &digest != oid.as_bytes() {
+        return Err(Error::Malformed(format!(
+            "Git object {hex} does not hash to its name"
+        )));
+    }
+    let nul = raw
+        .iter()
+        .position(|&byte| byte == 0)
+        .ok_or_else(|| Error::Malformed(format!("Git object {hex} has no header")))?;
+    let header = std::str::from_utf8(&raw[..nul])
+        .map_err(|_| Error::Malformed(format!("Git object {hex} header is not UTF-8")))?;
+    let (kind, size) = header
+        .split_once(' ')
+        .ok_or_else(|| Error::Malformed(format!("Git object {hex} has a malformed header")))?;
+    let kind = GitKind::parse(kind)?;
+    let size = size
+        .parse::<usize>()
+        .map_err(|_| Error::Malformed(format!("Git object {hex} has a malformed size")))?;
+    let payload = &raw[nul + 1..];
+    if payload.len() != size {
+        return Err(Error::Malformed(format!(
+            "Git object {hex} declares {size} bytes but carries {}",
+            payload.len()
+        )));
+    }
+    Ok(GitObject {
+        kind,
+        payload: payload.to_vec(),
+    })
+}
+
+fn write_loose(git_dir: &Path, kind: GitKind, payload: &[u8]) -> Result<GitOid, Error> {
+    let mut raw = Vec::with_capacity(payload.len() + 32);
+    raw.extend_from_slice(kind.name().as_bytes());
+    raw.push(b' ');
+    raw.extend_from_slice(payload.len().to_string().as_bytes());
+    raw.push(0);
+    raw.extend_from_slice(payload);
+    let digest: [u8; GIT_OID_LEN] = <Sha1 as Digest>::digest(&raw).into();
+    let git_oid = GitOid::from_bytes(digest);
+    let hex = git_oid.to_hex();
+    let path = git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
+    if path.exists() {
+        return Ok(git_oid);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&raw)?;
+    let compressed = encoder.finish()?;
+    atomic_write_relaxed(&path, &compressed)?;
+    Ok(git_oid)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HeadValue {
+    Symbolic(String),
+    Detached(GitOid),
+}
+
+fn read_head(git_dir: &Path, refs: &BTreeMap<String, GitOid>) -> Result<Option<HeadValue>, Error> {
+    let bytes = match fs::read(git_dir.join("HEAD")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| Error::Malformed("Git HEAD is not UTF-8".to_string()))?
+        .trim_end();
+    if let Some(name) = text.strip_prefix("ref: ") {
+        if refs.contains_key(name) {
+            return Ok(Some(HeadValue::Symbolic(name.to_string())));
+        }
+        return Ok(None);
+    }
+    Ok(Some(HeadValue::Detached(GitOid::from_hex(text)?)))
+}
+
+fn read_refs(git_dir: &Path) -> Result<BTreeMap<String, GitOid>, Error> {
+    let mut refs = BTreeMap::new();
+    let packed = git_dir.join("packed-refs");
+    match fs::read(&packed) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            for line in text.lines() {
+                if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                let Some((oid, name)) = line.split_once(' ') else {
+                    return Err(Error::Malformed(
+                        "packed-refs line has no ref name".to_string(),
+                    ));
+                };
+                refs.insert(name.to_string(), GitOid::from_hex(oid)?);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::Io(error)),
+    }
+    let mut symbolic = BTreeMap::new();
+    let refs_dir = git_dir.join("refs");
+    if refs_dir.is_dir() {
+        let mut stack = vec![refs_dir];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.is_file() {
+                    let Some(name) = path
+                        .strip_prefix(git_dir)
+                        .ok()
+                        .and_then(|path| path.to_str())
+                    else {
+                        continue;
+                    };
+                    let name = name.replace('\\', "/");
+                    let text = fs::read_to_string(&path)?;
+                    let text = text.trim();
+                    if let Some(target) = text.strip_prefix("ref: ") {
+                        symbolic.insert(name, target.to_string());
+                    } else {
+                        refs.insert(name, GitOid::from_hex(text)?);
+                    }
+                }
+            }
+        }
+    }
+    for _ in 0..symbolic.len() {
+        let mut progressed = false;
+        for (name, target) in symbolic.clone() {
+            if let Some(oid) = refs.get(&target).copied() {
+                refs.insert(name.clone(), oid);
+                symbolic.remove(&name);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    Ok(refs)
+}
+
+fn write_ref(git_dir: &Path, name: &str, oid: GitOid) -> Result<(), Error> {
+    let path = git_dir.join(name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{}\n", oid.to_hex()))?;
+    Ok(())
+}

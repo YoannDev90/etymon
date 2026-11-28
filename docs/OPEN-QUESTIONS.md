@@ -308,15 +308,23 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 9. Git bridge
 
-- [ ] Scope: submodules, LFS, worktrees, notes, grafts and replace refs — which
-      are imported, which are refused?
-- [ ] One-shot migration, or incremental synchronisation in both directions?
-- [ ] How are signed commits and unknown headers preserved through a round-trip?
-- [ ] Do we accept SHA-256 repositories on both import and export?
-- [ ] How is a multi-gigabyte import made resumable and incremental?
-- [ ] Does export write loose objects, a packfile, or both?
-- [ ] What goes into the fidelity report, and how are unrepresentable things
-      surfaced to the user?
+- [x] Scope: the first slice imports file, executable, symlink, subtree and
+      gitlink modes, refs, `packed-refs`, symbolic refs and `HEAD`. A gitlink keeps
+      the raw Git SHA-1 and is not fetched; LFS pointers stay blobs; notes, replace
+      refs and remote refs are ordinary refs when their names pass Etymon's grammar.
+      Submodule content, grafts and worktree-specific state are not migrated.
+- [x] One-shot migration only for now. Incremental synchronisation is future work;
+      import requires an empty Etymon repository.
+- [x] Signed commits and unknown headers are preserved as `extra` fields and written
+      back after the standard headers. This reproduces Git's canonical order; a
+      non-canonical interleaving is normalised, see `docs/GIT.md`.
+- [x] SHA-256 is refused on import with an explicit error. It is not accepted on
+      export yet, because the first slice hashes with SHA-1.
+- [ ] Multi-gigabyte import resumption: not implemented; the first slice is a
+      one-shot walk with no journal.
+- [x] Export writes loose objects and refs only; packing is left to Git.
+- [x] The fidelity report lists every skipped ref or unsupported tree mode, and the
+      same fields are available with `--json`.
 
 ## Known tensions in the current plan
 

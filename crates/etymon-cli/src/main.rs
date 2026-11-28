@@ -3,6 +3,7 @@
 mod cas;
 mod fsck;
 mod gc;
+mod git;
 mod history;
 mod json;
 mod objects;
@@ -116,6 +117,21 @@ pub enum ClaimAction {
     Release {
         /// Claim token.
         token: String,
+    },
+}
+
+/// What to do with the Git bridge.
+#[derive(Subcommand)]
+pub enum GitAction {
+    /// Import a Git worktree or bare repository into an empty Etymon repository.
+    Import {
+        /// Git worktree or bare repository.
+        path: PathBuf,
+    },
+    /// Export this Etymon repository into a new or empty Git worktree.
+    Export {
+        /// Directory that will hold the exported `.git`; it must be absent or empty.
+        path: PathBuf,
     },
 }
 
@@ -237,6 +253,12 @@ enum Command {
     },
     /// Send queued offline commits to the daemon.
     Sync,
+    /// Import or export a Git repository.
+    Git {
+        /// Operation to perform.
+        #[command(subcommand)]
+        action: GitAction,
+    },
     /// Serve, fetch or publish content-addressed objects.
     Cas {
         /// Operation to perform.
@@ -558,6 +580,7 @@ fn run_json(command: Command) -> Result<()> {
             progress,
             prune,
         } => objects::repack(dry_run, progress, prune, true),
+        Command::Git { action } => git::run(action, true),
         _ => Err(json::unsupported()),
     }
 }
@@ -590,6 +613,7 @@ fn run_human(command: Command) -> Result<()> {
             offline || std::env::var_os("ETYMON_OFFLINE").is_some(),
         ),
         Command::Sync => history::sync(),
+        Command::Git { action } => git::run(action, false),
         Command::Cas { action } => cas::run(action),
         Command::Token {
             principal,

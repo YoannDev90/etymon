@@ -407,19 +407,26 @@ ground truth, "better than Git" is an unfalsifiable claim.
 Import and export are supported features, not test scaffolding: they are the
 migration path, and the way a human can review work with existing tools.
 
-- **Import.** Loose objects, packfiles with `ofs` and `ref` deltas, refs and the
-  index, translated into Etymon objects.
-- **Export.** Rebuild Git objects from Etymon history, hashed with the target
-  repository's object format.
+- **Import.** The first slice is implemented for loose objects, `packed-refs` and
+  symbolic refs, translated into Etymon objects; packfiles with `ofs` and `ref`
+  deltas remain. The Git index is not imported: Etymon has no staging area.
+- **Export.** Implemented for loose objects into a new or empty Git repository;
+  Etymon history is rebuilt with SHA-1 object identifiers and a minimal `HEAD`,
+  refs and config. Git packs the result.
 - **Exact round-trip.** Unknown commit fields, headers and signatures are preserved
-  verbatim, so exporting an imported repository reproduces Git's original object
-  IDs.
-- **Both object formats.** SHA-1 and SHA-256 repositories.
-- **Fidelity report.** Whatever the bridge cannot represent is listed explicitly,
-  never silently dropped.
+  in `extra` and written back after the standard headers. The round-trip is exact
+  for Git's canonical header order; see `docs/GIT.md`.
+- **Both object formats.** SHA-1 is implemented; SHA-256 is detected and refused
+  with an explicit error rather than misread.
+- **Fidelity report.** Implemented: every skipped ref or unsupported mode is
+  listed, and `--json` exposes the same report.
+- **Gitlinks.** Preserved without fetching the submodule by carrying the raw Git
+  SHA-1 in the Etymon tree entry; export reads it back exactly.
 
-*Exit criteria:* `export(import(repo))` reproduces every object ID of the source
-repository, on both object formats.
+*First-slice exit criterion:* `export(import(repo))` reproduces every reachable
+object ID of the source repository for loose-object SHA-1 repositories, including
+merge commits, annotated tags, unknown headers and gitlinks. The full criterion
+still requires packfiles and SHA-256.
 
 ### Phase 7 — Measurement, benchmarks, and iteration
 
@@ -485,7 +492,10 @@ the build and the cached query against a fresh object walk; the crossover is the
 second query. Format 3 stores large objects in a zstd envelope, may chunk blobs of 1 MiB or
 more, and may use a versioned dictionary; `benches/compress.sh`,
 `benches/chunk.sh` and `benches/repack.sh` measure the representation, the chunk
-reuse and the recompression. Phase 5 and 6 remain as described below.
+reuse and the recompression. Phase 5 remains as described below. Phase 6 has its first slice implemented:
+`etymon git import` and `etymon git export` handle loose SHA-1 objects, refs,
+`HEAD`, annotated tags, merge commits and gitlinks, with an explicit fidelity
+report; packfiles, SHA-256 and incremental import remain.
 
 Phase 3 is implemented: copy, overlayfs and btrfs materialisation, the stat
 cache, disposable overlays, workspace cleanup and limits, a hundred concurrent

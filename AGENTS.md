@@ -52,6 +52,8 @@ authorization, and `etymon gc` roots.
 - `docs/PLAN.md` holds the architecture and the decisions.
 - `docs/OPEN-QUESTIONS.md` holds what is still undecided.
 - `docs/SEMANTIC.md` describes the extract format, the cache and the call graph.
+- `docs/GIT.md` describes the Git import/export bridge, its round-trip and its
+  current limits.
 - `docs/GC.md` describes the roots, the dry-run plan and the writer guard.
 - `docs/BENCHMARKS.md` holds the measured numbers, with the shape of what was
   measured. Update it when a measurement changes; never quote a number without it.
@@ -357,3 +359,24 @@ authorization, and `etymon gc` roots.
   in a batch: the repository header, a workspace's later state. `Workspace::create`
   writes the marker durably (it carries the initial branch, base and agent) and the
   initial state relaxed; if that state is lost, it is reconstructed from the marker.
+
+## Git bridge
+
+- `etymon-git` now imports and exports loose SHA-1 Git objects and refs. It is
+  one-shot: import requires an empty Etymon repository, and export requires a
+  target that is absent or an empty Git repository.
+- Import translates Git objects into Etymon objects and appends a single
+  `ref.updated` log entry; it never writes a commit into the log directly. Export
+  rebuilds Git bytes from Etymon objects, so there is no side table to keep in
+  sync.
+- Git commit and tag headers outside Etymon's model live in `Commit::extra` and
+  `Tag::extra`. Export writes them after the standard headers; this is exact for
+  Git's canonical order and is the known normalisation otherwise.
+- Gitlinks do not exist as Git objects in the repository. Import stores the raw
+  Git SHA-1 in the first 20 bytes of the Etymon tree entry (rest zero); export
+  reads it back. A gitlink created by Etymon itself has no raw Git SHA-1 and is
+  refused on export.
+- Packfiles, SHA-256, LFS expansion, submodule fetching and incremental import are
+  not implemented. They are reported as unsupported, never guessed.
+- `docs/GIT.md` has the exact scope and fidelity limits. The round-trip suite is
+  `cargo test -p etymon-git`; it shells out to the real `git`.
