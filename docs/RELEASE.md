@@ -32,16 +32,17 @@ never a silent switch.
    etymon repack --dry-run
    ```
 
-3. Optionally train a dictionary and apply it in one pass:
-
-   ```sh
-   etymon dictionary --train --apply
-   ```
-
-4. Upgrade the store:
+3. Upgrade the store:
 
    ```sh
    etymon repack
+   ```
+
+4. On the format-3 store, optionally train a dictionary and apply it in one
+   pass:
+
+   ```sh
+   etymon dictionary --train --apply
    ```
 
 5. Optionally remove objects and chunks no root reaches:
@@ -72,8 +73,8 @@ backup if a mixed-version fleet still needs the old reader.
 - A chunk is a raw or compressed blob, not another manifest. A nested or cyclic
   manifest is rejected.
 - Dictionaries are limited to 128 KiB. `etymon dictionary --train` samples
-  existing objects at a deterministic stride; training is explicit, not
-  automatic. `dicts/current` selects the dictionary for new frames.
+  existing objects at a deterministic stride; it requires a format-3 store, and
+  training is explicit, not automatic. `dicts/current` selects the dictionary for new frames.
 - A frame records the dictionary id it used. Retraining keeps old frames
   readable, provided their dictionary file remains. A missing or corrupt
   dictionary is an error, never a guessed decode.
