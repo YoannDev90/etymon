@@ -439,28 +439,33 @@ fn clone_into(
         return Ok(Some(CloneKind::CopyFileRange));
     }
 
+    // The kernel's `struct file_clone_range`: the destination is the
+    // descriptor this ioctl is called on, so there is no `dest_fd` field, and
+    // the kernel copies exactly `_IOC_SIZE(FICLONERANGE)` bytes. A wider struct
+    // would leave `dest_offset` reading whatever follows it.
     #[repr(C)]
     struct FileCloneRange {
         src_fd: i64,
         src_offset: u64,
         src_length: u64,
-        dest_fd: i64,
         dest_offset: u64,
     }
+    const _: () = assert!(
+        std::mem::size_of::<FileCloneRange>() == (libc::FICLONERANGE as usize >> 16) & 0x3FFF
+    );
 
     if mode == CloneMode::CopyFileRange {
         return copy_range(source_file, &target, offset, length);
     }
 
     // SAFETY: both descriptors are open for the duration of the call and the
-    // struct is laid out exactly as the kernel's `file_clone_range`.
+    // struct matches the size the ioctl command carries.
     #[allow(unsafe_code)]
     let cloned = unsafe {
         let range = FileCloneRange {
             src_fd: i64::from(std::os::fd::AsRawFd::as_raw_fd(source_file)),
             src_offset: offset,
             src_length: length,
-            dest_fd: i64::from(std::os::fd::AsRawFd::as_raw_fd(&target)),
             dest_offset: 0,
         };
         libc::ioctl(

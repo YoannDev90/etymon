@@ -94,7 +94,12 @@ authorization, and `etymon gc` roots.
 - Materialization clones the object payload with `FICLONERANGE`, then
   `copy_file_range`, then a plain write. `ETYMON_MATERIALIZE` forces a path for a
   benchmark. `filesystem` names the target with `statfs`; `Stats` counts reflink,
-  range and plain files. `ObjectStore::clone_blob` is the fallback hook.
+  range and plain files. `ObjectStore::clone_blob` is the fallback hook. The
+  ioctl struct is the kernel's four fields (`src_fd`, `src_offset`,
+  `src_length`, `dest_offset`): a `dest_fd` field would put the destination fd
+  where the kernel reads `dest_offset`, and `FICLONERANGE` needs a
+  sector-aligned range, so a payload a few bytes after the header falls back to
+  `copy_file_range` on btrfs.
 - `Workspace::create` writes the marker before the state, and `list` keeps a state
   directory without a state for `CREATING_GRACE` seconds. `enforce_limit` removes
   stale workspaces without `--force`, so a concurrent creation wins a race.
@@ -296,13 +301,17 @@ authorization, and `etymon gc` roots.
   empty checkout and writes in place; it has already created every directory, so
   the clone path does not create parents again. The other path keeps the temporary
   file and rename so a re-materialised file is never half written.
-- Checkout has two backends: copy by default, and an opt-in overlayfs mount
-  (`etymon checkout --backend overlayfs`, or `ETYMON_WORKSPACE_BACKEND`). The
-  overlay materialises each base once under `.etymon/workspaces/lower/<commit>`,
+- Checkout has three backends: copy by default, and two opt-in ones
+  (`etymon checkout --backend overlayfs|btrfs`, or `ETYMON_WORKSPACE_BACKEND`).
+  The overlay materialises each base once under `.etymon/workspaces/lower/<commit>`,
   mounts an empty upper and work per workspace, and keeps the original lower when
   a commit advances the base because the upper already holds every difference.
-  Removal uses a lazy unmount, and `prune_lowers` deletes a lower once no
-  workspace state references it (under the exclusive collection guard).
+  The btrfs backend materialises each base once as a subvolume under
+  `.etymon/workspaces/btrfs/<commit>` and snapshots it into the workspace root,
+  so creation is one snapshot call whatever the tree weighs; a non-empty target
+  is refused, and removal uses `remove_dir_all` because the unprivileged
+  `btrfs subvolume delete` is refused. Both prune what no workspace state
+  references through `prune_lowers` (under the exclusive collection guard).
 - Format 3 stores objects larger than 256 bytes in a zstd envelope
   (`00 44 5a 01`, raw length, frame) when it is strictly smaller; the oid is
   always verified against the decompressed bytes. Format 1 and 2 repositories

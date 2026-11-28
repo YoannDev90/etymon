@@ -14,7 +14,10 @@ mod marker;
 mod overlay;
 mod workspace;
 
-pub use backend::{Backend, OverlayMount, ensure_lower, lower_path};
+pub use backend::{
+    Backend, OverlayMount, btrfs_base_path, ensure_btrfs_base, ensure_lower, lower_path,
+    prepare_btrfs_target, snapshot_btrfs,
+};
 pub use etymon_repo::Index as Stats;
 pub use marker::Marker;
 pub use overlay::Overlay;
@@ -32,6 +35,9 @@ pub enum Error {
     /// An overlay mount or unmount failed.
     #[error("overlayfs: {0}")]
     Overlay(String),
+    /// A btrfs subvolume operation failed.
+    #[error("btrfs: {0}")]
+    Btrfs(String),
     /// A required header is missing.
     #[error("overlay is missing {0}")]
     MissingField(&'static str),

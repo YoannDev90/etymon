@@ -258,15 +258,22 @@ merge.
   `FICLONERANGE` on the object payload, then `copy_file_range`, then a plain
   write; `ETYMON_MATERIALIZE=reflink|copy_file_range|copy` forces one path for a
   benchmark or a fallback. The clone reads only the object header and shares the
-  immutable payload, so mutating the working file triggers COW. btrfs and
-  reflink-enabled XFS therefore use reflink without a mount; overlayfs uses the
-  upper layer's capability. `etymon checkout --backend overlayfs` (or
+  immutable payload, so mutating the working file triggers COW. `FICLONERANGE`
+  needs a sector-aligned range, so an object whose header is a few bytes long
+  falls back to `copy_file_range` on btrfs; reflink-enabled XFS shares the
+  blocks directly. `etymon checkout --backend overlayfs` (or
   `ETYMON_WORKSPACE_BACKEND=overlayfs`) is an opt-in mount backend: the base tree
   is materialised once into `.etymon/workspaces/lower/<commit>` and each
   workspace mounts an empty upper over it. It needs `CAP_SYS_ADMIN` and is never
-  selected implicitly. A commit advances the base without remounting, because the
-  upper carries every difference from the lower. Checkout and removal prune lower
-  trees that no workspace state references. btrfs subvolumes are still deferred. Every benchmark records the filesystem and the backend counts.
+  selected implicitly. `etymon checkout --backend btrfs` (or
+  `ETYMON_WORKSPACE_BACKEND=btrfs`) is the other opt-in backend: the base tree is
+  materialised once as a subvolume in `.etymon/workspaces/btrfs/<commit>` and
+  each workspace is a `btrfs subvolume snapshot` of it, so creation is one
+  snapshot call whatever the tree weighs and the root is a real directory. It
+  needs a btrfs volume and the `btrfs` tool, and is never selected implicitly.
+  A commit advances the base without remounting, because the
+  upper carries every difference from the lower. Checkout and removal prune
+  lower trees and btrfs base subvolumes that no workspace state references. Every benchmark records the filesystem and the backend counts.
 - **Lazy fetch.** The base tree is fetched on demand and in batches.
 - **Early conflict detection.** At write time, from leases and from the semantic
   graph, not at merge time.

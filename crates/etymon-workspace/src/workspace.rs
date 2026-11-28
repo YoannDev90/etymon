@@ -16,7 +16,10 @@ use etymon_repo::{PathChanges, Repo};
 use etymon_storage::{atomic_write, atomic_write_relaxed};
 
 use crate::Error;
-use crate::backend::{Backend, OverlayMount, ensure_lower, lower_path};
+use crate::backend::{
+    Backend, OverlayMount, ensure_btrfs_base, ensure_lower, lower_path, prepare_btrfs_target,
+    snapshot_btrfs,
+};
 use crate::marker::Marker;
 use crate::overlay::Overlay;
 use etymon_repo::Index;
@@ -109,6 +112,34 @@ pub struct Workspace {
     stamps: Index,
 }
 
+/// What to undo when a workspace is not recorded after it was materialised.
+enum Undo {
+    /// Nothing was mounted or snapshotted; the copy backend keeps its files.
+    None,
+    /// An overlayfs mount to unmount.
+    Mount(OverlayMount),
+    /// A btrfs snapshot to remove; `existed` says the target directory was an
+    /// empty directory before the snapshot replaced it and must come back.
+    Snapshot { root: PathBuf, existed: bool },
+}
+
+impl Undo {
+    fn undo(&self) {
+        match self {
+            Self::None => {}
+            Self::Mount(mount) => {
+                let _ = mount.unmount();
+            }
+            Self::Snapshot { root, existed } => {
+                let _ = fs::remove_dir_all(root);
+                if *existed {
+                    let _ = fs::create_dir_all(root);
+                }
+            }
+        }
+    }
+}
+
 impl Workspace {
     /// Creates a workspace over an already materialised directory.
     pub fn create(repo: &Repo, root: &Path, base: Oid, branch: &str) -> Result<Self, Error> {
@@ -129,6 +160,16 @@ impl Workspace {
         Self::create_with(repo, root, base, branch, Backend::Overlay)
     }
 
+    /// Creates a workspace as a snapshot of the shared btrfs base subvolume.
+    ///
+    /// The base tree is materialised once into `.etymon/workspaces/btrfs/<commit>`;
+    /// the workspace root is a snapshot of it, so creation is one snapshot call
+    /// whatever the tree weighs, and the root is a real directory on a real
+    /// filesystem. It needs a btrfs volume and the `btrfs` tool.
+    pub fn create_btrfs(repo: &Repo, root: &Path, base: Oid, branch: &str) -> Result<Self, Error> {
+        Self::create_with(repo, root, base, branch, Backend::Btrfs)
+    }
+
     fn create_with(
         repo: &Repo,
         root: &Path,
@@ -136,12 +177,26 @@ impl Workspace {
         branch: &str,
         backend: Backend,
     ) -> Result<Self, Error> {
-        fs::create_dir_all(root)?;
-        let root = root.canonicalize()?;
-        if backend == Backend::Overlay && root == repo.root().canonicalize()? {
-            return Err(Error::Overlay(
-                "an overlay workspace cannot use the repository root".to_string(),
-            ));
+        let existed = root.exists();
+        let mut materialised = root.to_path_buf();
+        if backend == Backend::Btrfs {
+            // The snapshot creates the root, so an existing directory has to be
+            // empty; the repository root never is.
+            if let Ok(canonical) = root.canonicalize()
+                && canonical == repo.root().canonicalize()?
+            {
+                return Err(Error::Btrfs(
+                    "a btrfs workspace cannot use the repository root".to_string(),
+                ));
+            }
+        } else {
+            fs::create_dir_all(root)?;
+            materialised = root.canonicalize()?;
+            if backend == Backend::Overlay && materialised == repo.root().canonicalize()? {
+                return Err(Error::Overlay(
+                    "an overlay workspace cannot use the repository root".to_string(),
+                ));
+            }
         }
 
         let id = Id128::now();
@@ -153,17 +208,40 @@ impl Workspace {
         let mut overlay = Overlay::new(id, branch, base);
         overlay.agent = agent_from_env();
         overlay.backend = backend;
-        let mount = if backend == Backend::Overlay {
-            let mount = OverlayMount::new(
-                root.clone(),
-                ensure_lower(repo, base)?,
-                directory.join("upper"),
-                directory.join("work"),
-            );
-            mount.mount()?;
-            Some(mount)
-        } else {
-            None
+        // The encoded state depends only on these fields, so it is checked
+        // before anything is mounted or snapshotted.
+        let encoded = overlay.encode()?;
+
+        let undo = match backend {
+            Backend::Copy => Undo::None,
+            Backend::Overlay => {
+                let mount = OverlayMount::new(
+                    materialised.clone(),
+                    ensure_lower(repo, base)?,
+                    directory.join("upper"),
+                    directory.join("work"),
+                );
+                mount.mount()?;
+                Undo::Mount(mount)
+            }
+            Backend::Btrfs => {
+                // A non-empty target fails before the base is materialised.
+                prepare_btrfs_target(root)?;
+                let base_dir = ensure_btrfs_base(repo, base)?;
+                snapshot_btrfs(&base_dir, root)?;
+                let snapshot = Undo::Snapshot {
+                    root: root.to_path_buf(),
+                    existed,
+                };
+                match root.canonicalize() {
+                    Ok(canonical) => materialised = canonical,
+                    Err(error) => {
+                        snapshot.undo();
+                        return Err(error.into());
+                    }
+                }
+                snapshot
+            }
         };
 
         // The marker goes first: a concurrent `list` sees a live workspace while
@@ -176,28 +254,24 @@ impl Workspace {
             base: overlay.base,
             backend,
         })
-        .write(&root)
+        .write(&materialised)
         {
-            if let Some(mount) = &mount {
-                let _ = mount.unmount();
-            }
+            undo.undo();
             return Err(error);
         }
         // The marker is durable and carries the initial overlay fields. The
         // state file is only a cache of them until the first change, so it can
         // be written without an fsync and reconstructed if a crash loses it.
-        if let Err(error) = atomic_write_relaxed(&state, &overlay.encode()?) {
-            let _ = fs::remove_file(root.join(etymon_repo::worktree::MARKER));
-            if let Some(mount) = &mount {
-                let _ = mount.unmount();
-            }
+        if let Err(error) = atomic_write_relaxed(&state, &encoded) {
+            let _ = fs::remove_file(materialised.join(etymon_repo::worktree::MARKER));
+            undo.undo();
             return Err(error.into());
         }
-        fs::write(directory.join("root"), root.as_os_str().as_bytes())?;
+        fs::write(directory.join("root"), materialised.as_os_str().as_bytes())?;
 
         Ok(Self {
             repo: repo.clone(),
-            root,
+            root: materialised,
             state,
             stats,
             overlay,
@@ -573,15 +647,16 @@ pub fn remove(repo: &Repo, id: Id128, force: bool, ttl: u64) -> Result<Info, Err
     Ok(info)
 }
 
-/// Removes lower trees that no workspace state references.
+/// Removes lower trees and btrfs base subvolumes that no workspace state references.
 ///
 /// The caller must not already hold the collection guard: this takes it
 /// exclusively, so a checkout or removal cannot be half-way through while a
-/// lower is deleted. State files that are missing or unreadable abort the
+/// base is deleted. State files that are missing or unreadable abort the
 /// cleanup instead of guessing what they use.
 pub fn prune_lowers(repo: &Repo) -> Result<(), Error> {
     let _gc = repo.lock_gc_exclusive()?;
     let mut referenced = BTreeSet::new();
+    let mut btrfs_bases = BTreeSet::new();
     let workspace_root = repo.workspaces_dir();
     if workspace_root.exists() {
         for entry in fs::read_dir(&workspace_root)? {
@@ -603,16 +678,29 @@ pub fn prune_lowers(repo: &Repo) -> Result<(), Error> {
                 Ok(overlay) => overlay,
                 Err(_) => return Ok(()),
             };
-            if overlay.backend == Backend::Overlay {
-                referenced.insert(overlay.lower_base);
+            match overlay.backend {
+                Backend::Overlay => {
+                    referenced.insert(overlay.lower_base);
+                }
+                Backend::Btrfs => {
+                    btrfs_bases.insert(overlay.lower_base);
+                }
+                Backend::Copy => {}
             }
         }
     }
-    let lower_root = workspace_root.join("lower");
-    if !lower_root.exists() {
+    prune_base_dir(&workspace_root.join("lower"), &referenced)?;
+    // A btrfs base is a subvolume, and `remove_dir_all` unlinks inside it like
+    // any other directory, which is how an unreferenced base goes away.
+    prune_base_dir(&workspace_root.join("btrfs"), &btrfs_bases)?;
+    Ok(())
+}
+
+fn prune_base_dir(root: &Path, referenced: &BTreeSet<Oid>) -> Result<(), Error> {
+    if !root.exists() {
         return Ok(());
     }
-    for entry in fs::read_dir(&lower_root)? {
+    for entry in fs::read_dir(root)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;

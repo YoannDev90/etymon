@@ -188,9 +188,12 @@ are all closed; what remains is design detail to settle as the code lands.
       to conflicts during the rebase?
 - [x] Materialization backend: v1 tries `FICLONERANGE` on the object payload,
       then `copy_file_range`, then a plain write. The choice is made per file at
-      runtime and needs no mount. `btrfs` subvolumes, `overlayfs` and FUSE are
-      deferred; a reflink is shared with the immutable object, so a working file
-      that changes is copied by the filesystem.
+      runtime and needs no mount. `FICLONERANGE` needs a sector-aligned range,
+      so a payload that starts a few bytes after the header falls back to
+      `copy_file_range` on btrfs; `overlayfs` and `btrfs` subvolumes are opt-in
+      backends (below) and FUSE is deferred; a reflink is shared with the
+      immutable object, so a working file that changes is copied by the
+      filesystem.
 - [x] `overlayfs` mount backend: `etymon checkout --backend overlayfs` (or
       `ETYMON_WORKSPACE_BACKEND=overlayfs`) materialises the base tree once in a
       shared lower directory and mounts a per-workspace upper over it. It needs
@@ -199,14 +202,19 @@ are all closed; what remains is design detail to settle as the code lands.
       commit, and a commit keeps the original lower because the upper already
       carries every difference. `workspace remove` and `checkout` prune lowers
       that no workspace state references, under the exclusive collection guard.
-      Measured manually on ext4 with a two-file tree; the 10 ms creation target
-      is still not quoted for COW.
-- [ ] #9 follow-up: add the `btrfs` subvolume backend. This sandbox has no loop
-      device and no btrfs module; overlayfs was exercised with passwordless
-      `sudo`. A normal agent process does not have mount privileges, so the
-      reflink path remains the default and the COW number is deliberately not
-      quoted. On ext4 the measured tree is 11 ms after the parallel, in-place
-      materialiser.
+      Measured manually on ext4 with a two-file tree.
+- [x] #9 follow-up: the `btrfs` subvolume backend. `etymon checkout --backend
+      btrfs` (or `ETYMON_WORKSPACE_BACKEND=btrfs`) materialises the base tree
+      once as a subvolume in `.etymon/workspaces/btrfs/<commit>` and snapshots
+      it into the workspace root, so creation is one `btrfs subvolume snapshot`
+      call whatever the tree weighs and the root is a real directory on a real
+      filesystem. It needs a btrfs volume and the `btrfs` tool, so it is never
+      selected implicitly; a non-empty target is refused before the base is
+      materialised, a failed recording removes the snapshot, and `prune_lowers`
+      removes base subvolumes no workspace state references. Measured on btrfs
+      (2026-11-28, see `docs/BENCHMARKS.md`): creation 8-9 ms for 204 and 1004
+      files, status 4 ms and 12 ms, 100 concurrent checkouts 758 ms — the 10 ms
+      COW target and the 50 ms status target are both quoted from this run.
 - [x] Does an agent see a real filesystem path or a virtual mount? Real path for
       the copy default; with `overlayfs`, the workspace root is a mountpoint and
       the lower and upper are hidden under `.etymon/workspaces`.

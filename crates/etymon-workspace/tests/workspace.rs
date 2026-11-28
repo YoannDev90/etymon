@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use etymon_core::commit::Identity;
@@ -19,7 +20,13 @@ use etymon_workspace::{
 
 fn setup() -> (tempfile::TempDir, Repo, Oid) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let repo = Repo::init(dir.path()).expect("init");
+    let (repo, commit) = setup_in(dir.path());
+    (dir, repo, commit)
+}
+
+/// Initialises a repository with one commit in `dir`.
+fn setup_in(dir: &Path) -> (Repo, Oid) {
+    let repo = Repo::init(dir).expect("init");
 
     let blob = repo
         .write_object(&Object::Blob(b"one\n".to_vec()))
@@ -41,7 +48,7 @@ fn setup() -> (tempfile::TempDir, Repo, Oid) {
     )
     .expect("commit");
 
-    (dir, repo, commit)
+    (repo, commit)
 }
 
 #[test]
@@ -562,4 +569,147 @@ fn a_lower_tree_materialises_a_chunked_dictionary_blob() {
 
     let lower = ensure_lower(&repo, commit).expect("lower");
     assert_eq!(fs::read(lower.join("big.bin")).expect("read"), payload);
+}
+
+/// A directory where btrfs subvolumes can be created, or `None` when this
+/// machine has none. The snapshot backend needs a btrfs volume, and `/tmp` is
+/// usually tmpfs or ext4, so the tests that need one look for a volume that
+/// answers `btrfs subvolume create` and skip when none does.
+fn btrfs_dir() -> Option<tempfile::TempDir> {
+    let candidates: Vec<PathBuf> = std::env::var("ETYMON_TEST_BTRFS")
+        .ok()
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(["/var/tmp", "/tmp"].map(PathBuf::from))
+        .collect();
+    for base in candidates {
+        let Ok(dir) = tempfile::Builder::new()
+            .prefix("etymon-btrfs-")
+            .tempdir_in(&base)
+        else {
+            continue;
+        };
+        let probe = dir.path().join(".probe");
+        let created = std::process::Command::new("btrfs")
+            .args(["subvolume", "create"])
+            .arg(&probe)
+            .output();
+        match created {
+            Ok(output) if output.status.success() => {
+                let _ = fs::remove_dir_all(&probe);
+                return Some(dir);
+            }
+            _ => continue,
+        }
+    }
+    None
+}
+
+fn btrfs_setup() -> Option<(tempfile::TempDir, Repo, Oid)> {
+    let dir = btrfs_dir()?;
+    let (repo, commit) = setup_in(dir.path());
+    Some((dir, repo, commit))
+}
+
+#[test]
+fn a_btrfs_workspace_is_a_snapshot_of_the_shared_base() {
+    let Some((dir, repo, commit)) = btrfs_setup() else {
+        eprintln!("skipped: no btrfs volume accepts subvolumes here");
+        return;
+    };
+    let root = dir.path().join("work");
+    let workspace =
+        Workspace::create_btrfs(&repo, &root, commit, "refs/heads/main").expect("create");
+
+    assert_eq!(fs::read(root.join("a.txt")).expect("read"), b"one\n");
+    let base = etymon_workspace::btrfs_base_path(&repo, commit);
+    assert!(base.is_dir());
+    assert_eq!(fs::read(base.join("a.txt")).expect("read"), b"one\n");
+
+    let marker = etymon_workspace::Marker::read(&root)
+        .expect("marker")
+        .expect("marker");
+    assert_eq!(marker.backend, Backend::Btrfs);
+    let found = Workspace::find(&root).expect("find").expect("workspace");
+    assert_eq!(found.base(), commit);
+    assert!(workspace.status().expect("status").is_empty());
+
+    // A write in the workspace is copy-on-write: the base keeps its bytes.
+    fs::write(root.join("a.txt"), b"changed\n").expect("write");
+    assert_eq!(fs::read(base.join("a.txt")).expect("read"), b"one\n");
+    let status = workspace.status().expect("status");
+    assert_eq!(status.modified, vec![b"a.txt".to_vec()]);
+
+    // A second workspace snapshots the same base and sees the original.
+    let second = dir.path().join("second");
+    Workspace::create_btrfs(&repo, &second, commit, "refs/heads/main").expect("second");
+    assert_eq!(fs::read(second.join("a.txt")).expect("read"), b"one\n");
+    assert_eq!(fs::read(root.join("a.txt")).expect("read"), b"changed\n");
+}
+
+#[test]
+fn a_btrfs_base_is_pruned_when_no_workspace_references_it() {
+    let Some((dir, repo, commit)) = btrfs_setup() else {
+        eprintln!("skipped: no btrfs volume accepts subvolumes here");
+        return;
+    };
+    let root = dir.path().join("work");
+    Workspace::create_btrfs(&repo, &root, commit, "refs/heads/main").expect("create");
+    let base = etymon_workspace::btrfs_base_path(&repo, commit);
+
+    prune_lowers(&repo).expect("keep referenced");
+    assert!(base.is_dir());
+
+    let id = etymon_workspace::Marker::read(&root)
+        .expect("marker")
+        .expect("marker")
+        .workspace;
+    etymon_workspace::remove(&repo, id, true, 0).expect("remove");
+    prune_lowers(&repo).expect("prune");
+    assert!(!base.exists());
+}
+
+#[test]
+fn a_btrfs_workspace_refuses_a_non_empty_target() {
+    let Some((dir, repo, commit)) = btrfs_setup() else {
+        eprintln!("skipped: no btrfs volume accepts subvolumes here");
+        return;
+    };
+    let root = dir.path().join("work");
+    fs::create_dir_all(&root).expect("dir");
+    fs::write(root.join("keep"), b"kept\n").expect("write");
+
+    let error = Workspace::create_btrfs(&repo, &root, commit, "refs/heads/main")
+        .expect_err("non-empty target");
+    assert!(matches!(error, etymon_workspace::Error::Btrfs(_)));
+    assert_eq!(fs::read(root.join("keep")).expect("read"), b"kept\n");
+}
+
+#[test]
+fn concurrent_btrfs_workspaces_share_one_base() {
+    let Some((dir, repo, commit)) = btrfs_setup() else {
+        eprintln!("skipped: no btrfs volume accepts subvolumes here");
+        return;
+    };
+    let mut handles = Vec::new();
+    for index in 0..8 {
+        let repo = repo.clone();
+        let root = dir.path().join(format!("concurrent-{index}"));
+        handles.push(std::thread::spawn(move || {
+            Workspace::create_btrfs(&repo, &root, commit, "refs/heads/main").expect("create");
+            fs::write(root.join("a.txt"), format!("changed {index}\n")).expect("write");
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("join");
+    }
+
+    let base = etymon_workspace::btrfs_base_path(&repo, commit);
+    assert_eq!(fs::read(base.join("a.txt")).expect("read"), b"one\n");
+    let found = etymon_workspace::list(&repo, 0).expect("list");
+    assert_eq!(found.len(), 8);
+    for info in found {
+        let root = info.root.expect("root");
+        assert!(root.join("a.txt").is_file());
+    }
 }

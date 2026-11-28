@@ -4,6 +4,9 @@
 //! store through reflink or `copy_file_range` where the filesystem supports it.
 //! The overlay backend keeps the tree in a shared lower directory and mounts a
 //! writable upper over it, so creating a workspace does not copy the tree at all.
+//! The btrfs backend materialises the base once as a subvolume and snapshots it
+//! into the workspace root, so creation costs one snapshot call whatever the
+//! tree weighs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,18 +27,22 @@ pub enum Backend {
     Copy,
     /// Mount an overlayfs union over a shared lower tree.
     Overlay,
+    /// Snapshot a shared base subvolume into the workspace directory.
+    Btrfs,
 }
 
 impl Backend {
     /// Reads the backend from `ETYMON_WORKSPACE_BACKEND`.
     ///
-    /// Only `overlayfs` (or `overlay`) selects the mount backend; anything else
-    /// keeps the copy default. The mount backend needs `CAP_SYS_ADMIN`, so it is
-    /// never selected implicitly.
+    /// Only `overlayfs` (or `overlay`) and `btrfs` select a mount backend;
+    /// anything else keeps the copy default. Both need more than a plain
+    /// filesystem — `CAP_SYS_ADMIN` for the mount, a btrfs volume for the
+    /// snapshot — so neither is ever selected implicitly.
     #[must_use]
     pub fn from_env() -> Self {
         match std::env::var("ETYMON_WORKSPACE_BACKEND").as_deref() {
             Ok("overlayfs" | "overlay") => Self::Overlay,
+            Ok("btrfs") => Self::Btrfs,
             _ => Self::Copy,
         }
     }
@@ -46,16 +53,17 @@ impl Backend {
         match self {
             Self::Copy => "copy",
             Self::Overlay => "overlayfs",
+            Self::Btrfs => "btrfs",
         }
     }
 
     /// Parses a backend name, defaulting to the copy backend.
     #[must_use]
     pub fn from_name(name: &str) -> Self {
-        if name == "overlayfs" || name == "overlay" {
-            Self::Overlay
-        } else {
-            Self::Copy
+        match name {
+            "overlayfs" | "overlay" => Self::Overlay,
+            "btrfs" => Self::Btrfs,
+            _ => Self::Copy,
         }
     }
 }
@@ -179,6 +187,111 @@ pub fn ensure_lower(repo: &Repo, base: Oid) -> Result<PathBuf, Error> {
     result
 }
 
+/// Returns the shared btrfs base subvolume for `base` under a repository.
+#[must_use]
+pub fn btrfs_base_path(repo: &Repo, base: Oid) -> PathBuf {
+    repo.workspaces_dir().join("btrfs").join(base.to_hex())
+}
+
+/// Makes sure the shared base subvolume for `base` exists, materialising it once.
+///
+/// The base is a subvolume so that a workspace can be a snapshot of it: the
+/// tree is read once, in batches, and every workspace after the first is one
+/// snapshot call. It is built under a temporary name and renamed into place, so
+/// a crashed run leaves either no base or a complete one.
+pub fn ensure_btrfs_base(repo: &Repo, base: Oid) -> Result<PathBuf, Error> {
+    let target = btrfs_base_path(repo, base);
+    if target.is_dir() {
+        return Ok(target);
+    }
+    let parent = target.parent().expect("btrfs base parent");
+    fs::create_dir_all(parent)?;
+    let temporary = parent.join(format!(".building-{}", Id128::now().to_hex()));
+    let tree = if base == Oid::ZERO {
+        None
+    } else {
+        match repo.read_object(base)? {
+            Object::Commit(commit) => Some(commit.tree),
+            _ => return Err(Error::Repo(etymon_repo::Error::NotACommit(base))),
+        }
+    };
+    let result = (|| {
+        let name = temporary.to_string_lossy().into_owned();
+        btrfs(&["subvolume", "create", &name])?;
+        if let Some(tree) = tree {
+            materialize_fresh(tree, &temporary, repo.objects())?;
+        }
+        match fs::rename(&temporary, &target) {
+            Ok(()) => Ok(target.clone()),
+            Err(error) if target.is_dir() => {
+                // Another checkout won the race and built the same base.
+                let _ = fs::remove_dir_all(&temporary);
+                let _ = error;
+                Ok(target.clone())
+            }
+            Err(error) => Err(Error::Io(error)),
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&temporary);
+    }
+    result
+}
+
+/// Snapshots the shared base subvolume `base` onto `root`, which becomes the
+/// workspace directory.
+///
+/// `root` must be absent or an empty directory: btrfs creates a snapshot
+/// inside an existing directory rather than replacing it, so an empty target
+/// is removed first and a non-empty one is an error. The snapshot shares every
+/// extent with the base until a write, which is what keeps a mutation in one
+/// workspace away from the base, the object store and every other workspace.
+pub fn snapshot_btrfs(base: &Path, root: &Path) -> Result<(), Error> {
+    prepare_btrfs_target(root)?;
+    let source = base.to_string_lossy().into_owned();
+    let target = root.to_string_lossy().into_owned();
+    btrfs(&["subvolume", "snapshot", &source, &target])
+}
+
+/// Makes `root` usable as a snapshot target: its parents exist and it is
+/// either absent or an empty directory, which is then removed.
+///
+/// Calling it twice in a row is harmless, so a caller can prepare the target
+/// before the expensive part and let `snapshot_btrfs` prepare it again.
+pub fn prepare_btrfs_target(root: &Path) -> Result<(), Error> {
+    if let Some(parent) = root.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::read_dir(root) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return Err(Error::Btrfs(format!("{} is not empty", root.display())));
+            }
+            fs::remove_dir(root)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::Io(error)),
+    }
+    Ok(())
+}
+
+/// Runs `btrfs` with `arguments`, failing with its stderr when it does.
+fn btrfs(arguments: &[&str]) -> Result<(), Error> {
+    let output = Command::new("btrfs")
+        .args(arguments)
+        .output()
+        .map_err(|error| Error::Btrfs(format!("run btrfs: {error}")))?;
+    if !output.status.success() {
+        return Err(Error::Btrfs(format!(
+            "btrfs {} failed with {}: {}",
+            arguments.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 fn is_mount(path: &Path) -> Result<bool, Error> {
     let mounts = fs::read_to_string("/proc/self/mountinfo")
         .map_err(|error| Error::Overlay(format!("read mountinfo: {error}")))?;
@@ -192,7 +305,7 @@ fn is_mount(path: &Path) -> Result<bool, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Backend, lower_path};
+    use super::{Backend, btrfs_base_path, lower_path};
     use etymon_core::oid::Oid;
     use etymon_repo::Repo;
 
@@ -200,8 +313,11 @@ mod tests {
     fn names_round_trip() {
         assert_eq!(Backend::from_name("overlayfs"), Backend::Overlay);
         assert_eq!(Backend::from_name("overlay"), Backend::Overlay);
+        assert_eq!(Backend::from_name("btrfs"), Backend::Btrfs);
         assert_eq!(Backend::from_name("copy"), Backend::Copy);
         assert_eq!(Backend::Overlay.as_str(), "overlayfs");
+        assert_eq!(Backend::Btrfs.as_str(), "btrfs");
+        assert_eq!(Backend::Copy.as_str(), "copy");
     }
 
     #[test]
@@ -212,5 +328,16 @@ mod tests {
         let b = lower_path(&repo, Oid::from_bytes([2; 32]));
         assert_ne!(a, b);
         assert!(a.starts_with(repo.workspaces_dir().join("lower")));
+    }
+
+    #[test]
+    fn btrfs_base_path_is_keyed_by_the_commit_and_apart_from_lowers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = Repo::init(dir.path()).expect("init");
+        let a = btrfs_base_path(&repo, Oid::from_bytes([1; 32]));
+        let b = btrfs_base_path(&repo, Oid::from_bytes([2; 32]));
+        assert_ne!(a, b);
+        assert!(a.starts_with(repo.workspaces_dir().join("btrfs")));
+        assert_ne!(a, lower_path(&repo, Oid::from_bytes([1; 32])));
     }
 }

@@ -83,17 +83,43 @@ tree, creates the directories, then copies files with up to eight workers; each
 object is opened once and cloned from that descriptor. A checkout into an empty
 directory writes the files in place, without a temporary file and rename. The
 workspace marker carries the initial branch, base and agent; the initial state
-file is a cache of them and is reconstructed if a crash loses it. A btrfs or reflink-enabled XFS run would
-report `reflink` and share blocks with the immutable object. The 10 ms creation
-target has not been measured on a COW filesystem: this sandbox has no loop device
-and no btrfs mount, so a reflink run is not quoted. The 100 concurrent creations
-completed without a global lock and without losing a workspace state.
+file is a cache of them and is reconstructed if a crash loses it. The 100
+concurrent creations completed without a global lock and without losing a
+workspace state.
 
-The overlayfs backend is not in the table yet: it needs `CAP_SYS_ADMIN` and a
+The overlayfs backend is not in the table: it needs `CAP_SYS_ADMIN` and a
 filesystem that can host an upper directory. It was exercised manually on ext4
 with a two-file tree: `checkout --backend overlayfs main <dir>` mounted the
 shared lower, `status` observed two changes, and `commit` advanced the branch
-without remounting. The 10 ms creation target on COW is still not measured.
+without remounting.
+
+### On btrfs
+
+Measured 2026-11-28 on one btrfs volume (`/dev/nvme0n1p2`), release build, five
+runs per line, same shape from `benches/generate.sh`. This is the COW
+measurement the ext4 run could not make: the snapshot backend and the 10 ms
+creation target are both from this run.
+
+| Operation | Backend | 204 files | 1004 files |
+|---|---|---|---|
+| `checkout`, auto | `copy_file_range` | 9 ms | 27 ms |
+| `checkout`, forced range | `copy_file_range` | 9 ms | 27 ms |
+| `checkout`, plain | userspace copy | 9 ms | 28 ms |
+| `checkout --backend btrfs` | snapshot ×1 | 8 ms | 9 ms |
+| `status` | — | 4 ms | 12 ms |
+| 100 concurrent `checkout` | `copy_file_range` | 758 ms total | 3967 ms total |
+
+Creation is under the 10 ms target on a COW filesystem, and the snapshot
+backend holds ~9 ms from 204 to 1004 files because it copies nothing: it
+snapshots the shared base subvolume in `.etymon/workspaces/btrfs/<commit>` and
+the cost is one `btrfs subvolume snapshot` call plus the workspace marker and
+state. `status` stays well under the 50 ms target as the tree grows.
+
+`FICLONERANGE` reports `0 reflink` here even though the volume is btrfs: an
+object payload starts a few bytes after the header, the ioctl needs a
+sector-aligned range, and btrfs returns `EINVAL`, so auto falls back to
+`copy_file_range`. Whole-file and aligned clones do share blocks; the header
+length would have to become sector-aligned for a payload clone to be one.
 
 ## Object compression and dictionaries
 

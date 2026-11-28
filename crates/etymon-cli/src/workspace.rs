@@ -119,6 +119,27 @@ pub fn checkout(reference: &str, directory: &Path, backend: Option<&str>) -> Res
         );
         return Ok(());
     }
+    if backend == Backend::Btrfs {
+        if directory.join(etymon_repo::worktree::MARKER).exists() {
+            bail!(
+                "{} already holds a workspace marker; btrfs needs an empty target",
+                directory.display()
+            );
+        }
+        Workspace::create_btrfs(&repo, directory, commit_oid, &branch)
+            .with_context(|| format!("create btrfs workspace in {}", directory.display()))?;
+        drop(_gc);
+        let _ = prune_lowers(&repo);
+        let filesystem =
+            etymon_storage::filesystem(directory).map_or("unknown", |kind| kind.as_str());
+        println!(
+            "checked out {} into {}: btrfs snapshot of the shared base tree for {} on {filesystem}",
+            &commit_oid.to_hex()[..16],
+            directory.display(),
+            &commit_oid.to_hex()[..16]
+        );
+        return Ok(());
+    }
 
     let stats = materialize_fresh(commit.tree, directory, repo.objects())
         .with_context(|| format!("materialize {}", directory.display()))?;

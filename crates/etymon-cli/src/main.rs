@@ -439,7 +439,7 @@ enum Command {
         #[arg(default_value = ".")]
         directory: PathBuf,
         /// Materialisation backend; defaults to ETYMON_WORKSPACE_BACKEND.
-        #[arg(long, value_parser = ["copy", "overlayfs", "overlay"])]
+        #[arg(long, value_parser = ["copy", "overlayfs", "overlay", "btrfs"])]
         backend: Option<String>,
     },
 }

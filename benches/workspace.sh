@@ -54,6 +54,19 @@ echo "== creation"
 measure "auto" "$ety" checkout main "$target"
 ETYMON_MATERIALIZE=copy_file_range measure "copy_file_range" "$ety" checkout main "$target"
 ETYMON_MATERIALIZE=copy measure "plain copy" "$ety" checkout main "$target"
+# The snapshot backend only works on a btrfs volume with the btrfs tool; it is
+# skipped where the checkout directory is not one.
+if df -T "$target" | tail -1 | grep -q btrfs; then
+  rm -rf "$target"
+  if (cd "$root" && "$ety" checkout --backend btrfs main "$target") >/dev/null 2>&1; then
+    rm -rf "$target"
+    measure "btrfs snapshot" "$ety" checkout --backend btrfs main "$target"
+    rm -rf "$target"
+  else
+    rm -rf "$target"
+    echo "btrfs snapshot            skipped (no subvolume here)"
+  fi
+fi
 
 echo
 echo "== status, after auto creation"
