@@ -169,10 +169,12 @@ content.
 
 ### FastCDC window
 
-`benches/chunk-params.sh` repeats the same workload for several windows. The
-minimum and maximum stay within the format limits; the average is the cut
-threshold. Three runs were taken on 2026-11-26, release build; bytes are stable
-to one byte and the `fsck` column is the median.
+`benches/chunk-params.sh` repeats the same workload for several windows. It
+builds a release binary with the measurement-only `chunk-params` feature; a normal
+release binary ignores the override variables. The minimum and maximum stay
+within the format limits; the average is the cut threshold. Three runs were taken
+on 2026-11-26, release build; bytes are stable to one byte and the `fsck` column
+is the median.
 
 | Min | Average | Max | Objects | Bytes | `fsck` |
 |---:|---:|---:|---:|---:|---:|

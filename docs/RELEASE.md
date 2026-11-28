@@ -9,9 +9,9 @@ the contract a tool must satisfy.
 
 | Reader / writer | Format 1 | Format 2 | Format 3 |
 |---|---|---|---|
-| Format 1 | read/write raw | refuses compressed frames | refuses compressed or chunked frames |
-| Format 2 | reads | read/write raw or compressed | refuses chunked objects and dictionary frames |
-| Format 3 | reads | reads | read/write chunks and dictionaries |
+| v1-only build | read/write raw | refuses compressed frames | refuses compressed or chunked frames |
+| v2-only build | reads | read/write raw or compressed | refuses chunked objects and dictionary frames |
+| current build | reads | reads | read/write chunks and dictionaries |
 
 A writer opened on a format-1 or format-2 repository keeps that representation.
 It does not silently upgrade the header. The only migration is the explicit
