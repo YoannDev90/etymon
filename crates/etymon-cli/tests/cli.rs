@@ -3027,6 +3027,87 @@ fn workspace_exec_runs_in_the_root_and_propagates_the_exit_code() {
     );
 }
 
+fn sandbox_available() -> bool {
+    Command::new("bwrap")
+        .args([
+            "--die-with-parent",
+            "--unshare-all",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--",
+            "true",
+        ])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+#[test]
+fn workspace_exec_sandbox_makes_the_root_writable_and_the_host_read_only() {
+    if !sandbox_available() {
+        eprintln!("skipping sandbox test: bubblewrap namespaces are unavailable");
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"a\n").expect("write");
+    assert!(run(repo, &["commit", "-m", "first"]).status.success());
+
+    let workspace = repo.join("sandboxed");
+    let checkout = run(repo, &["checkout", "main", workspace.to_str().unwrap()]);
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    let output = run(
+        &workspace,
+        &[
+            "workspace",
+            "exec",
+            "--sandbox",
+            "--",
+            "sh",
+            "-c",
+            "test -w \"$PWD\" && test ! -w /usr && printf sandboxed",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout(&output), "sandboxed");
+}
+
+#[test]
+fn workspace_exec_timeout_propagates_timeout_status() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"a\n").expect("write");
+    assert!(run(repo, &["commit", "-m", "first"]).status.success());
+    let workspace = repo.join("timed");
+    assert!(
+        run(repo, &["checkout", "main", workspace.to_str().unwrap()])
+            .status
+            .success()
+    );
+
+    let timed = run(
+        &workspace,
+        &["workspace", "exec", "--timeout", "1", "--", "sleep", "5"],
+    );
+    assert_eq!(timed.status.code(), Some(124));
+}
+
 #[test]
 fn workspace_list_refuses_active_removal_and_force_cleans_state() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -237,9 +237,12 @@ log, integration).
 An agent never needs a checkout to read or edit; it needs one only to execute.
 The loop is: query from the semantic index, edit into the overlay, materialize a
 sandbox to run, commit a change, integrate with conflict prediction before the
-merge. `etymon workspace exec` is the first execution primitive: it runs a command
-in an existing workspace and propagates its exit status, but it does not yet
-provide the sandbox's mounts, network policy or resource limits.
+merge. `etymon workspace exec` is the execution primitive: without `--sandbox`
+it runs a command in an existing workspace and propagates its exit status; with
+`--sandbox` it delegates to `bwrap` for a read-only host, a writable `/workspace`,
+no network and new PID/IPC/UTS/user namespaces, and wraps the launch with
+`timeout` and `prlimit` when asked. Sandbox availability is a deployment property,
+not a silent fallback.
 
 - **No staging area.** The overlay is what will be committed. What Git's index did
   splits three ways: the overlay says what is staged, a per-workspace stat cache

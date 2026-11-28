@@ -223,13 +223,14 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Does an agent see a real filesystem path or a virtual mount? Real path for
       the copy default; with `overlayfs`, the workspace root is a mountpoint and
       the lower and upper are hidden under `.etymon/workspaces`.
-- [ ] Sandbox: how is the execution environment created, what is mounted, what are
-      the network and resource limits? `etymon workspace exec` is the first
-      primitive: it runs a command in a materialized workspace with the workspace
-      root as its current directory and `ETYMON_WORKSPACE`, `ETYMON_AGENT`,
-      `ETYMON_BASE` and `ETYMON_BRANCH` in its environment. It is a runner, not a
-      security boundary; it does not create mounts, network namespaces or resource
-      limits.
+- [x] Sandbox: `etymon workspace exec --sandbox` uses `bwrap` to mount the
+      workspace at `/workspace`, make the host read-only, unshare network, PID,
+      IPC, UTS and user namespaces, and provide a temporary `/tmp`. `--timeout`,
+      `--memory-mb` and `--procs` wrap it with `timeout` and `prlimit`. Without
+      `--sandbox` it is a runner, not a security boundary; without `bwrap` or
+      usable namespaces it fails explicitly instead of falling back. What remains
+      is a deployment choice: which capabilities a sandbox may keep and whether
+      the daemon should own the sandbox launch.
 - [ ] Build caches (`cargo` target, `node_modules`): shared by content? How do
       they interact with workspaces and with their own locking?
 - [x] Cleanup: TTL, maximum workspaces per agent, orphan detection.

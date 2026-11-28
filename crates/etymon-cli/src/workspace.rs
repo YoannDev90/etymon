@@ -27,11 +27,34 @@ pub fn workspace(action: WorkspaceAction) -> Result<()> {
     match action {
         WorkspaceAction::List => list(),
         WorkspaceAction::Remove { id, force } => remove(&id, force),
-        WorkspaceAction::Exec { id, command } => exec(id.as_deref(), &command),
+        WorkspaceAction::Exec {
+            id,
+            sandbox,
+            timeout,
+            memory_mb,
+            procs,
+            command,
+        } => exec(
+            id.as_deref(),
+            &command,
+            &ExecOptions {
+                sandbox,
+                timeout,
+                memory_mb,
+                procs,
+            },
+        ),
     }
 }
 
-fn exec(id: Option<&str>, command: &[String]) -> Result<()> {
+struct ExecOptions {
+    sandbox: bool,
+    timeout: Option<u64>,
+    memory_mb: Option<u64>,
+    procs: Option<u64>,
+}
+
+fn exec(id: Option<&str>, command: &[String], options: &ExecOptions) -> Result<()> {
     let Some((program, arguments)) = command.split_first() else {
         bail!("name a command after --");
     };
@@ -57,15 +80,94 @@ fn exec(id: Option<&str>, command: &[String]) -> Result<()> {
             .ok_or_else(|| anyhow!("the current directory is not inside a workspace"))?,
     };
 
-    let status = std::process::Command::new(program)
-        .args(arguments)
+    let mut command_line = Vec::new();
+    if let Some(seconds) = options.timeout {
+        if seconds == 0 {
+            bail!("--timeout must be at least one second");
+        }
+        command_line.extend([
+            "timeout".to_string(),
+            "--signal=TERM".to_string(),
+            "--kill-after=5s".to_string(),
+            format!("{seconds}s"),
+        ]);
+    }
+    if options.memory_mb.is_some() || options.procs.is_some() {
+        command_line.push("prlimit".to_string());
+        if let Some(megabytes) = options.memory_mb {
+            let bytes = megabytes
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| anyhow!("--memory-mb is too large"))?;
+            command_line.push(format!("--as={bytes}"));
+        }
+        if let Some(processes) = options.procs {
+            command_line.push(format!("--nproc={processes}"));
+        }
+        command_line.push("--".to_string());
+    }
+
+    let root = workspace.root().to_string_lossy().into_owned();
+    let environment = [
+        ("ETYMON_WORKSPACE", workspace.id().to_hex()),
+        ("ETYMON_AGENT", workspace.agent().to_string()),
+        ("ETYMON_BASE", workspace.base().to_hex()),
+        ("ETYMON_BRANCH", workspace.branch().to_string()),
+    ];
+    if options.sandbox {
+        command_line.extend([
+            "bwrap".to_string(),
+            "--die-with-parent".to_string(),
+            "--unshare-all".to_string(),
+            "--new-session".to_string(),
+            "--clearenv".to_string(),
+            "--setenv".to_string(),
+            "PATH".to_string(),
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string()),
+            "--setenv".to_string(),
+            "HOME".to_string(),
+            "/tmp".to_string(),
+            "--setenv".to_string(),
+            "TMPDIR".to_string(),
+            "/tmp".to_string(),
+        ]);
+        for (key, value) in &environment {
+            command_line.push("--setenv".to_string());
+            command_line.push((*key).to_string());
+            command_line.push(value.clone());
+        }
+        command_line.extend([
+            "--proc".to_string(),
+            "/proc".to_string(),
+            "--dev".to_string(),
+            "/dev".to_string(),
+            "--ro-bind".to_string(),
+            "/".to_string(),
+            "/".to_string(),
+            "--tmpfs".to_string(),
+            "/tmp".to_string(),
+            "--bind".to_string(),
+            root,
+            "/workspace".to_string(),
+            "--chdir".to_string(),
+            "/workspace".to_string(),
+            "--".to_string(),
+            program.clone(),
+        ]);
+        command_line.extend(arguments.iter().cloned());
+    } else {
+        command_line.push(program.clone());
+        command_line.extend(arguments.iter().cloned());
+    }
+
+    let mut process = std::process::Command::new(&command_line[0]);
+    process
+        .args(&command_line[1..])
         .current_dir(workspace.root())
         .env("ETYMON_WORKSPACE", workspace.id().to_hex())
         .env("ETYMON_AGENT", workspace.agent())
         .env("ETYMON_BASE", workspace.base().to_hex())
-        .env("ETYMON_BRANCH", workspace.branch())
-        .status()
-        .with_context(|| format!("run {program}"))?;
+        .env("ETYMON_BRANCH", workspace.branch());
+    let status = process.status().with_context(|| format!("run {program}"))?;
 
     match status.code() {
         Some(0) => Ok(()),

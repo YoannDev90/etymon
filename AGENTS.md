@@ -297,9 +297,13 @@ authorization, and `etymon gc` roots.
   carries on, and a client that hangs up before the answer is ignored.
 - `etymon workspace exec [id] -- <program> [args...]` runs a command with the
   workspace root as its directory, sets `ETYMON_WORKSPACE`, `ETYMON_AGENT`,
-  `ETYMON_BASE` and `ETYMON_BRANCH`, and exits with the child's status. It is a
-  runner, not a sandbox: no mounts, network namespaces or resource limits. Without
-  an id it uses the workspace containing the current directory.
+  `ETYMON_BASE` and `ETYMON_BRANCH`, and exits with the child's status. Without
+  an id it uses the workspace containing the current directory. `--sandbox`
+  requires `bwrap` and mounts the workspace at `/workspace` with a read-only
+  host, no network, new PID/IPC/UTS namespaces and a temporary `/tmp`;
+  `--timeout`, `--memory-mb` and `--procs` wrap it with `timeout` and `prlimit`.
+  The runner is not a security boundary without `--sandbox`; the sandbox is
+  best-effort and reports its failure rather than silently falling back.
 - Workspaces are watched on request: `Watching` and `Dirty` carry the tree root in
   the frame body, empty meaning the repository's own directory. `Watches` keeps up to
   64 trees, least recently asked dropped first. A workspace's stamps and its marker

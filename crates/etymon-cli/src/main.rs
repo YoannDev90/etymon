@@ -99,6 +99,18 @@ pub enum WorkspaceAction {
     Exec {
         /// Workspace identifier; defaults to the workspace containing the current directory.
         id: Option<String>,
+        /// Run inside bubblewrap with mount, network and PID isolation.
+        #[arg(long)]
+        sandbox: bool,
+        /// Wall-clock timeout in seconds, enforced with `timeout`.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Address-space limit in MiB, enforced with `prlimit`.
+        #[arg(long)]
+        memory_mb: Option<u64>,
+        /// Process limit, enforced with `prlimit`.
+        #[arg(long)]
+        procs: Option<u64>,
         /// Program and arguments, after `--`.
         #[arg(last = true, required = true, num_args = 1..)]
         command: Vec<String>,
