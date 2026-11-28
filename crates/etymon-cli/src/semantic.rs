@@ -60,6 +60,7 @@ pub fn map(
     around: Option<&str>,
     depth: usize,
     direction: &str,
+    html: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
     let repo = discover()?;
@@ -78,24 +79,34 @@ pub fn map(
         .map(|name| focus(&map, name, depth, direction))
         .transpose()?;
 
-    if json_output {
-        let (nodes, edges) = match &focus {
-            Some(focus) => focus.json(),
-            None => full_json(&map),
-        };
-        let mut fields = json!({
-            "revision": commit.to_hex(),
-            "nodes": nodes,
-            "edges": edges,
-            "truncated": false,
-        });
-        if let Some(name) = around {
-            let object = fields.as_object_mut().expect("object");
-            object.insert("focus".to_string(), json!(name));
-            object.insert("depth".to_string(), json!(depth));
-            object.insert("direction".to_string(), json!(direction.as_str()));
+    let (nodes, edges) = match &focus {
+        Some(focus) => focus.json(),
+        None => full_json(&map),
+    };
+    let mut document = json!({
+        "revision": commit.to_hex(),
+        "nodes": nodes,
+        "edges": edges,
+        "truncated": false,
+    });
+    if let Some(name) = around {
+        let object = document.as_object_mut().expect("object");
+        object.insert("focus".to_string(), json!(name));
+        object.insert("depth".to_string(), json!(depth));
+        object.insert("direction".to_string(), json!(direction.as_str()));
+    }
+
+    if let Some(path) = html {
+        if json_output {
+            bail!("--html and --json cannot be combined");
         }
-        json::emit(&json::value("map", fields))?;
+        write_html(path, &document)?;
+        println!("{}", path.display());
+        return Ok(());
+    }
+
+    if json_output {
+        json::emit(&json::value("map", document))?;
         return Ok(());
     }
 
@@ -696,6 +707,229 @@ fn graph(files: &[(String, String, Extract)], tests: &[(String, String, Extract)
             })
         })
         .collect()
+}
+
+const HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>etymon map</title>
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f14; color: #d8e1ea;
+  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+canvas:active { cursor: grabbing; }
+#hud { position: fixed; left: 16px; top: 14px; padding: 10px 12px; border: 1px solid #223041;
+  border-radius: 8px; background: rgba(8, 12, 16, .82); pointer-events: none; }
+h1 { margin: 0 0 4px; font-size: 14px; font-weight: 600; letter-spacing: .02em; }
+#meta { color: #9fb0c0; }
+#hint { margin-top: 6px; color: #6f8194; font-size: 12px; }
+#tip { position: fixed; display: none; padding: 5px 8px; border: 1px solid #2c4054;
+  border-radius: 6px; background: rgba(8, 12, 16, .94); color: #e6edf3; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+<div id="hud">
+  <h1>etymon map</h1>
+  <div id="meta"></div>
+  <div id="hint">drag to rotate &middot; wheel to zoom &middot; hover a symbol &middot; double-click to reset</div>
+</div>
+<div id="tip"></div>
+<script id="graph" type="application/json">__GRAPH__</script>
+<script>
+(() => {
+  const graph = JSON.parse(document.getElementById('graph').textContent);
+  const canvas = document.getElementById('map');
+  const ctx = canvas.getContext('2d');
+  const tip = document.getElementById('tip');
+  const meta = document.getElementById('meta');
+  const symbols = graph.nodes.filter((node) => node.kind === 'symbol' || node.kind === 'test');
+  const ids = new Set(symbols.map((node) => node.id));
+  const edges = graph.edges.filter((edge) =>
+    (edge.kind === 'call' || edge.kind === 'test') && ids.has(edge.from) && ids.has(edge.to));
+  const degree = new Map();
+  for (const edge of edges) {
+    degree.set(edge.from, (degree.get(edge.from) || 0) + 1);
+    degree.set(edge.to, (degree.get(edge.to) || 0) + 1);
+  }
+  function noise(value) {
+    const x = Math.sin(value * 12.9898 + 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  }
+  function hue(text) {
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0) % 360;
+  }
+  const modules = [...new Set(symbols.map((node) => node.module || 'crate'))].sort();
+  const centers = new Map();
+  modules.forEach((module, index) => {
+    if (modules.length === 1) {
+      centers.set(module, { x: 0, y: 0, z: 0 });
+      return;
+    }
+    const y = 1 - (index + 0.5) * 2 / modules.length;
+    const radius = Math.sqrt(Math.max(0, 1 - y * y)) * 0.72;
+    const angle = index * 2.399963229728653;
+    centers.set(module, { x: Math.cos(angle) * radius, y: y * 0.72, z: Math.sin(angle) * radius });
+  });
+  const nodes = symbols.map((node, index) => {
+    const center = centers.get(node.module || 'crate');
+    const spread = modules.length === 1 ? 0.42 : 0.18;
+    const point = {
+      x: center.x + (noise(index * 2) - 0.5) * spread * 2,
+      y: center.y + (noise(index * 2 + 1) - 0.5) * spread * 2,
+      z: center.z + (noise(index * 2 + 2) - 0.5) * spread * 2,
+    };
+    return {
+      ...node,
+      point,
+      color: 'hsl(' + hue(node.module || 'crate') + ' 70% 65%)',
+      degree: degree.get(node.id) || 0,
+    };
+  });
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const links = edges
+    .map((edge) => ({ ...edge, a: byId.get(edge.from), b: byId.get(edge.to) }))
+    .filter((edge) => edge.a && edge.b);
+  meta.textContent = symbols.length + ' symbols \u00b7 ' + links.length + ' calls';
+  if (graph.focus) meta.textContent += ' \u00b7 around ' + graph.focus;
+
+  let yaw = 0.5;
+  let pitch = -0.25;
+  let zoom = 1;
+  let hover = null;
+  let drag = null;
+  let positions = [];
+  function resize() {
+    const scale = devicePixelRatio || 1;
+    canvas.width = innerWidth * scale;
+    canvas.height = innerHeight * scale;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  }
+  addEventListener('resize', resize);
+  resize();
+  function rotate(point) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const x = point.x * cy - point.z * sy;
+    const z = point.x * sy + point.z * cy;
+    return { x, y: point.y * cp - z * sp, z: point.y * sp + z * cp };
+  }
+  function project(point) {
+    const rotated = rotate(point);
+    const distance = 3.2;
+    const fit = nodes.length <= 30 ? 1.8 : (nodes.length <= 150 ? 1.1 : 0.75);
+    const scale = Math.min(innerWidth, innerHeight) * fit * zoom / (distance - rotated.z);
+    return {
+      x: innerWidth / 2 + rotated.x * scale,
+      y: innerHeight / 2 + rotated.y * scale,
+      z: rotated.z,
+    };
+  }
+  function draw() {
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    positions = nodes.map((node) => ({ node, point: project(node.point) }));
+    ctx.lineWidth = 1;
+    for (const link of links) {
+      const a = project(link.a.point);
+      const b = project(link.b.point);
+      const alpha = 0.10 + 0.22 * ((a.z + b.z) / 2 + 1) / 2;
+      ctx.strokeStyle = 'rgba(120,170,210,' + alpha + ')';
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    for (const { node, point } of positions) {
+      const radius = (5 + Math.min(7, node.degree * 0.4)) * (0.75 + 0.35 * (point.z + 1) / 2);
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = node.color;
+      ctx.globalAlpha = 0.65 + 0.35 * (point.z + 1) / 2;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      if (hover === node.id) {
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
+      if (nodes.length <= 40 || hover === node.id || node.degree >= 8 ||
+          (graph.focus && node.name === graph.focus)) {
+        const label = node.name + '  ' + (node.path || '') + (node.line ? ':' + node.line : '');
+        ctx.font = '12px ui-monospace, monospace';
+        const width = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(8,12,16,.82)';
+        ctx.fillRect(point.x + radius + 6, point.y - 9, width + 8, 18);
+        ctx.fillStyle = '#e6edf3';
+        ctx.fillText(label, point.x + radius + 10, point.y + 4);
+      }
+    }
+    if (!drag) yaw += 0.0015;
+    requestAnimationFrame(draw);
+  }
+  canvas.addEventListener('pointerdown', (event) => {
+    drag = { x: event.clientX, y: event.clientY };
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (drag) {
+      yaw += (event.clientX - drag.x) * 0.006;
+      pitch += (event.clientY - drag.y) * 0.006;
+      drag = { x: event.clientX, y: event.clientY };
+    }
+    let best = null;
+    let bestDistance = 14;
+    for (const { node, point } of positions) {
+      const distance = Math.hypot(event.clientX - point.x, event.clientY - point.y);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = node;
+      }
+    }
+    hover = best ? best.id : null;
+    if (best) {
+      tip.style.display = 'block';
+      tip.style.left = (event.clientX + 14) + 'px';
+      tip.style.top = (event.clientY + 14) + 'px';
+      tip.textContent = best.name + ' \u00b7 ' + (best.path || '') +
+        (best.line ? ':' + best.line : '') + ' \u00b7 ' + best.degree + ' calls';
+    } else {
+      tip.style.display = 'none';
+    }
+  });
+  canvas.addEventListener('pointerup', () => { drag = null; });
+  canvas.addEventListener('pointerleave', () => {
+    drag = null;
+    hover = null;
+    tip.style.display = 'none';
+  });
+  canvas.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    zoom *= Math.exp(-event.deltaY * 0.001);
+    zoom = Math.max(0.25, Math.min(8, zoom));
+  }, { passive: false });
+  canvas.addEventListener('dblclick', () => { yaw = 0.5; pitch = -0.25; zoom = 1; });
+  draw();
+})();
+</script>
+</body>
+</html>
+"#;
+
+fn write_html(path: &Path, document: &Value) -> Result<()> {
+    let data = serde_json::to_string(document)?.replace("</", "<\\/");
+    let html = HTML.replacen("__GRAPH__", &data, 1);
+    std::fs::write(path, html).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
 }
 
 /// The module a file stands for, or nothing when it is not part of the crate.

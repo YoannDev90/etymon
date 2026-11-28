@@ -61,6 +61,8 @@ authorization, and `etymon gc` roots.
 - `docs/CODE-MAP.md` describes `etymon map`: the JSON graph and its edge
   confidence. `etymon-codegraph` joins plain extracts and has no repository or
   filesystem dependency; the CLI supplies them through the semantic cache.
+  `--around` focuses a call neighbourhood; `--html` writes a self-contained
+  canvas view with no network dependency.
 - `docs/CAS.md` describes the HTTP object plane, its ranges and resumable uploads.
 - `benches/daemon.sh` measures agents committing at once; `benches/compress.sh`,
   `benches/chunk.sh`, `benches/repack.sh` and `benches/repack-scale.sh` measure

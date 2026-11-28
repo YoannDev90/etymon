@@ -368,6 +368,9 @@ enum Command {
             requires = "around"
         )]
         direction: String,
+        /// Write a self-contained HTML view to this path.
+        #[arg(long, value_name = "PATH")]
+        html: Option<PathBuf>,
     },
     /// Report what changed between two revisions, in symbols.
     SemanticDiff {
@@ -629,7 +632,15 @@ fn run_json(command: Command) -> Result<()> {
             around,
             depth,
             direction,
-        } => semantic::map(&rev, around.as_deref(), depth, &direction, true),
+            html,
+        } => semantic::map(
+            &rev,
+            around.as_deref(),
+            depth,
+            &direction,
+            html.as_deref(),
+            true,
+        ),
         Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, true),
         Command::Review {
             old,
@@ -735,7 +746,15 @@ fn run_human(command: Command) -> Result<()> {
             around,
             depth,
             direction,
-        } => semantic::map(&rev, around.as_deref(), depth, &direction, false),
+            html,
+        } => semantic::map(
+            &rev,
+            around.as_deref(),
+            depth,
+            &direction,
+            html.as_deref(),
+            false,
+        ),
         Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, false),
         Command::Conflicts { ours, theirs, base } => {
             semantic::conflicts(&ours, &theirs, base.as_deref())

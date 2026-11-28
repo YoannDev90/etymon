@@ -71,6 +71,7 @@ wrong edge is worse than no edge.
 etymon map [REVISION]
 etymon map [REVISION] --json
 etymon map --around tokenize --depth 2 --direction callers
+etymon map --around tokenize --depth 2 --html map.html
 ```
 
 `REVISION` defaults to `HEAD`. The human form prints the revision, the crate
@@ -112,6 +113,21 @@ A focused document adds `focus`, `depth` and `direction`, and each node adds
 `truncated` is always false in version 1. A later token budget may set it; the
 field exists now so a client does not need a new version to notice.
 
+## Rendered view
+
+`--html PATH` writes one self-contained file: the graph JSON, the styles and a
+small canvas renderer are in the file, and it loads nothing from the network.
+It is a first rendered view, not a second data model.
+
+The renderer keeps symbol and test nodes, and resolved call and test edges. It
+places modules on a sphere, puts their symbols in a small cloud around each
+module, and rotates the result. Drag rotates, wheel zooms, double-click resets,
+hovering shows the symbol, path and line. A focused document labels its seeds
+and every node in a small graph.
+
+Candidate edges are absent on purpose. A rendered dashed edge to a module would
+suggest a call the builder has not resolved.
+
 ## Building
 
 The builder takes `(path, module, extract)` triples for the library and for the
@@ -128,6 +144,6 @@ builder is unit-tested with hand-written extracts.
 ## Status
 
 Version 1 is the full graph of one revision, as JSON and as a short human
-summary, plus a resolved call neighbourhood through `--around`. Token budgets,
-changed overlays and the rendered viewer are later phases. They change the
-query, not the node and edge model.
+summary, plus a resolved call neighbourhood through `--around` and a first
+self-contained rendered view through `--html`. Token budgets and changed
+overlays are later phases. They change the query, not the node and edge model.

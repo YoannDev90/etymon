@@ -1471,6 +1471,42 @@ fn map_can_focus_on_a_symbol() {
 }
 
 #[test]
+fn map_writes_a_self_contained_html_view() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input)\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let path = root.join("map.html");
+    let output = run(
+        root,
+        &[
+            "map",
+            "--around",
+            "tokenize",
+            "--depth",
+            "1",
+            "--html",
+            path.to_str().expect("utf8"),
+        ],
+    );
+    assert!(output.status.success());
+    let html = fs::read_to_string(&path).expect("html");
+    assert!(html.starts_with("<!doctype html>"), "{html}");
+    assert!(html.contains("<canvas id=\"map\">"), "{html}");
+    assert!(html.contains("\"focus\":\"tokenize\""), "{html}");
+    assert!(!html.contains("https://"), "{html}");
+    assert!(!html.contains("http://"), "{html}");
+}
+
+#[test]
 fn semantic_commands_read_python_and_javascript() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
