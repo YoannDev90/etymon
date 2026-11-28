@@ -51,7 +51,7 @@ pub enum GitHash {
 impl GitHash {
     /// Returns the identifier length in bytes.
     #[must_use]
-    pub const fn len(self) -> usize {
+    pub const fn byte_len(self) -> usize {
         match self {
             Self::Sha1 => GIT_OID_LEN,
             Self::Sha256 => GIT_SHA256_LEN,
@@ -552,7 +552,7 @@ impl Importer<'_> {
     fn import_tree(&mut self, payload: &[u8]) -> Result<Tree, Error> {
         let mut entries = Vec::new();
         let mut pos = 0;
-        let hash_len = self.hash.len();
+        let hash_len = self.hash.byte_len();
         while pos < payload.len() {
             let space = payload[pos..]
                 .iter()
@@ -773,14 +773,14 @@ fn gitlink_oid(git_oid: GitOid) -> Oid {
 
 fn gitlink_git_oid(oid: Oid, hash: GitHash) -> Result<GitOid, Error> {
     let bytes = oid.as_bytes();
-    let len = hash.len();
+    let len = hash.byte_len();
     if bytes[len..].iter().any(|&byte| byte != 0) {
         return Err(Error::Unsupported(format!(
             "a gitlink does not carry a raw Git {}",
             hash.name()
         )));
     }
-    Ok(GitOid::from_raw(&bytes[..len])?)
+    GitOid::from_raw(&bytes[..len])
 }
 
 fn push_git_header(out: &mut Vec<u8>, key: &str, value: &str) {

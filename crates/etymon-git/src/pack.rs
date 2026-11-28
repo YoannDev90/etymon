@@ -107,7 +107,7 @@ impl PackSet {
         let path = self.packs[pack].path.clone();
         let mut file = File::open(&path)?;
         file.seek(SeekFrom::Start(offset))?;
-        let (entry_kind, size, base) = read_entry_header(&mut file, offset, self.hash.len())?;
+        let (entry_kind, size, base) = read_entry_header(&mut file, offset, self.hash.byte_len())?;
         let mut decoder = ZlibDecoder::new(file);
         let mut data = Vec::new();
         decoder.read_to_end(&mut data)?;
@@ -335,7 +335,7 @@ type IndexEntries = Vec<(GitOid, u64)>;
 
 fn read_index(path: &Path, hash: GitHash) -> Result<(IndexEntries, Vec<u8>), Error> {
     let bytes = fs::read(path)?;
-    let hash_len = hash.len();
+    let hash_len = hash.byte_len();
     if bytes.len() < 2 * hash_len + 4 {
         return Err(Error::Malformed(format!(
             "pack index {} is too short",
@@ -359,7 +359,7 @@ fn read_index(path: &Path, hash: GitHash) -> Result<(IndexEntries, Vec<u8>), Err
 }
 
 fn read_index_v1(path: &Path, bytes: &[u8], hash: GitHash) -> Result<IndexEntries, Error> {
-    let hash_len = hash.len();
+    let hash_len = hash.byte_len();
     let count = be_u32(bytes, 255 * 4)? as usize;
     let entry_start: usize = 256 * 4;
     let entry_size = 4usize
@@ -389,7 +389,7 @@ fn read_index_v1(path: &Path, bytes: &[u8], hash: GitHash) -> Result<IndexEntrie
 }
 
 fn read_index_v2(path: &Path, bytes: &[u8], hash: GitHash) -> Result<IndexEntries, Error> {
-    let hash_len = hash.len();
+    let hash_len = hash.byte_len();
     let version = be_u32(bytes, 4)?;
     if version != 2 {
         return Err(Error::Unsupported(format!(
@@ -469,7 +469,7 @@ fn validate_pack(
 ) -> Result<(), Error> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
-    let hash_len = hash.len();
+    let hash_len = hash.byte_len();
     if length < 12 + hash_len as u64 {
         return Err(Error::Malformed(format!(
             "packfile {} is too short",
@@ -498,7 +498,7 @@ fn validate_pack(
     file.seek(SeekFrom::End(-(hash_len as i64)))?;
     let mut trailer = vec![0u8; hash_len];
     file.read_exact(&mut trailer)?;
-    if &trailer != index_checksum {
+    if trailer.as_slice() != index_checksum {
         return Err(Error::Malformed(format!(
             "packfile {} and its index disagree on the pack checksum",
             path.display()
