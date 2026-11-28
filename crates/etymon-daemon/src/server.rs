@@ -37,6 +37,7 @@ pub struct Daemon {
     index: PathBuf,
     policy: Policy,
     rate: RateLimiter,
+    max_frame: usize,
     stopping: bool,
 }
 
@@ -167,6 +168,7 @@ impl Daemon {
             index: repo.index_path(),
             policy,
             rate: RateLimiter::from_env()?,
+            max_frame: frame_limit()?,
             stopping: false,
         })
     }
@@ -472,7 +474,7 @@ impl Daemon {
             }
         };
         let mut reader = BufReader::new(stream);
-        let response = match frame::read_frame(&mut reader) {
+        let response = match frame::read_frame_limit(&mut reader, self.max_frame) {
             Ok(bytes) => match Request::decode(&bytes) {
                 Ok(request) => self.handle_peer(request, peer_uid),
                 Err(error) => Response::Error(error.to_string()),
@@ -489,7 +491,7 @@ impl Daemon {
     pub(crate) fn connection_tls(&mut self, stream: &mut (impl Read + Write)) -> Result<(), Error> {
         let read = {
             let mut reader = BufReader::new(&mut *stream);
-            frame::read_frame(&mut reader)
+            frame::read_frame_limit(&mut reader, self.max_frame)
         };
         let response = match read {
             Ok(bytes) => match Request::decode(&bytes) {
@@ -602,9 +604,37 @@ fn may_write(principal: &Principal) -> bool {
     principal.has(Scope::Append) || principal.is_admin()
 }
 
+fn frame_limit() -> Result<usize, Error> {
+    match std::env::var(etymon_transport::frame::LIMIT_ENV) {
+        Ok(value) => parse_frame_limit(&value),
+        Err(std::env::VarError::NotPresent) => Ok(etymon_transport::frame::DEFAULT_LIMIT),
+        Err(std::env::VarError::NotUnicode(value)) => {
+            Err(Error::FrameLimit(value.to_string_lossy().into_owned()))
+        }
+    }
+}
+
+fn parse_frame_limit(value: &str) -> Result<usize, Error> {
+    value
+        .parse()
+        .map_err(|_| Error::FrameLimit(value.to_string()))
+}
+
 fn now_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_frame_limit;
+
+    #[test]
+    fn a_frame_limit_must_be_a_number() {
+        assert_eq!(parse_frame_limit("1048576").expect("limit"), 1_048_576);
+        assert!(parse_frame_limit("many").is_err());
+        assert!(parse_frame_limit("").is_err());
+    }
 }

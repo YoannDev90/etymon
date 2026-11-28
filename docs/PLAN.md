@@ -453,9 +453,9 @@ headers and gitlinks.
 - **Baselines.** Every result is compared against the previous commit and against
   `git` itself (`hyperfine`). A baseline-free optimization is not an optimization.
 - **Limits.** `ETYMON_MAX_OBJECT_BYTES` (1 GiB default),
-  `ETYMON_MAX_STORE_BYTES` and `ETYMON_MAX_LOG_ENTRY_BYTES` are enforced at the
-  write path; per-agent workspace count is `ETYMON_WORKSPACE_MAX`. Memory per
-  connection is not bounded yet.
+  `ETYMON_MAX_STORE_BYTES`, `ETYMON_MAX_LOG_ENTRY_BYTES` and
+  `ETYMON_MAX_FRAME_BYTES` are enforced at the write or read path; per-agent
+  workspace count is `ETYMON_WORKSPACE_MAX`.
 - **Resources.** Peak RSS (`dhat`, `heaptrack`), logical and physical disk usage
   (physical matters once reflinks are involved), and cold-cache versus warm-cache
   runs.
@@ -602,9 +602,9 @@ caches, sockets and locks are excluded. See `docs/BACKUP.md`.
   artifact. Queries are subcommands with versioned JSON; there is no DSL.
 - One daemon serves one repository: local Unix socket or remote TLS with a bearer
   token. Build caches are per workspace and not shared in v1.
-- A connection is one 16 MiB frame and one request, served serially. Observability
-  is stderr plus `Ping`, `Leader`, `Epoch` and JSON. Linux is the supported
-  platform.
+- A connection is one frame capped by `ETYMON_MAX_FRAME_BYTES` (16 MiB by default)
+  and one request, served serially. Observability is stderr plus `Ping`, `Leader`,
+  `Epoch` and JSON. Linux is the supported platform.
 - Cluster upgrades start with readers because peers refuse another protocol.
   Format-changing upgrades stop all nodes. Fuzzing targets and small corpora are
   checked in; large histories stay in `benches/`.

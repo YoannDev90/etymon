@@ -363,11 +363,11 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Disaster recovery: one repository's durable state is backed up with a
       BLAKE3 manifest and restored file by file; see `docs/BACKUP.md`. Scheduling,
       remote copies and multi-repository snapshots remain deployment work.
-- [x] A connection reads one frame capped at 16 MiB, and the daemon accepts one
-      request per connection serially, so a connection cannot grow without bound.
-      Maximum object and log entry size are enforced with `ETYMON_MAX_OBJECT_BYTES`
-      and `ETYMON_MAX_LOG_ENTRY_BYTES`; a streaming multi-frame connection is not
-      part of v1.
+- [x] A connection reads one frame capped by `ETYMON_MAX_FRAME_BYTES` (16 MiB by
+      default), and the daemon accepts one request per connection serially, so a
+      connection cannot grow without bound. Maximum object and log entry size are
+      enforced with `ETYMON_MAX_OBJECT_BYTES` and `ETYMON_MAX_LOG_ENTRY_BYTES`; a
+      streaming multi-frame connection is not part of v1.
 - [x] Linux is the supported platform. Reflink/overlayfs/btrfs and Unix peer
       credentials are Linux-specific; macOS and Windows would need a copy-only
       backend and another authentication story, and are not promised.

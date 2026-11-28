@@ -58,4 +58,7 @@ pub enum Error {
     /// The request rate limit is not a number.
     #[error("invalid ETYMON_RATE_LIMIT: {0:?}")]
     RateLimit(String),
+    /// The frame limit is not a number.
+    #[error("invalid ETYMON_MAX_FRAME_BYTES: {0:?}")]
+    FrameLimit(String),
 }

@@ -5,8 +5,11 @@
 
 use std::io::{self, BufRead, Write};
 
-/// Largest frame accepted, in bytes.
-const LIMIT: usize = 16 * 1024 * 1024;
+/// Largest frame accepted by default, in bytes.
+pub const DEFAULT_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Environment variable that overrides [`DEFAULT_LIMIT`].
+pub const LIMIT_ENV: &str = "ETYMON_MAX_FRAME_BYTES";
 
 /// Writes one frame.
 pub fn write_frame(stream: &mut impl Write, payload: &[u8]) -> io::Result<()> {
@@ -15,8 +18,13 @@ pub fn write_frame(stream: &mut impl Write, payload: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
-/// Reads one frame.
+/// Reads one frame with the default limit.
 pub fn read_frame(stream: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    read_frame_limit(stream, DEFAULT_LIMIT)
+}
+
+/// Reads one frame, refusing a length above `limit` before allocating it.
+pub fn read_frame_limit(stream: &mut impl BufRead, limit: usize) -> io::Result<Vec<u8>> {
     let mut line = String::new();
     if stream.read_line(&mut line)? == 0 {
         return Err(io::Error::new(
@@ -28,7 +36,7 @@ pub fn read_frame(stream: &mut impl BufRead) -> io::Result<Vec<u8>> {
         .trim()
         .parse()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "frame length is not a number"))?;
-    if length > LIMIT {
+    if length > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "frame is too large",
@@ -44,7 +52,7 @@ pub fn read_frame(stream: &mut impl BufRead) -> io::Result<Vec<u8>> {
 mod tests {
     use std::io::Cursor;
 
-    use super::{read_frame, write_frame};
+    use super::{read_frame, read_frame_limit, write_frame};
 
     #[test]
     fn a_frame_round_trips() {
@@ -58,5 +66,13 @@ mod tests {
     fn an_oversized_frame_is_refused_before_reading_it() {
         let mut reader = Cursor::new(b"999999999\n".to_vec());
         assert!(read_frame(&mut reader).is_err());
+    }
+
+    #[test]
+    fn a_configured_limit_is_applied() {
+        let mut reader = Cursor::new(b"5\nhello".to_vec());
+        assert!(read_frame_limit(&mut reader, 4).is_err());
+        let mut reader = Cursor::new(b"5\nhello".to_vec());
+        assert_eq!(read_frame_limit(&mut reader, 5).expect("read"), b"hello");
     }
 }

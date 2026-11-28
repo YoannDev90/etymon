@@ -155,6 +155,13 @@ say whether a ref, lease or object exists.
 must be set for the daemon and the object plane to accept tokens at all. Without
 it, the local same-uid path still works.
 
+## Request frame limit
+
+`ETYMON_MAX_FRAME_BYTES` caps one control-protocol frame, before it is allocated;
+the default is 16 MiB. The daemon reads one frame per connection and answers it
+before accepting the next connection, so this is also the per-connection memory
+bound. An invalid value stops the daemon.
+
 ## Request rate limit
 
 `ETYMON_RATE_LIMIT` caps requests per second per principal. The count is a fixed
