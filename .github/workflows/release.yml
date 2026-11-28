@@ -39,6 +39,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          stage="etymon-${GITHUB_REF_NAME}-linux-x86_64"
           prerelease=""
           case "$GITHUB_REF_NAME" in
             *-rc.*|*-beta.*|*-alpha.*) prerelease="--prerelease" ;;
