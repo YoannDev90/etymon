@@ -146,10 +146,10 @@ fn exec(id: Option<&str>, command: &[String], options: &ExecOptions) -> Result<(
             "--tmpfs".to_string(),
             "/tmp".to_string(),
             "--bind".to_string(),
-            root,
-            "/workspace".to_string(),
+            root.clone(),
+            root.clone(),
             "--chdir".to_string(),
-            "/workspace".to_string(),
+            root,
             "--".to_string(),
             program.clone(),
         ]);
