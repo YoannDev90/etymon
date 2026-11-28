@@ -329,6 +329,35 @@ fn branch_creates_and_lists() {
     assert!(String::from_utf8_lossy(&moved.stderr).contains("already exists"));
 }
 
+#[test]
+fn branch_contains_lists_the_branches_that_descend_from_a_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "first"]).status.success());
+
+    let first = stdout(&run(root, &["branch"]))
+        .lines()
+        .find_map(|line| line.strip_prefix("main\t").map(str::to_string))
+        .expect("main commit");
+    assert!(run(root, &["branch", "feature"]).status.success());
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    assert!(run(root, &["commit", "-m", "second"]).status.success());
+
+    let both = stdout(&run(root, &["branch", "--contains", &first]));
+    assert!(both.contains("main"), "{both}");
+    assert!(both.contains("feature"), "{both}");
+
+    let only_main = stdout(&run(root, &["branch", "--contains", "main"]));
+    assert!(only_main.contains("main"), "{only_main}");
+    assert!(!only_main.contains("feature"), "{only_main}");
+
+    let json = json_stdout(&run(root, &["--json", "branch", "--contains", &first]));
+    assert_eq!(json["contains"], first);
+    assert_eq!(json["branches"].as_array().map(Vec::len), Some(2));
+}
+
 fn queued_entries(root: &Path) -> usize {
     fs::read_dir(root.join(".etymon/outbox"))
         .map(|entries| {

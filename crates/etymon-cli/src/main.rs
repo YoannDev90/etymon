@@ -261,6 +261,9 @@ enum Command {
         name: Option<String>,
         /// Commit to start from; the branch `HEAD` follows by default.
         start: Option<String>,
+        /// List branches that contain this revision.
+        #[arg(long, conflicts_with_all = ["name", "start"])]
+        contains: Option<String>,
     },
     /// Write a durable snapshot and compact the operation log.
     Snapshot,
@@ -481,7 +484,11 @@ fn run(cli: Cli) -> Result<()> {
 
 fn run_json(command: Command) -> Result<()> {
     match command {
-        Command::Branch { name, start } => history::branch(name.as_deref(), start.as_deref(), true),
+        Command::Branch {
+            name,
+            start,
+            contains,
+        } => history::branch(name.as_deref(), start.as_deref(), contains.as_deref(), true),
         Command::Snapshot => remote::snapshot(true),
         Command::Log { oid, limit } => history::log(oid.as_deref(), limit, true),
         Command::Integrate {
@@ -548,9 +555,16 @@ fn run_human(command: Command) -> Result<()> {
             scopes,
             ttl,
         } => remote::token(principal, scopes, ttl),
-        Command::Branch { name, start } => {
-            history::branch(name.as_deref(), start.as_deref(), false)
-        }
+        Command::Branch {
+            name,
+            start,
+            contains,
+        } => history::branch(
+            name.as_deref(),
+            start.as_deref(),
+            contains.as_deref(),
+            false,
+        ),
         Command::Snapshot => remote::snapshot(false),
         Command::Log { oid, limit } => history::log(oid.as_deref(), limit, false),
         Command::Reflog { reference } => history::reflog(reference.as_deref()),

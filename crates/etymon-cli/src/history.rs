@@ -171,9 +171,51 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool) -> Result<()>
     Ok(())
 }
 
-pub fn branch(name: Option<&str>, start: Option<&str>, json_output: bool) -> Result<()> {
+pub fn branch(
+    name: Option<&str>,
+    start: Option<&str>,
+    contains: Option<&str>,
+    json_output: bool,
+) -> Result<()> {
     let repo = discover()?;
     let mut log = Log::open(repo.log_dir())?;
+
+    if let Some(contains) = contains {
+        let (target, _) = crate::workspace::resolve(&repo, contains)?;
+        let tips: Vec<(String, Oid)> = log
+            .state()
+            .refs
+            .iter()
+            .filter_map(|(ref_name, oid)| {
+                ref_name
+                    .strip_prefix("refs/heads/")
+                    .map(|short| (short.to_string(), *oid))
+            })
+            .collect();
+        let mut all = vec![target];
+        all.extend(tips.iter().map(|(_, oid)| *oid));
+        let graph = repo.commit_graph(&all)?;
+        let branches: Vec<Value> = tips
+            .iter()
+            .filter(|(_, oid)| graph.is_ancestor(target, *oid))
+            .map(|(name, oid)| json!({"name": name, "commit": oid.to_hex()}))
+            .collect();
+        if json_output {
+            json::emit(&json::value(
+                "branch",
+                json!({"branches": branches, "contains": target.to_hex()}),
+            ))?;
+        } else {
+            for branch in &branches {
+                println!(
+                    "{}\t{}",
+                    branch["name"].as_str().unwrap_or(""),
+                    branch["commit"].as_str().unwrap_or("")
+                );
+            }
+        }
+        return Ok(());
+    }
 
     let Some(name) = name else {
         let branches: Vec<Value> = log

@@ -70,6 +70,12 @@ Listing:
 {"branches": [{"name": "main", "commit": "..."}]}
 ```
 
+Listing the branches that contain a revision:
+
+```json
+{"branches": [{"name": "main", "commit": "..."}], "contains": "..."}
+```
+
 Creating or finding an existing branch:
 
 ```json
