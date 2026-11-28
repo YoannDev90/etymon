@@ -437,7 +437,9 @@ checks failover latency, stale epochs and expired leases. Phase 4 has started:
 `etymon-graph` builds a compact CSR commit DAG from a set of tips, assigns
 topological generation numbers, rejects cycles, and answers merge-base and
 ancestry queries. `Repo` caches the graph for the lifetime of a handle and
-rebuilds it when a queried tip is not already present. Phases 3 and 5 to 7 remain
+rebuilds it when a queried tip is not already present. `benches/graph.sh` measures
+the build and the cached query against a fresh object walk; the crossover is the
+second query. Phases 3 and 5 to 7 remain
 as described below.
 
 The scope is still two deliverables: the `etymon` command-line interface and the

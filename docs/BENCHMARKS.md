@@ -38,6 +38,28 @@ Two shapes were measured:
 | Objects | 2.5M | 1.3M |
 | Extract cache | 2.4M | 756K |
 
+## Commit graph
+
+```sh
+benches/graph.sh
+COMMITS=2000 RUNS=20 benches/graph.sh
+```
+
+Measured 2026-11-28, release build, linear history with an empty tree per commit.
+The graph is built once, then queried `RUNS` times. The baseline walks the object
+store from scratch for each query exactly as the old `merge_base` did.
+
+| Commits | Graph build | Cached query | Object-walk query |
+|---|---|---|---|
+| 2 000 | 33.4 ms | 0.062 ms | 26.9 ms |
+| 10 000 | 156.8 ms | 0.280 ms | 136.2 ms |
+
+At 10 000 commits the cached query is 486× faster than the object walk, but the
+build costs about 1.15 object-walk queries. The graph pays from the second query
+onward. The workload is deliberately simple: empty trees keep setup out of the
+measurement, and the merge base is halfway down a linear history, so no tree or
+blob is read by either side.
+
 ## Workspace materialization
 
 Measured 2026-11-27 on one ext4 volume (`/dev/nvme0n2`), release build, 204 files

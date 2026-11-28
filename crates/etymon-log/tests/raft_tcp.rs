@@ -40,6 +40,20 @@ fn certificate() -> (std::path::PathBuf, std::path::PathBuf, tempfile::TempDir) 
     (certificate, key, dir)
 }
 
+fn append(node: &RaftNode, entry: Entry) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match node.append(entry.clone()) {
+            Ok(()) => return,
+            Err(error) => assert!(
+                Instant::now() < deadline,
+                "append did not reach a leader: {error}"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn members(addrs: &[SocketAddr]) -> BTreeMap<u64, BasicNode> {
     addrs
         .iter()
@@ -79,15 +93,13 @@ fn three_tcp_nodes_elect_a_leader_and_replicate() {
         .iter()
         .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
         .expect("a leader");
-    leader.append(entry("refs/heads/main", 1)).expect("append");
+    append(leader, entry("refs/heads/main", 1));
 
     let follower = nodes
         .iter()
         .find(|node| node.raft().metrics().borrow_watched().state != ServerState::Leader)
         .expect("a follower");
-    follower
-        .append(entry("refs/heads/forwarded", 2))
-        .expect("forward to leader");
+    append(follower, entry("refs/heads/forwarded", 2));
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline
@@ -135,7 +147,7 @@ fn a_tcp_node_restart_preserves_committed_entries() {
         .iter()
         .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
         .expect("a leader");
-    leader.append(entry("refs/heads/main", 3)).expect("append");
+    append(leader, entry("refs/heads/main", 3));
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline

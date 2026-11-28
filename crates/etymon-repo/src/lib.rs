@@ -215,7 +215,7 @@ pub struct Repo {
     root: PathBuf,
     header: RepoHeader,
     objects: ObjectDb,
-    graph: Arc<Mutex<Option<CommitGraph>>>,
+    graph: Arc<Mutex<Option<Arc<CommitGraph>>>>,
 }
 
 impl Repo {
@@ -417,16 +417,18 @@ impl Repo {
     /// The cache is shared by clones of this handle and grows only when a tip
     /// is not already present. A commit created after the graph was built makes
     /// the next call rebuild it.
-    pub fn commit_graph(&self, tips: &[Oid]) -> Result<CommitGraph, Error> {
+    pub fn commit_graph(&self, tips: &[Oid]) -> Result<Arc<CommitGraph>, Error> {
         let mut cache = self.graph.lock().expect("commit graph cache");
         if let Some(graph) = cache.as_ref()
             && tips.iter().all(|tip| graph.contains(*tip))
         {
-            return Ok(graph.clone());
+            return Ok(Arc::clone(graph));
         }
-        let graph = CommitGraph::build(self, tips.iter().copied())
-            .map_err(|error| Error::Graph(error.to_string()))?;
-        *cache = Some(graph.clone());
+        let graph = Arc::new(
+            CommitGraph::build(self, tips.iter().copied())
+                .map_err(|error| Error::Graph(error.to_string()))?,
+        );
+        *cache = Some(Arc::clone(&graph));
         Ok(graph)
     }
 
