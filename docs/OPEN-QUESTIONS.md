@@ -248,16 +248,19 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 6. Semantic layer
 
-- [ ] Language order: Rust only first? Which extractor — `syn`, `ra_ap_*`, or
-      `tree-sitter`?
+- [x] Language order and extractor: tree-sitter, with a data-driven grammar
+      registry. Built-in coverage is Rust, Python, JavaScript, TypeScript/TSX, Go,
+      Java, C, C++, C#, Ruby, PHP, Bash, Lua, Swift, Scala, Zig, Elixir, Haskell,
+      Dart and Kotlin; another grammar is one `Language` value.
 - [ ] How is certainty (certain versus probable) represented and consumed by
       queries?
 - [ ] What makes two symbols "the same" across versions: qualified name,
       structural hash, or both?
 - [ ] Impact analysis semantics: transitive depth, test roots, tolerated
       false-positive rate.
-- [ ] Cache key: is `(extractor_id, extractor_version, blob_oid)` enough, or does
-      configuration belong in the key too?
+- [x] Cache key: language, extractor version and blob OID. The cache directory is
+      `.etymon/semantic/<language>-v<version>/<oid>`; version is bumped when an
+      extractor or grammar query changes its answer.
 - [ ] Where does the semantic index live: CAS artifacts, a separate store, or
       both?
 - [ ] Query surface: subcommands, a query DSL, or something SQL-like?

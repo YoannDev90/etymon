@@ -1333,6 +1333,45 @@ fn callers_and_impact_walk_the_call_graph() {
 }
 
 #[test]
+fn semantic_commands_read_python_and_javascript() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/tokenize.py"),
+        b"def tokenize(text):\n    return text.split()\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/parse.py"),
+        b"from tokenize import tokenize\n\ndef parse(text):\n    return tokenize(text)\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/render.js"),
+        b"import { parse } from './parse';\n\nexport function render(text) {\n    return parse(text);\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "polyglot"]).status.success());
+
+    let symbols = stdout(&run(root, &["symbols", "src/tokenize.py"]));
+    assert!(
+        symbols.contains("function") && symbols.contains("tokenize"),
+        "{symbols}"
+    );
+
+    let callers = stdout(&run(root, &["callers", "tokenize"]));
+    assert!(callers.contains("parse"), "{callers}");
+    assert!(callers.contains("src/parse.py"), "{callers}");
+
+    let impact = stdout(&run(root, &["impact", "tokenize"]));
+    assert!(impact.contains("parse"), "{impact}");
+    assert!(impact.contains("render"), "{impact}");
+}
+
+#[test]
 fn a_call_inside_a_macro_is_not_seen() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

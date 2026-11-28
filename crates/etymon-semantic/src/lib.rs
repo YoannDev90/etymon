@@ -5,8 +5,9 @@
 //! merges and checks out like any other. What the extractors buy is the ability to
 //! say "this function moved" instead of "these lines changed".
 //!
-//! Extracts are cached by blob identifier, which makes them impossible to
-//! invalidate wrongly: the key is the hash of the content it describes.
+//! Extracts are cached by blob identifier, language and extractor version. The
+//! blob hash makes a stale answer impossible: a changed file is a different key,
+//! so an old entry is another entry, never a wrong one.
 
 pub mod cache;
 pub mod compare;
@@ -16,6 +17,8 @@ pub mod extractor;
 pub mod rust;
 pub mod similarity;
 pub mod symbol;
+mod tokens;
+pub mod tree;
 
 pub use cache::Cache;
 pub use compare::{Change, Symbols, compare};
@@ -24,6 +27,7 @@ pub use diff::{DiffLine, body_diff, body_of};
 pub use extractor::SemanticExtractor;
 pub use rust::Rust;
 pub use symbol::{Call, Extract, Import, Kind, Link, Symbol};
+pub use tree::{Extractor, Language, TreeSitter, for_path};
 
 /// Errors from extraction and its cache.
 #[derive(Debug, thiserror::Error)]

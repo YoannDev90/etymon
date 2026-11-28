@@ -16,11 +16,54 @@ method    Parser::new                             6-8
 function  walk                                   11-13
 ```
 
-Names are qualified by the enclosing `impl`, `trait` or `mod`, so `Parser::new`
+Names are qualified by the enclosing type, trait or module, so `Parser::new`
 and a free `new` are told apart.
 
-Rust is read with tree-sitter, which gives a real tree rather than a regular
-expression, and leaves the door open for other languages.
+## Languages
+
+Every language is read with tree-sitter. A grammar ships a `tags.scm` query that
+names its declarations; `etymon-semantic` runs that query, then walks the tree for
+calls and imports. The generic reader is in `tree.rs`; Rust keeps a hand-written
+refinement because `impl` scopes are part of the language.
+
+The built-in grammars are:
+
+| Language | Extensions |
+| --- | --- |
+| Rust | `rs` |
+| Python | `py`, `pyi` |
+| JavaScript | `js`, `jsx`, `mjs`, `cjs` |
+| TypeScript | `ts`, `mts`, `cts`, `tsx` |
+| Go | `go` |
+| Java | `java` |
+| C | `c`, `h` |
+| C++ | `cc`, `cpp`, `cxx`, `hh`, `hpp`, `hxx` |
+| C# | `cs` |
+| Ruby | `rb` |
+| PHP | `php` |
+| Bash | `sh`, `bash` |
+| Lua | `lua` |
+| Swift | `swift` |
+| Scala | `scala`, `sc` |
+| Zig | `zig` |
+| Elixir | `ex`, `exs` |
+| Haskell | `hs`, `lhs` |
+| Dart | `dart` |
+| Kotlin | `kt`, `kts` |
+
+A grammar outside this list needs one [`Language`](https://docs.rs/etymon-semantic)
+value, not a new extractor: name, extensions, grammar function, and optionally its
+`TAGS_QUERY` and fallback declarations. `for_path` then selects it by extension.
+The fallback list carries the declarations a grammar's tags query does not name,
+such as Zig functions and Scala values.
+
+Extraction is deliberately syntactic. A same-file call is a link only when the
+callee resolves to a symbol in the file; an imported bare name becomes a candidate
+that the repository pass may resolve. Member calls through a variable are not
+guessed. Imports are parsed for the common forms of Python, JavaScript,
+TypeScript, Java, C, C++, C#, Ruby, PHP, Go, Swift, Scala, Haskell, Dart, Kotlin
+and Elixir; other grammars still produce symbols and same-file links, and can grow
+import handling without changing the cache.
 
 ## The fingerprint
 
@@ -52,7 +95,9 @@ every other getter.
 
 ## The cache
 
-Extracts are stored under `.etymon/semantic/<oid>`, keyed by the blob identifier.
+Extracts are stored under `.etymon/semantic/<language>-v<version>/<oid>`, keyed
+by the blob identifier. The language separates bytes read two ways, and the
+extractor version means a grammar upgrade cannot reuse an old answer.
 
 Nothing has to invalidate them: the key is the hash of the content the extract
 describes. A changed file is a different blob, so it is a different key, so the

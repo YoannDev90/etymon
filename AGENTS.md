@@ -168,6 +168,17 @@ authorization, and `etymon gc` roots.
 - Extraction is per blob and pure; anything that needs another file (an import, a
   module path) happens at query time in the CLI. A per-blob cache must never hold
   an answer that depends on a file it has not read.
+- Semantic extraction is generic: `etymon-semantic::tree::Language` is data (name,
+  extensions, grammar function, `tags.scm`, wrappers, fallbacks) and `for_path`
+  picks it; Rust keeps its own extractor for `impl` scopes. Built-ins cover Rust,
+  Python, JavaScript, TypeScript/TSX, Go, Java, C, C++, C#, Ruby, PHP, Bash, Lua,
+  Swift, Scala, Zig, Elixir, Haskell, Dart and Kotlin. `tags.scm` defines
+  declarations, the generic walk finds calls and imports; a grammar without tags can use fallbacks.
+  Imports are parsed for Python, JS/TS, Java, C/C++, C#, Ruby, PHP, Go, Swift,
+  Scala, Haskell, Dart, Kotlin and Elixir; elsewhere symbols and same-file links
+  still work. The cache is
+  `.etymon/semantic/<language>-v<extractor_version>/<blob oid>`: bump
+  `SemanticExtractor::version` when a query or grammar changes its answer.
 - Golden vectors are checked in. An encoding change must update them in the same
   commit, and the diff is the review.
 - Raft peers speak TCP. `ETYMON_RAFT_PEERS` (`id@host:port,...`),

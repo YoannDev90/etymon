@@ -16,7 +16,7 @@ use etymon_review::{
     terminal_size,
 };
 use etymon_semantic::{
-    Cache, Change, Extract, Rust, SemanticExtractor, Symbol, Symbols, Verdict, body_of,
+    Cache, Change, Extract, SemanticExtractor, Symbol, Symbols, Verdict, body_of, for_path,
 };
 use serde_json::{Value, json};
 
@@ -35,10 +35,9 @@ struct Edge {
 
 /// Lists the symbols a source file declares.
 pub fn symbols(path: &Path) -> Result<()> {
-    let extractor = Rust;
-    if !extractor.supports(path) {
+    let Some(extractor) = for_path(path) else {
         bail!("no extractor for {}", path.display());
-    }
+    };
 
     let source = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let extract = extractor.extract(&source)?;
@@ -308,7 +307,6 @@ fn collect_files(
         _ => bail!("{commit} is not a commit"),
     };
 
-    let extractor = Rust;
     let mut files = Vec::new();
 
     for (path, (blob, _)) in flatten(tree, repo.objects())? {
@@ -318,14 +316,14 @@ fn collect_files(
             continue;
         }
         let path = String::from_utf8_lossy(&path).into_owned();
+        let Some(extractor) = for_path(Path::new(&path)) else {
+            continue;
+        };
         let Some(module) = module_of(&path) else {
             continue;
         };
-        if !extractor.supports(Path::new(&path)) {
-            continue;
-        }
 
-        let extract = match cache.get(blob) {
+        let extract = match cache.get(blob, extractor.language(), extractor.version()) {
             Some(extract) => extract,
             None => {
                 let source = repo.objects().read_blob(blob)?;
@@ -333,7 +331,7 @@ fn collect_files(
                 let Ok(extract) = extractor.extract(&source) else {
                     continue;
                 };
-                cache.put(blob, &extract)?;
+                cache.put(blob, extractor.version(), &extract)?;
                 extract
             }
         };
@@ -489,10 +487,11 @@ fn collect_tests(
 
 fn test_module_of(path: &str) -> Option<String> {
     let path = path.strip_prefix("./").unwrap_or(path);
-    let rest = path.strip_prefix("tests/")?.strip_suffix(".rs")?;
+    let rest = path.strip_prefix("tests/")?;
+    let rest = rest.rsplit_once('.').map_or(rest, |(stem, _)| stem);
     let mut parts: Vec<&str> = rest.split('/').collect();
     let stem = parts.pop()?;
-    if !matches!(stem, "lib" | "main" | "mod") {
+    if !matches!(stem, "lib" | "main" | "mod" | "__init__" | "index") {
         parts.push(stem);
     }
     Some(if parts.is_empty() {
@@ -509,9 +508,11 @@ fn module_of(path: &str) -> Option<String> {
             return None;
         }
     }
+    for_path(Path::new(path))?;
 
-    let mut segments: Vec<&str> = path.split('/').collect();
-    let stem = segments.pop()?.strip_suffix(".rs")?;
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let mut segments: Vec<&str> = stem.split('/').collect();
+    let stem = segments.pop()?;
 
     let mut parts: Vec<String> = segments
         .into_iter()
@@ -519,7 +520,7 @@ fn module_of(path: &str) -> Option<String> {
         .map(str::to_string)
         .collect();
 
-    if !matches!(stem, "lib" | "main" | "mod") {
+    if !matches!(stem, "lib" | "main" | "mod" | "__init__" | "index") {
         parts.push(stem.to_string());
     }
 

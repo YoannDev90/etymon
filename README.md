@@ -40,13 +40,14 @@ sharing of derived intelligence.
 ## Documentation
 
 - [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
+- [docs/SEMANTIC.md](docs/SEMANTIC.md) — extraction, symbols, call graph and cache.
 - [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.
 - [docs/RELEASE.md](docs/RELEASE.md) — format-3 compatibility, migration and limits.
 
 ## Status
 
 Early, and working: object store, atomic log, daemon, workspaces, semantic diff and
-a review screen.
+call graph across 20 languages, and a review screen.
 
 ## License
 

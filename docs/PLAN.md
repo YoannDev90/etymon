@@ -354,8 +354,13 @@ the project. It is deliberately late.
 
 - **`SemanticExtractor` trait.** `extract(path, content) -> Result<Document, Error>`,
   registered by file type or content sniffing. Results are cached under
-  `(extractor_id, extractor_version, blob_oid)`. The version component is not
+  `(language, extractor_version, blob_oid)`. The version component is not
   optional: without it, upgrading a parser silently poisons the cache.
+- **Many languages, one reader.** Tree-sitter grammars are registered as data:
+  name, extensions, grammar function, tags query and fallback declarations. The
+  built-in set covers Rust, Python, JavaScript, TypeScript/TSX, Go, Java, C, C++,
+  C#, Ruby, PHP, Bash, Lua, Swift, Scala, Zig, Elixir, Haskell, Dart and Kotlin.
+  Adding another grammar does not change the extractor or the cache format.
 - **Incremental extraction.** A tree's semantic summary is derived from its
   children, so it is cached by tree object ID and recomputed only for the files
   that changed between two revisions.
@@ -524,7 +529,9 @@ commit, lives in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 - A graphical interface. The project ships a command-line tool and a daemon; the
   review TUI comes later.
 - Semantic three-way merge.
-- Multi-language semantic extraction before Rust is excellent.
+- Compiler-grade resolution for every language. The tree-sitter layer is
+  syntactic; certain edges come from same-file symbols, imports and repository
+  resolution, not from a type checker.
 
 ## License
 

@@ -267,7 +267,9 @@ every query pays to parse and fingerprint every file of both revisions.
 
 **Cold cost is parsing.** 0.5 ms per file on the synthetic shape, 1.4 ms on real
 code, and it is tree-sitter doing the work. That is the floor for any query that
-touches a revision the cache has never seen.
+touches a revision the cache has never seen. The semantic numbers use the Rust
+extractor; the generic grammars parse the same way but their per-language cost is
+not measured separately yet.
 
 **Graph queries are cheap once extracted.** `callers` and `impact` cost the same as
 a warm `semantic-diff` minus the comparison, which is to say almost nothing. The

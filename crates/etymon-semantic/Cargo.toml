@@ -12,7 +12,27 @@ authors.workspace = true
 etymon-core = { path = "../etymon-core", version = "0.0.0" }
 blake3 = { workspace = true }
 tree-sitter = "0.25"
+tree-sitter-bash = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-c-sharp = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-dart = "0.3"
+tree-sitter-elixir = "0.3"
+tree-sitter-go = "0.25"
+tree-sitter-haskell = "0.24"
+tree-sitter-java = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-lua = "0.5"
+tree-sitter-php = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-ruby = "0.23"
 tree-sitter-rust = "0.24"
+tree-sitter-scala = "0.26"
+tree-sitter-swift = "0.7"
+tree-sitter-typescript = "0.23"
+tree-sitter-zig = "1.1"
+
 thiserror = { workspace = true }
 
 [dev-dependencies]
