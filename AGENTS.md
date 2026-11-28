@@ -362,9 +362,13 @@ authorization, and `etymon gc` roots.
 
 ## Git bridge
 
-- `etymon-git` now imports and exports loose SHA-1 Git objects and refs. It is
-  one-shot: import requires an empty Etymon repository, and export requires a
-  target that is absent or an empty Git repository.
+- `etymon-git` imports loose and packed SHA-1 Git objects and exports loose
+  objects and refs. It is one-shot: import requires an empty Etymon repository,
+  and export requires a target that is absent or an empty Git repository.
+- Import reads pack index v1/v2 and PACK v2/v3, resolves `OFS_DELTA` and
+  `REF_DELTA` chains across local packs and loose bases, and verifies the
+  reconstructed object id. Alternates are not followed. Export never writes a
+  packfile; Git packs the loose objects afterwards.
 - Import translates Git objects into Etymon objects and appends a single
   `ref.updated` log entry; it never writes a commit into the log directly. Export
   rebuilds Git bytes from Etymon objects, so there is no side table to keep in
@@ -376,7 +380,7 @@ authorization, and `etymon gc` roots.
   Git SHA-1 in the first 20 bytes of the Etymon tree entry (rest zero); export
   reads it back. A gitlink created by Etymon itself has no raw Git SHA-1 and is
   refused on export.
-- Packfiles, SHA-256, LFS expansion, submodule fetching and incremental import are
-  not implemented. They are reported as unsupported, never guessed.
+- SHA-256, alternates, LFS expansion, submodule fetching and incremental import
+  are not implemented. They are reported as unsupported, never guessed.
 - `docs/GIT.md` has the exact scope and fidelity limits. The round-trip suite is
   `cargo test -p etymon-git`; it shells out to the real `git`.

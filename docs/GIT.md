@@ -14,7 +14,8 @@ export(import(repo)) reproduces every reachable object id of the source reposito
 
 It covers:
 
-- loose objects: blob, tree, commit and annotated tag;
+- loose and packed objects: blob, tree, commit and annotated tag;
+- pack index v1 and v2, PACK v2 and v3, and `OFS_DELTA`/`REF_DELTA` chains;
 - SHA-1 object identifiers;
 - file, executable, symlink, subtree and gitlink modes;
 - refs under `refs/`, plus `packed-refs` and symbolic refs (resolved to their
@@ -25,14 +26,16 @@ It covers:
 
 It does not cover:
 
-- packfiles and their `ofs`/`ref` deltas;
 - SHA-256 repositories;
+- alternate object stores: a base that only exists in `objects/info/alternates`
+  is missing, not silently fetched;
 - incremental or resumable import;
 - LFS pointer expansion, submodule fetching, grafts and replace semantics;
 - export to a packfile.
 
-Those are refused or reported, never guessed. The command exits with an error if
-no ref could be imported, which is what happens when all objects are packed.
+Those are refused or reported, never guessed. A ref whose object cannot be
+resolved from a loose object or a local pack is listed in the report; the command
+exits with an error when no ref could be imported.
 
 ## Import
 
@@ -43,6 +46,13 @@ etymon git import /path/to/git-worktree
 The target Etymon repository must be empty. The bridge walks every ref, imports
 the reachable objects into the Etymon object store, then appends one log entry
 containing the `ref.updated` operations. `HEAD` is written after the entry.
+
+Objects come from loose files first. When a loose file is absent, the bridge
+reads `objects/pack/*.idx`, finds the offset, inflates the PACK entry and follows
+`OFS_DELTA` and `REF_DELTA` bases. Deltas may chain and may cross packs; a base
+may also be loose. The reconstructed object is hashed and must match the id the
+index and the tree or commit named. The index checksum and the pack trailer are
+checked when the index is loaded.
 
 Gitlinks are preserved without fetching the submodule: the Git SHA-1 is stored in
 the first 20 bytes of the Etymon tree entry's identifier, with the rest zero.
@@ -87,9 +97,11 @@ Both commands accept `--json`. The human report is one line followed by
 
 `crates/etymon-git/tests/roundtrip.rs` uses the real `git` command to build:
 a repository with a nested tree, an executable, a symlink and an annotated tag;
-a merge commit and a gitlink; and a commit with an unknown header. It imports
-each one, exports it, compares every reachable object id and ref, and runs
-`git fsck --full` on the export. A SHA-256 repository is checked to be refused.
+a merge commit and a gitlink; a commit with an unknown header; and packed
+repositories with `OFS_DELTA`, `REF_DELTA`, a v1 pack index and a mix of loose
+and packed objects. It imports each one, exports it, compares every reachable
+object id and ref, and runs `git fsck --full` on the export. A SHA-256 repository
+is checked to be refused.
 
 The CLI test `git_import_and_export_round_trip` runs the same path through the
 `etymon` binary.

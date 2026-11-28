@@ -407,9 +407,9 @@ ground truth, "better than Git" is an unfalsifiable claim.
 Import and export are supported features, not test scaffolding: they are the
 migration path, and the way a human can review work with existing tools.
 
-- **Import.** The first slice is implemented for loose objects, `packed-refs` and
-  symbolic refs, translated into Etymon objects; packfiles with `ofs` and `ref`
-  deltas remain. The Git index is not imported: Etymon has no staging area.
+- **Import.** Implemented for loose objects, pack index v1/v2, PACK v2/v3 with
+  `ofs` and `ref` deltas, `packed-refs` and symbolic refs, translated into Etymon
+  objects. The Git index is not imported: Etymon has no staging area.
 - **Export.** Implemented for loose objects into a new or empty Git repository;
   Etymon history is rebuilt with SHA-1 object identifiers and a minimal `HEAD`,
   refs and config. Git packs the result.
@@ -424,9 +424,9 @@ migration path, and the way a human can review work with existing tools.
   SHA-1 in the Etymon tree entry; export reads it back exactly.
 
 *First-slice exit criterion:* `export(import(repo))` reproduces every reachable
-object ID of the source repository for loose-object SHA-1 repositories, including
-merge commits, annotated tags, unknown headers and gitlinks. The full criterion
-still requires packfiles and SHA-256.
+object ID of the source repository for SHA-1 repositories, whether objects are
+loose or packed, including merge commits, annotated tags, unknown headers and
+gitlinks. The full criterion still requires SHA-256.
 
 ### Phase 7 — Measurement, benchmarks, and iteration
 
@@ -493,9 +493,10 @@ second query. Format 3 stores large objects in a zstd envelope, may chunk blobs 
 more, and may use a versioned dictionary; `benches/compress.sh`,
 `benches/chunk.sh` and `benches/repack.sh` measure the representation, the chunk
 reuse and the recompression. Phase 5 remains as described below. Phase 6 has its first slice implemented:
-`etymon git import` and `etymon git export` handle loose SHA-1 objects, refs,
-`HEAD`, annotated tags, merge commits and gitlinks, with an explicit fidelity
-report; packfiles, SHA-256 and incremental import remain.
+`etymon git import` and `etymon git export` handle loose and packed SHA-1
+objects, pack index v1/v2, `OFS_DELTA`/`REF_DELTA` chains, refs, `HEAD`,
+annotated tags, merge commits and gitlinks, with an explicit fidelity report;
+SHA-256, alternates and incremental import remain.
 
 Phase 3 is implemented: copy, overlayfs and btrfs materialisation, the stat
 cache, disposable overlays, workspace cleanup and limits, a hundred concurrent

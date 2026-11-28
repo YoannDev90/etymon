@@ -3411,6 +3411,7 @@ fn git_import_and_export_round_trip() {
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "base"]);
     git(&["tag", "-a", "v1", "-m", "tag"]);
+    git(&["gc", "--prune=now"]);
 
     let etymon = tempfile::tempdir().expect("tempdir");
     assert!(run(etymon.path(), &["init"]).status.success());

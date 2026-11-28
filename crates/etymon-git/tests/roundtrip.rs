@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use etymon_git::{export, import};
@@ -67,6 +68,47 @@ fn write(dir: &std::path::Path, path: &str, bytes: &[u8]) {
     fs::write(path, bytes).expect("write");
 }
 
+fn only_pack_index(dir: &Path) -> PathBuf {
+    let pack = dir.join(".git/objects/pack");
+    let mut indexes = fs::read_dir(&pack)
+        .expect("read pack directory")
+        .map(|entry| entry.expect("pack entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "idx"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        indexes.len(),
+        1,
+        "expected one pack index in {}",
+        pack.display()
+    );
+    indexes.remove(0)
+}
+
+fn assert_pack_has_delta(dir: &Path) {
+    let index = only_pack_index(dir);
+    let listing = git(
+        dir,
+        &["verify-pack", "-v", index.to_str().expect("index path")],
+    );
+    assert!(listing.contains("chain length"), "no delta in {listing}");
+}
+
+fn write_large_file(dir: &Path, replacement: &str) {
+    let mut text = String::new();
+    for line in 0..5000 {
+        if line == 10 {
+            text.push_str(replacement);
+        } else if line == 4000 {
+            text.push_str("another change\n");
+        } else {
+            text.push_str(&format!(
+                "line {line:05} repeated text for delta compression\n"
+            ));
+        }
+    }
+    write(dir, "big.txt", text.as_bytes());
+}
+
 fn object_set(dir: &std::path::Path) -> BTreeSet<String> {
     git(dir, &["rev-list", "--objects", "--all"])
         .lines()
@@ -105,8 +147,8 @@ fn import_export_round_trips_a_git_repository() {
     );
     git(source.path(), &["add", "."]);
     git(source.path(), &["commit", "-q", "-m", "second"]);
-    // The refs are packed; the objects stay loose, so both ref readers are exercised.
-    git(source.path(), &["pack-refs", "--all", "--prune"]);
+    // Both refs and objects are packed; import must read the index and packfile.
+    git(source.path(), &["gc", "--prune=now"]);
 
     let etymon_dir = tempdir().expect("etymon");
     let repo = Repo::init(etymon_dir.path()).expect("init etymon");
@@ -363,4 +405,142 @@ fn export_can_fill_an_empty_bare_repository() {
         ref_value(destination.path(), "refs/heads/main")
     );
     git(destination.path(), &["fsck", "--full", "--no-progress"]);
+}
+
+#[test]
+fn packed_ofs_deltas_round_trip() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write_large_file(source.path(), "line 00010 first version\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    write_large_file(source.path(), "line 00010 changed version\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "edit"]);
+    git(
+        source.path(),
+        &["repack", "-adf", "--depth=50", "--window=50"],
+    );
+    assert!(git(source.path(), &["count-objects", "-v"]).contains("count: 0"));
+    assert_pack_has_delta(source.path());
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import packed objects");
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+    assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn packed_ref_deltas_round_trip() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write_large_file(source.path(), "line 00010 first version\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    write_large_file(source.path(), "line 00010 changed version\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "edit"]);
+
+    let objects = git(source.path(), &["rev-list", "--objects", "--all"]);
+    let base = source.path().join(".git/objects/pack/pack");
+    git_with_input(
+        source.path(),
+        &[
+            "pack-objects",
+            "--no-delta-base-offset",
+            "--depth=50",
+            "--window=50",
+            base.to_str().expect("pack base"),
+        ],
+        &objects,
+    );
+    git(source.path(), &["prune-packed"]);
+    assert!(git(source.path(), &["count-objects", "-v"]).contains("count: 0"));
+    assert_pack_has_delta(source.path());
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import ref-delta pack");
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+    assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn pack_index_v1_round_trips() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write_large_file(source.path(), "line 00010 first version\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    write_large_file(source.path(), "line 00010 changed version\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "edit"]);
+
+    let objects = git(source.path(), &["rev-list", "--objects", "--all"]);
+    let base = source.path().join(".git/objects/pack/pack");
+    git_with_input(
+        source.path(),
+        &[
+            "pack-objects",
+            "--index-version=1",
+            "--no-delta-base-offset",
+            "--depth=50",
+            "--window=50",
+            base.to_str().expect("pack base"),
+        ],
+        &objects,
+    );
+    git(source.path(), &["prune-packed"]);
+    assert!(git(source.path(), &["count-objects", "-v"]).contains("count: 0"));
+    let index = only_pack_index(source.path());
+    let bytes = fs::read(&index).expect("read index");
+    assert!(
+        !bytes.starts_with(&[0xff, 0x74, 0x4f, 0x63]),
+        "expected a v1 index"
+    );
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import v1 index");
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+    assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn loose_and_packed_objects_mix() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "base.txt", b"packed base\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "packed base"]);
+    git(source.path(), &["gc", "--prune=now"]);
+    assert!(git(source.path(), &["count-objects", "-v"]).contains("count: 0"));
+
+    write(source.path(), "later.txt", b"loose later\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "loose later"]);
+    let loose = git(source.path(), &["count-objects", "-v"]);
+    assert!(
+        !loose.contains("count: 0"),
+        "expected a loose object: {loose}"
+    );
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import mixed store");
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+    assert_eq!(object_set(source.path()), object_set(&destination));
 }

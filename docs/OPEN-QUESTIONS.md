@@ -309,7 +309,8 @@ are all closed; what remains is design detail to settle as the code lands.
 ## 9. Git bridge
 
 - [x] Scope: the first slice imports file, executable, symlink, subtree and
-      gitlink modes, refs, `packed-refs`, symbolic refs and `HEAD`. A gitlink keeps
+      gitlink modes, loose objects and packfiles (index v1/v2, PACK v2/v3,
+      `ofs`/`ref` deltas), refs, `packed-refs`, symbolic refs and `HEAD`. A gitlink keeps
       the raw Git SHA-1 and is not fetched; LFS pointers stay blobs; notes, replace
       refs and remote refs are ordinary refs when their names pass Etymon's grammar.
       Submodule content, grafts and worktree-specific state are not migrated.

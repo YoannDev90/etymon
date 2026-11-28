@@ -1,10 +1,12 @@
 //! Import and export bridge to Git repositories.
 //!
-//! This first slice reads and writes loose objects and refs with SHA-1 object
-//! identifiers. A Git object is translated into its Etymon peer; export rebuilds
-//! the Git bytes from the Etymon object, so an imported repository round-trips
-//! without a side table. Packfiles, SHA-256 repositories and incremental import
-//! are reported as unsupported rather than guessed at.
+//! This bridge reads loose objects and packfiles and writes loose objects with
+//! SHA-1 object identifiers. A Git object is translated into its Etymon peer;
+//! export rebuilds the Git bytes from the Etymon object, so an imported
+//! repository round-trips without a side table. SHA-256 repositories and
+//! incremental import are reported as unsupported rather than guessed at.
+
+mod pack;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -26,6 +28,8 @@ use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use sha1::{Digest, Sha1};
+
+use pack::PackSet;
 
 /// Length of a SHA-1 Git object identifier.
 pub const GIT_OID_LEN: usize = 20;
@@ -51,8 +55,8 @@ pub enum Error {
     /// A Git object is malformed.
     #[error("malformed Git object: {0}")]
     Malformed(String),
-    /// A Git object is referenced but not present as a loose object.
-    #[error("Git object {0} is missing from the loose object store")]
+    /// A Git object is referenced but absent from the object store.
+    #[error("Git object {0} is missing from the object store")]
     MissingObject(String),
     /// The source uses a feature this slice does not implement.
     #[error("unsupported Git feature: {0}")]
@@ -152,7 +156,7 @@ impl Report {
     }
 }
 
-/// Imports every loose Git object reachable from a ref into `repo`.
+/// Imports every Git object reachable from a ref into `repo`.
 ///
 /// `worktree` may be a Git worktree (containing `.git`) or a bare repository
 /// directory. The Etymon repository must be empty, so an import never merges two
@@ -171,9 +175,11 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
             "the Git repository has no refs".to_string(),
         ));
     }
+    let packs = PackSet::open(&git_dir)?;
     let mut importer = Importer {
         repo,
         git_dir,
+        packs,
         objects: HashMap::new(),
         report: Report::default(),
     };
@@ -196,9 +202,7 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
         }
     }
     if imported_refs.is_empty() {
-        return Err(Error::Unsupported(
-            "no ref could be imported; the Git objects may be packed".to_string(),
-        ));
+        return Err(Error::Unsupported("no ref could be imported".to_string()));
     }
 
     let operations = imported_refs
@@ -387,6 +391,7 @@ impl GitKind {
     }
 }
 
+#[derive(Clone)]
 struct GitObject {
     kind: GitKind,
     payload: Vec<u8>,
@@ -395,6 +400,7 @@ struct GitObject {
 struct Importer<'a> {
     repo: &'a Repo,
     git_dir: PathBuf,
+    packs: PackSet,
     objects: HashMap<GitOid, Oid>,
     report: Report,
 }
@@ -404,7 +410,7 @@ impl Importer<'_> {
         if let Some(oid) = self.objects.get(&git_oid) {
             return Ok(*oid);
         }
-        let object = read_loose(&self.git_dir, git_oid)?;
+        let object = self.read_object(git_oid)?;
         let oid = match object.kind {
             GitKind::Blob => {
                 self.report.blobs += 1;
@@ -428,6 +434,14 @@ impl Importer<'_> {
         };
         self.objects.insert(git_oid, oid);
         Ok(oid)
+    }
+
+    fn read_object(&mut self, git_oid: GitOid) -> Result<GitObject, Error> {
+        match read_loose(&self.git_dir, git_oid) {
+            Ok(object) => Ok(object),
+            Err(Error::MissingObject(_)) => self.packs.read(git_oid),
+            Err(error) => Err(error),
+        }
     }
 
     fn import_tree(&mut self, payload: &[u8]) -> Result<Tree, Error> {
