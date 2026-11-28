@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-etymon-core = { path = "../etymon-core", version = "0.1.0-rc.1" }
+etymon-core = { path = "../etymon-core", version = "0.1.0" }
 thiserror = { workspace = true }
 
 [lints]

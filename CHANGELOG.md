@@ -4,6 +4,22 @@ All notable changes are recorded here. The format follows Keep a Changelog, and
 the project uses semantic versioning for the command-line tools; the repository
 header keeps its own major format version.
 
+## [0.1.0] - 2026-11-28
+
+First stable release. The format-3 contract and the feature set are the same as
+`0.1.0-rc.1`.
+
+### Added
+
+- `etyemond --version`, `-V`, `--help` and `-h`; extra arguments are rejected.
+
+### Changed
+
+- The object-plane client waits up to five minutes for a response, because a
+  `PUT` answers only after the store flushes the filesystem.
+- The three-node Raft test retries leader changes and waits for convergence
+  instead of failing on election timing.
+
 ## [0.1.0-rc.1] - 2026-11-26
 
 First release candidate.
@@ -37,4 +53,5 @@ First release candidate.
   root and reports failure instead of falling back.
 - The object plane has its own `ETYMON_CAS_RATE_LIMIT`.
 
+[0.1.0]: https://github.com/YoannDev90/etymon/releases/tag/v0.1.0
 [0.1.0-rc.1]: https://github.com/YoannDev90/etymon/releases/tag/v0.1.0-rc.1

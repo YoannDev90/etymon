@@ -9,12 +9,12 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-etymon-auth = { path = "../etymon-auth", version = "0.1.0-rc.1" }
-etymon-core = { path = "../etymon-core", version = "0.1.0-rc.1" }
-etymon-lease = { path = "../etymon-lease", version = "0.1.0-rc.1" }
-etymon-log = { path = "../etymon-log", version = "0.1.0-rc.1" }
-etymon-repo = { path = "../etymon-repo", version = "0.1.0-rc.1" }
-etymon-transport = { path = "../etymon-transport", version = "0.1.0-rc.1" }
+etymon-auth = { path = "../etymon-auth", version = "0.1.0" }
+etymon-core = { path = "../etymon-core", version = "0.1.0" }
+etymon-lease = { path = "../etymon-lease", version = "0.1.0" }
+etymon-log = { path = "../etymon-log", version = "0.1.0" }
+etymon-repo = { path = "../etymon-repo", version = "0.1.0" }
+etymon-transport = { path = "../etymon-transport", version = "0.1.0" }
 inotify = { version = "0.11", default-features = false }
 libc = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
