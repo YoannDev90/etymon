@@ -94,6 +94,23 @@ Creating or finding an existing branch:
 {"branch": "main", "commit": "...", "changed": true}
 ```
 
+### `map`
+
+```json
+{"revision": "...", "truncated": false,
+ "nodes": [{"id": 1, "kind": "file", "path": "src/lib.rs", "module": "crate"},
+           {"id": 2, "kind": "symbol", "name": "parse", "path": "src/lib.rs",
+            "module": "crate", "line": 6, "end_line": 14,
+            "symbol_kind": "function", "language": "Rust"}],
+ "edges": [{"from": 1, "to": 2, "kind": "contains"},
+           {"from": 2, "to": 3, "kind": "call", "line": 10,
+            "confidence": "resolved"}]}
+```
+
+`kind` is `crate`, `module`, `file`, `symbol` or `test`. An edge is `contains`,
+`import`, `call` or `test`; `confidence` is `resolved` or `candidate` and is
+absent on containment edges. The full model is in `docs/CODE-MAP.md`.
+
 ### `semantic-diff`
 
 There is no separate `diff` command; `semantic-diff` is the diff surface.

@@ -4,6 +4,13 @@ All notable changes are recorded here. The format follows Keep a Changelog, and
 the project uses semantic versioning for the command-line tools; the repository
 header keeps its own major format version.
 
+## [Unreleased]
+
+### Added
+
+- `etymon map [REVISION]` and `etymon map --json`: one revision as a graph of
+  crates, modules, files, symbols, imports and calls. See `docs/CODE-MAP.md`.
+
 ## [0.1.0] - 2026-11-28
 
 First stable release. The format-3 contract and the feature set are the same as

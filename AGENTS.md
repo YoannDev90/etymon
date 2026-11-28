@@ -58,6 +58,9 @@ authorization, and `etymon gc` roots.
 - `docs/BENCHMARKS.md` holds the measured numbers, with the shape of what was
   measured. Update it when a measurement changes; never quote a number without it.
 - `docs/REVIEW.md` describes the review screen: impact, changes, queue.
+- `docs/CODE-MAP.md` describes `etymon map`: the JSON graph and its edge
+  confidence. `etymon-codegraph` joins plain extracts and has no repository or
+  filesystem dependency; the CLI supplies them through the semantic cache.
 - `docs/CAS.md` describes the HTTP object plane, its ranges and resumable uploads.
 - `benches/daemon.sh` measures agents committing at once; `benches/compress.sh`,
   `benches/chunk.sh`, `benches/repack.sh` and `benches/repack-scale.sh` measure
