@@ -2,7 +2,7 @@
 
 This note is the compatibility and migration reference for the format-3
 release. It is deliberately about the on-disk format, not about a semantic
-version number: the workspace version is `0.1.0`, while the repository header is
+version number: the workspace version is `0.1.0-rc.1`, while the repository header is
 the contract a tool must satisfy. A format change moves the header, not
 necessarily the package version.
 
