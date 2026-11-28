@@ -70,10 +70,17 @@ wrong edge is worse than no edge.
 ```sh
 etymon map [REVISION]
 etymon map [REVISION] --json
+etymon map --around tokenize --depth 2 --direction callers
 ```
 
 `REVISION` defaults to `HEAD`. The human form prints the revision, the crate
 name and counts by node and edge kind. The JSON form is the document below.
+
+`--around` keeps only the resolved call neighbourhood of a symbol, bare or
+qualified. `--depth` counts hops and defaults to 2; `--direction` is `callers`,
+`callees` or `both`. A focused document carries `focus`, `depth` and
+`direction`, and each node carries its `distance` from the seeds. Identifiers
+are remapped so the focused document is still dense.
 
 ## JSON v1
 
@@ -99,8 +106,11 @@ name and counts by node and edge kind. The JSON form is the document below.
 The envelope is the one every JSON command uses: `schema`, `command`, `ok`.
 Fields specific to the map are `revision`, `nodes`, `edges` and `truncated`.
 
-`truncated` is always false in version 1. A later budget or depth limit may set
-it; the field exists now so a client does not need a new version to notice.
+A focused document adds `focus`, `depth` and `direction`, and each node adds
+`distance`. The full document has none of those fields.
+
+`truncated` is always false in version 1. A later token budget may set it; the
+field exists now so a client does not need a new version to notice.
 
 ## Building
 
@@ -118,5 +128,6 @@ builder is unit-tested with hand-written extracts.
 ## Status
 
 Version 1 is the full graph of one revision, as JSON and as a short human
-summary. Depth limits, token budgets, changed overlays and the rendered viewer
-are later phases. Any of them changes the query, not the node and edge model.
+summary, plus a resolved call neighbourhood through `--around`. Token budgets,
+changed overlays and the rendered viewer are later phases. They change the
+query, not the node and edge model.

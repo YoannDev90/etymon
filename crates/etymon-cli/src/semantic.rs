@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use etymon_codegraph::{Confidence, EdgeKind, Graph, NodeKind};
+use etymon_codegraph::{Confidence, Edge as GraphEdge, EdgeKind, Graph, Node, NodeId, NodeKind};
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
@@ -54,8 +54,14 @@ pub fn symbols(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Exports the code map of a revision.
-pub fn map(rev: &str, json_output: bool) -> Result<()> {
+/// Exports the code map of a revision, optionally around one symbol.
+pub fn map(
+    rev: &str,
+    around: Option<&str>,
+    depth: usize,
+    direction: &str,
+    json_output: bool,
+) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
     let commit = resolve(&repo, rev)?;
@@ -67,67 +73,49 @@ pub fn map(rev: &str, json_output: bool) -> Result<()> {
         .and_then(|name| name.to_str())
         .unwrap_or("repository");
     let map = Graph::build(name, &files, &tests);
+    let direction = Direction::parse(direction)?;
+    let focus = around
+        .map(|name| focus(&map, name, depth, direction))
+        .transpose()?;
 
     if json_output {
-        let nodes: Vec<Value> = map
-            .nodes()
-            .iter()
-            .map(|node| {
-                let mut value = json!({
-                    "id": node.id,
-                    "kind": node.kind.as_str(),
-                    "name": node.name,
-                });
-                let object = value.as_object_mut().expect("object");
-                if let Some(path) = &node.path {
-                    object.insert("path".to_string(), json!(path));
-                }
-                if let Some(module) = &node.module {
-                    object.insert("module".to_string(), json!(module));
-                }
-                if let Some(line) = node.line {
-                    object.insert("line".to_string(), json!(line));
-                }
-                if let Some(end_line) = node.end_line {
-                    object.insert("end_line".to_string(), json!(end_line));
-                }
-                if let Some(symbol_kind) = &node.symbol_kind {
-                    object.insert("symbol_kind".to_string(), json!(symbol_kind));
-                }
-                if let Some(language) = &node.language {
-                    object.insert("language".to_string(), json!(language));
-                }
-                value
-            })
-            .collect();
-        let edges: Vec<Value> = map
-            .edges()
-            .iter()
-            .map(|edge| {
-                let mut value = json!({
-                    "from": edge.from,
-                    "to": edge.to,
-                    "kind": edge.kind.as_str(),
-                });
-                let object = value.as_object_mut().expect("object");
-                if let Some(line) = edge.line {
-                    object.insert("line".to_string(), json!(line));
-                }
-                if let Some(confidence) = edge.confidence {
-                    object.insert("confidence".to_string(), json!(confidence.as_str()));
-                }
-                value
-            })
-            .collect();
-        json::emit(&json::value(
-            "map",
-            json!({
-                "revision": commit.to_hex(),
-                "nodes": nodes,
-                "edges": edges,
-                "truncated": false,
-            }),
-        ))?;
+        let (nodes, edges) = match &focus {
+            Some(focus) => focus.json(),
+            None => full_json(&map),
+        };
+        let mut fields = json!({
+            "revision": commit.to_hex(),
+            "nodes": nodes,
+            "edges": edges,
+            "truncated": false,
+        });
+        if let Some(name) = around {
+            let object = fields.as_object_mut().expect("object");
+            object.insert("focus".to_string(), json!(name));
+            object.insert("depth".to_string(), json!(depth));
+            object.insert("direction".to_string(), json!(direction.as_str()));
+        }
+        json::emit(&json::value("map", fields))?;
+        return Ok(());
+    }
+
+    if let Some(focus) = &focus {
+        println!(
+            "around {} depth {depth} ({}): {} nodes, {} calls",
+            focus.name,
+            direction.as_str(),
+            focus.nodes.len(),
+            focus.edges.len()
+        );
+        for (node, distance, _) in &focus.nodes {
+            println!(
+                "{distance} {:<9} {:<28} {}:{}",
+                node.kind.as_str(),
+                node.name,
+                node.path.as_deref().unwrap_or(""),
+                node.line.unwrap_or(0)
+            );
+        }
         return Ok(());
     }
 
@@ -191,6 +179,188 @@ pub fn map(rev: &str, json_output: bool) -> Result<()> {
         println!("{candidates} candidate call(s) to a module, not to a symbol");
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Callers,
+    Callees,
+    Both,
+}
+
+impl Direction {
+    fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "callers" => Ok(Self::Callers),
+            "callees" => Ok(Self::Callees),
+            "both" => Ok(Self::Both),
+            other => bail!("unknown direction {other}"),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Callers => "callers",
+            Self::Callees => "callees",
+            Self::Both => "both",
+        }
+    }
+
+    fn steps(self, edge: &GraphEdge) -> Vec<(NodeId, NodeId)> {
+        match self {
+            Self::Callees => vec![(edge.from, edge.to)],
+            Self::Callers => vec![(edge.to, edge.from)],
+            Self::Both => vec![(edge.from, edge.to), (edge.to, edge.from)],
+        }
+    }
+}
+
+struct Focus<'a> {
+    name: String,
+    nodes: Vec<(&'a Node, usize, NodeId)>,
+    edges: Vec<(&'a GraphEdge, NodeId, NodeId)>,
+}
+
+impl Focus<'_> {
+    fn json(&self) -> (Vec<Value>, Vec<Value>) {
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|(node, distance, id)| {
+                let mut value = node_json(node, *id);
+                value
+                    .as_object_mut()
+                    .expect("object")
+                    .insert("distance".to_string(), json!(distance));
+                value
+            })
+            .collect();
+        let edges = self
+            .edges
+            .iter()
+            .map(|(edge, from, to)| edge_json(edge, *from, *to))
+            .collect();
+        (nodes, edges)
+    }
+}
+
+fn focus<'a>(map: &'a Graph, name: &str, depth: usize, direction: Direction) -> Result<Focus<'a>> {
+    let mut seeds: Vec<NodeId> = map
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == NodeKind::Symbol && is_named(&node.name, name))
+        .map(|node| node.id)
+        .collect();
+    seeds.sort_unstable();
+    if seeds.is_empty() {
+        bail!("no symbol named {name}");
+    }
+
+    let mut distances: BTreeMap<NodeId, usize> = seeds.iter().map(|id| (*id, 0)).collect();
+    let mut frontier: BTreeSet<NodeId> = seeds.into_iter().collect();
+    for level in 1..=depth {
+        let mut next = BTreeSet::new();
+        for edge in map
+            .edges()
+            .iter()
+            .filter(|edge| matches!(edge.kind, EdgeKind::Call | EdgeKind::Test))
+            .filter(|edge| edge.confidence == Some(Confidence::Resolved))
+        {
+            for (from, to) in direction.steps(edge) {
+                if frontier.contains(&from) && !distances.contains_key(&to) {
+                    distances.insert(to, level);
+                    next.insert(to);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+
+    let mut selected: Vec<(NodeId, usize)> = distances.into_iter().collect();
+    selected.sort_by_key(|(id, distance)| (*distance, *id));
+    let remap: HashMap<NodeId, NodeId> = selected
+        .iter()
+        .enumerate()
+        .map(|(new, (old, _))| (*old, new as NodeId))
+        .collect();
+    let nodes = selected
+        .iter()
+        .map(|(id, distance)| (map.node(*id).expect("selected node"), *distance, remap[id]))
+        .collect();
+    let edges = map
+        .edges()
+        .iter()
+        .filter(|edge| matches!(edge.kind, EdgeKind::Call | EdgeKind::Test))
+        .filter(|edge| edge.confidence == Some(Confidence::Resolved))
+        .filter_map(|edge| Some((edge, *remap.get(&edge.from)?, *remap.get(&edge.to)?)))
+        .collect();
+
+    Ok(Focus {
+        name: name.to_string(),
+        nodes,
+        edges,
+    })
+}
+
+fn full_json(map: &Graph) -> (Vec<Value>, Vec<Value>) {
+    let nodes = map
+        .nodes()
+        .iter()
+        .map(|node| node_json(node, node.id))
+        .collect();
+    let edges = map
+        .edges()
+        .iter()
+        .map(|edge| edge_json(edge, edge.from, edge.to))
+        .collect();
+    (nodes, edges)
+}
+
+fn node_json(node: &Node, id: NodeId) -> Value {
+    let mut value = json!({
+        "id": id,
+        "kind": node.kind.as_str(),
+        "name": node.name,
+    });
+    let object = value.as_object_mut().expect("object");
+    if let Some(path) = &node.path {
+        object.insert("path".to_string(), json!(path));
+    }
+    if let Some(module) = &node.module {
+        object.insert("module".to_string(), json!(module));
+    }
+    if let Some(line) = node.line {
+        object.insert("line".to_string(), json!(line));
+    }
+    if let Some(end_line) = node.end_line {
+        object.insert("end_line".to_string(), json!(end_line));
+    }
+    if let Some(symbol_kind) = &node.symbol_kind {
+        object.insert("symbol_kind".to_string(), json!(symbol_kind));
+    }
+    if let Some(language) = &node.language {
+        object.insert("language".to_string(), json!(language));
+    }
+    value
+}
+
+fn edge_json(edge: &GraphEdge, from: NodeId, to: NodeId) -> Value {
+    let mut value = json!({
+        "from": from,
+        "to": to,
+        "kind": edge.kind.as_str(),
+    });
+    let object = value.as_object_mut().expect("object");
+    if let Some(line) = edge.line {
+        object.insert("line".to_string(), json!(line));
+    }
+    if let Some(confidence) = edge.confidence {
+        object.insert("confidence".to_string(), json!(confidence.as_str()));
+    }
+    value
 }
 
 /// Reports what changed between two revisions, in symbols.

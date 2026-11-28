@@ -109,7 +109,9 @@ Creating or finding an existing branch:
 
 `kind` is `crate`, `module`, `file`, `symbol` or `test`. An edge is `contains`,
 `import`, `call` or `test`; `confidence` is `resolved` or `candidate` and is
-absent on containment edges. The full model is in `docs/CODE-MAP.md`.
+absent on containment edges. With `--around`, the document adds `focus`,
+`depth` and `direction`, and each node adds `distance`. The full model is in
+`docs/CODE-MAP.md`.
 
 ### `semantic-diff`
 

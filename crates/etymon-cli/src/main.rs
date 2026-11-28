@@ -354,6 +354,20 @@ enum Command {
         /// Revision to read; `HEAD` by default.
         #[arg(default_value = "HEAD")]
         rev: String,
+        /// Keep only the call neighbourhood of this symbol.
+        #[arg(long)]
+        around: Option<String>,
+        /// How many call hops to keep around the symbol.
+        #[arg(long, default_value_t = 2, requires = "around")]
+        depth: usize,
+        /// Which way to walk from the symbol.
+        #[arg(
+            long,
+            default_value = "both",
+            value_parser = ["callers", "callees", "both"],
+            requires = "around"
+        )]
+        direction: String,
     },
     /// Report what changed between two revisions, in symbols.
     SemanticDiff {
@@ -610,7 +624,12 @@ fn run_json(command: Command) -> Result<()> {
         },
         Command::Approve { reference, drop } => history::approve(&reference, drop, true),
         Command::Status => workspace::status(true),
-        Command::Map { rev } => semantic::map(&rev, true),
+        Command::Map {
+            rev,
+            around,
+            depth,
+            direction,
+        } => semantic::map(&rev, around.as_deref(), depth, &direction, true),
         Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, true),
         Command::Review {
             old,
@@ -711,7 +730,12 @@ fn run_human(command: Command) -> Result<()> {
         Command::Approve { reference, drop } => history::approve(&reference, drop, false),
         Command::Status => workspace::status(false),
         Command::Symbols { path } => semantic::symbols(&path),
-        Command::Map { rev } => semantic::map(&rev, false),
+        Command::Map {
+            rev,
+            around,
+            depth,
+            direction,
+        } => semantic::map(&rev, around.as_deref(), depth, &direction, false),
         Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, false),
         Command::Conflicts { ours, theirs, base } => {
             semantic::conflicts(&ours, &theirs, base.as_deref())

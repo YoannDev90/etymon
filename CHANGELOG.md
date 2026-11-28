@@ -9,7 +9,8 @@ header keeps its own major format version.
 ### Added
 
 - `etymon map [REVISION]` and `etymon map --json`: one revision as a graph of
-  crates, modules, files, symbols, imports and calls. See `docs/CODE-MAP.md`.
+  crates, modules, files, symbols, imports and calls. `--around` keeps the
+  resolved call neighbourhood of one symbol. See `docs/CODE-MAP.md`.
 
 ## [0.1.0] - 2026-11-28
 

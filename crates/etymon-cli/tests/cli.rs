@@ -1384,6 +1384,93 @@ fn map_exports_the_code_graph() {
 }
 
 #[test]
+fn map_can_focus_on_a_symbol() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input)\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/render.rs"),
+        b"use crate::parse;\n\npub fn render(input: &str) -> usize {\n    parse(input)\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let callers = json_stdout(&run(
+        root,
+        &[
+            "map",
+            "--around",
+            "tokenize",
+            "--depth",
+            "1",
+            "--direction",
+            "callers",
+            "--json",
+        ],
+    ));
+    assert_eq!(callers["focus"], "tokenize");
+    assert_eq!(callers["direction"], "callers");
+    let nodes = callers["nodes"].as_array().expect("nodes");
+    let node = |name: &str| {
+        nodes
+            .iter()
+            .find(|node| node["name"] == name)
+            .unwrap_or_else(|| panic!("node {name}"))
+    };
+    assert_eq!(node("tokenize")["distance"], 0);
+    assert_eq!(node("parse")["distance"], 1);
+    assert!(nodes.iter().all(|node| node["name"] != "render"));
+
+    let both = json_stdout(&run(
+        root,
+        &[
+            "map",
+            "--around",
+            "tokenize",
+            "--depth",
+            "2",
+            "--direction",
+            "both",
+            "--json",
+        ],
+    ));
+    assert_eq!(both["depth"], 2);
+    assert_eq!(both["direction"], "both");
+    let nodes = both["nodes"].as_array().expect("nodes");
+    assert_eq!(
+        nodes
+            .iter()
+            .find(|node| node["name"] == "render")
+            .expect("render")["distance"],
+        2
+    );
+
+    let human = stdout(&run(
+        root,
+        &[
+            "map",
+            "--around",
+            "tokenize",
+            "--depth",
+            "1",
+            "--direction",
+            "callers",
+        ],
+    ));
+    assert!(
+        human.contains("around tokenize depth 1 (callers)"),
+        "{human}"
+    );
+}
+
+#[test]
 fn semantic_commands_read_python_and_javascript() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
