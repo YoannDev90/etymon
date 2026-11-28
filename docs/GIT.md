@@ -28,7 +28,6 @@ It does not cover:
 
 - alternate object stores: a base that only exists in `objects/info/alternates`
   is missing, not silently fetched;
-- incremental or resumable import;
 - LFS pointer expansion, submodule fetching, grafts and replace semantics;
 - export to a packfile.
 
@@ -42,9 +41,16 @@ exits with an error when no ref could be imported.
 etymon git import /path/to/git-worktree
 ```
 
-The target Etymon repository must be empty. The bridge walks every ref, imports
-the reachable objects into the Etymon object store, then appends one log entry
-containing the `ref.updated` operations. `HEAD` is written after the entry.
+The first import requires an empty Etymon repository. Later imports update the
+refs that moved, add the objects that are new, and delete the refs the sidecar
+records but the source no longer has. Each import appends at most one log entry
+containing only the `ref.updated` operations that differ from the local state;
+an unchanged repository appends nothing. `HEAD` is written after the entry.
+
+The import is resumable without a journal: every object is content-addressed and
+written atomically, so rerunning an interrupted walk skips the objects already
+present and continues with the missing ones. A ref update is applied only after
+all its objects are written, so a crash leaves a valid prefix, not a half ref.
 
 Objects come from loose files first. When a loose file is absent, the bridge
 reads `objects/pack/*.idx`, finds the offset, inflates the PACK entry and follows
@@ -109,7 +115,9 @@ a merge commit and a gitlink; a commit with an unknown header; and packed
 repositories with `OFS_DELTA`, `REF_DELTA`, a v1 pack index and a mix of loose
 and packed objects. A SHA-256 repository is packed with `git gc`, imported,
 exported and checked with `git fsck`. It imports each one, exports it, compares
-every reachable object id and ref, and runs `git fsck --full` on the export.
+every reachable object id and ref, and runs `git fsck --full` on the export. A
+second import checks that unchanged refs add no entry, and a changed/deleted ref
+checks incremental updates.
 
 The CLI test `git_import_and_export_round_trip` runs the same path through the
 `etymon` binary.

@@ -507,8 +507,10 @@ hand-labelled move/rename corpus now reports precision, recall and exact
 classification, with the method and limits in `docs/BENCHMARKS.md`. Phase 6 has its first slice implemented:
 `etymon git import` and `etymon git export` handle loose and packed SHA-1 and SHA-256
 objects, pack index v1/v2, `OFS_DELTA`/`REF_DELTA` chains, refs, `HEAD`,
-annotated tags, merge commits and gitlinks, with an explicit fidelity report;
-Alternates, incremental import and resumable import remain.
+annotated tags, merge commits and gitlinks, with an explicit fidelity report.
+Import is incremental and resumable: a second run updates moved or removed refs,
+and rerunning after a crash skips content-addressed objects already written.
+Alternates, LFS expansion and submodule fetching remain.
 
 Phase 3 is implemented: copy, overlayfs and btrfs materialisation, the stat
 cache, disposable overlays, workspace cleanup and limits, a hundred concurrent

@@ -333,8 +333,9 @@ are all closed; what remains is design detail to settle as the code lands.
       the raw Git SHA-1 or SHA-256 and is not fetched; LFS pointers stay blobs; notes, replace
       refs and remote refs are ordinary refs when their names pass Etymon's grammar.
       Submodule content, grafts and worktree-specific state are not migrated.
-- [x] One-shot migration only for now. Incremental synchronisation is future work;
-      import requires an empty Etymon repository.
+- [x] Incremental synchronisation: a second import updates moved refs, adds new
+      objects and deletes refs recorded in `.etymon/git` that disappeared from
+      the source. An unchanged repository appends no log entry.
 - [x] Signed commits and unknown headers are preserved as `extra` fields and written
       back after the standard headers. This reproduces Git's canonical order; a
       non-canonical interleaving is normalised, see `docs/GIT.md`.
@@ -342,8 +343,10 @@ are all closed; what remains is design detail to settle as the code lands.
       tags and gitlinks. The format is recorded in `.etymon/git`; export writes a
       SHA-256 Git config with `repositoryformatversion = 1` and
       `[extensions] objectformat = sha256`.
-- [ ] Multi-gigabyte import resumption: not implemented; the first slice is a
-      one-shot walk with no journal.
+- [x] Multi-gigabyte import resumption: rerunning an interrupted import is the
+      resume mechanism. Objects are content-addressed and atomically written;
+      the walk skips existing objects and a ref is updated only after its objects
+      are durable. No journal is needed.
 - [x] Export writes loose objects and refs only; packing is left to Git.
 - [x] The fidelity report lists every skipped ref or unsupported tree mode, and the
       same fields are available with `--json`.

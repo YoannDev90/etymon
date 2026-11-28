@@ -49,7 +49,8 @@ sharing of derived intelligence.
 
 Early, and working: object store, atomic log, daemon, workspaces, semantic diff and
 call graph across 20 languages, a review screen, and a first Git import/export
-bridge for loose and packed SHA-1 and SHA-256 objects.
+bridge for loose and packed SHA-1 and SHA-256 objects, with incremental and
+resumable import.
 
 ## License
 

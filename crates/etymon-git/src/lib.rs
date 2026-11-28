@@ -9,7 +9,7 @@
 
 mod pack;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -263,15 +263,34 @@ impl Report {
 /// Imports every Git object reachable from a ref into `repo`.
 ///
 /// `worktree` may be a Git worktree (containing `.git`) or a bare repository
-/// directory. The Etymon repository must be empty, so an import never merges two
-/// unrelated histories by accident.
+/// directory. The first import requires an empty Etymon repository; later imports
+/// update the refs of the same object format. Objects are content-addressed, so
+/// rerunning an interrupted import resumes at the objects that are still missing.
 pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
     let git_dir = resolve_git_dir(worktree)?;
     let hash = read_git_hash(&git_dir)?;
     let mut log = Log::open_writer(repo.log_dir())?;
-    if log.state().sequence != 0 {
-        return Err(Error::EtymonNotEmpty);
-    }
+    let existing = log.state().sequence != 0;
+    let sidecar_file = Repo::metadata_dir(repo.root()).join("git");
+    let sidecar = if existing {
+        if !sidecar_file.is_file() {
+            return Err(Error::EtymonNotEmpty);
+        }
+        let sidecar = read_git_sidecar(repo)?;
+        if sidecar.hash != hash {
+            return Err(Error::Unsupported(format!(
+                "the imported repository uses {}, but the source uses {}",
+                sidecar.hash.name(),
+                hash.name()
+            )));
+        }
+        sidecar
+    } else {
+        GitSidecar {
+            hash,
+            refs: BTreeSet::new(),
+        }
+    };
 
     let refs = read_refs(&git_dir, hash)?;
     if refs.is_empty() {
@@ -310,24 +329,52 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
         return Err(Error::Unsupported("no ref could be imported".to_string()));
     }
 
-    let operations = imported_refs
-        .iter()
-        .map(|(name, oid)| Operation::RefUpdated {
-            name: name.clone(),
-            old: Oid::ZERO,
-            new: *oid,
-        })
-        .collect::<Vec<_>>();
-    let entry = Entry {
-        id: Id128::now(),
-        actor: "git-import".to_string(),
-        epoch: 1,
-        sequence: 1,
-        time: now_seconds(),
-        operations,
-    };
-    write_git_sidecar(repo, hash)?;
-    log.append_exclusive(entry)?;
+    let mut operations = Vec::new();
+    for (name, oid) in &imported_refs {
+        let old = log.state().refs.get(name).copied().unwrap_or(Oid::ZERO);
+        if old != *oid {
+            operations.push(Operation::RefUpdated {
+                name: name.clone(),
+                old,
+                new: *oid,
+            });
+        }
+    }
+    if existing {
+        for name in &sidecar.refs {
+            if imported_refs.contains_key(name) {
+                continue;
+            }
+            let old = log.state().refs.get(name).copied().unwrap_or(Oid::ZERO);
+            if old != Oid::ZERO {
+                operations.push(Operation::RefUpdated {
+                    name: name.clone(),
+                    old,
+                    new: Oid::ZERO,
+                });
+            }
+        }
+    }
+
+    let managed = imported_refs.keys().cloned().collect::<BTreeSet<_>>();
+    write_git_sidecar(
+        repo,
+        &GitSidecar {
+            hash,
+            refs: managed,
+        },
+    )?;
+    if !operations.is_empty() {
+        let entry = Entry {
+            id: Id128::now(),
+            actor: "git-import".to_string(),
+            epoch: 1,
+            sequence: 1,
+            time: now_seconds(),
+            operations,
+        };
+        log.append_exclusive(entry)?;
+    }
     importer.report.refs = imported_refs.len();
 
     let head = read_head(&importer.git_dir, &refs, hash)?;
@@ -378,7 +425,8 @@ pub fn export(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
         ));
     }
 
-    let hash = read_git_sidecar(repo)?;
+    let sidecar = read_git_sidecar(repo)?;
+    let hash = sidecar.hash;
     let mut exporter = Exporter {
         repo,
         git_dir: git_dir.clone(),
@@ -872,15 +920,27 @@ fn read_git_hash(git_dir: &Path) -> Result<GitHash, Error> {
     Ok(GitHash::Sha1)
 }
 
-fn read_git_sidecar(repo: &Repo) -> Result<GitHash, Error> {
+#[derive(Clone, Debug)]
+struct GitSidecar {
+    hash: GitHash,
+    refs: BTreeSet<String>,
+}
+
+fn read_git_sidecar(repo: &Repo) -> Result<GitSidecar, Error> {
     let path = Repo::metadata_dir(repo.root()).join("git");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(GitHash::Sha1),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(GitSidecar {
+                hash: GitHash::Sha1,
+                refs: BTreeSet::new(),
+            });
+        }
         Err(error) => return Err(Error::Io(error)),
     };
     let mut version = None;
     let mut hash = None;
+    let mut refs = BTreeSet::new();
     for line in text.lines() {
         let Some((key, value)) = line.split_once(": ") else {
             continue;
@@ -888,6 +948,9 @@ fn read_git_sidecar(repo: &Repo) -> Result<GitHash, Error> {
         match key {
             "etymon-git" => version = Some(value),
             "hash" => hash = Some(value),
+            "ref" => {
+                refs.insert(value.to_string());
+            }
             _ => {}
         }
     }
@@ -896,21 +959,33 @@ fn read_git_sidecar(repo: &Repo) -> Result<GitHash, Error> {
             "the Git bridge sidecar has an unsupported version".to_string(),
         ));
     }
-    match hash {
-        Some("sha1") => Ok(GitHash::Sha1),
-        Some("sha256") => Ok(GitHash::Sha256),
-        Some(other) => Err(Error::Unsupported(format!(
-            "Git object format {other} in the bridge sidecar"
-        ))),
-        None => Err(Error::Malformed(
-            "the Git bridge sidecar has no hash".to_string(),
-        )),
-    }
+    let hash = match hash {
+        Some("sha1") => GitHash::Sha1,
+        Some("sha256") => GitHash::Sha256,
+        Some(other) => {
+            return Err(Error::Unsupported(format!(
+                "Git object format {other} in the bridge sidecar"
+            )));
+        }
+        None => {
+            return Err(Error::Malformed(
+                "the Git bridge sidecar has no hash".to_string(),
+            ));
+        }
+    };
+    Ok(GitSidecar { hash, refs })
 }
 
-fn write_git_sidecar(repo: &Repo, hash: GitHash) -> Result<(), Error> {
+fn write_git_sidecar(repo: &Repo, sidecar: &GitSidecar) -> Result<(), Error> {
     let path = Repo::metadata_dir(repo.root()).join("git");
-    let payload = format!("etymon-git: 1\nhash: {}\n", hash.name());
+    let mut payload = format!(
+        "etymon-git: 1\nhash: {}\nrefs: {}\n",
+        sidecar.hash.name(),
+        sidecar.refs.len()
+    );
+    for name in &sidecar.refs {
+        payload.push_str(&format!("ref: {name}\n"));
+    }
     etymon_storage::atomic_write(&path, payload.as_bytes())?;
     Ok(())
 }

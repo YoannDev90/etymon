@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use etymon_git::{export, import};
+use etymon_log::Log;
 use etymon_repo::Repo;
 use tempfile::tempdir;
 
@@ -320,10 +321,8 @@ fn a_sha256_repository_round_trips_through_a_pack() {
     let repo = Repo::init(etymon_dir.path()).expect("init etymon");
     let report = import(&repo, source.path()).expect("import sha256");
     assert!(report.is_clean(), "{report:?}");
-    assert_eq!(
-        fs::read_to_string(etymon_dir.path().join(".etymon/git")).expect("sidecar"),
-        "etymon-git: 1\nhash: sha256\n"
-    );
+    let sidecar = fs::read_to_string(etymon_dir.path().join(".etymon/git")).expect("sidecar");
+    assert!(sidecar.contains("hash: sha256"), "{sidecar}");
 
     let destination = tempdir().expect("destination");
     let destination = destination.path().join("git");
@@ -374,7 +373,7 @@ fn a_detached_head_round_trips() {
 }
 
 #[test]
-fn importing_twice_is_refused() {
+fn importing_twice_is_idempotent() {
     let source = tempdir().expect("source");
     init_git(source.path());
     write(source.path(), "file.txt", b"hello\n");
@@ -384,8 +383,53 @@ fn importing_twice_is_refused() {
     let etymon_dir = tempdir().expect("etymon");
     let repo = Repo::init(etymon_dir.path()).expect("init etymon");
     import(&repo, source.path()).expect("first import");
-    let error = import(&repo, source.path()).expect_err("second import must fail");
-    assert!(error.to_string().contains("already has history"), "{error}");
+    import(&repo, source.path()).expect("second import is a no-op");
+    let log = Log::open(repo.log_dir()).expect("open log");
+    assert_eq!(log.state().sequence, 1);
+}
+
+#[test]
+fn a_second_import_updates_refs_and_deletes_removed_ones() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "file.txt", b"hello\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    git(source.path(), &["tag", "-a", "v1", "-m", "tag"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("first import");
+
+    write(source.path(), "second.txt", b"second\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "second"]);
+    git(source.path(), &["tag", "-d", "v1"]);
+    import(&repo, source.path()).expect("incremental import");
+
+    let log = Log::open(repo.log_dir()).expect("open log");
+    assert_eq!(log.state().sequence, 2);
+    assert!(!log.state().refs.contains_key("refs/tags/v1"));
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+    assert_eq!(
+        ref_value(source.path(), "refs/heads/main"),
+        ref_value(&destination, "refs/heads/main")
+    );
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&destination)
+            .args(["rev-parse", "--verify", "refs/tags/v1"])
+            .output()
+            .expect("git rev-parse")
+            .status
+            .code()
+            .is_some_and(|code| code != 0)
+    );
+    assert_eq!(object_set(source.path()), object_set(&destination));
 }
 
 #[test]
