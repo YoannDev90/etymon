@@ -529,6 +529,7 @@ dependencies = [
  "etymon-auth",
  "etymon-cas",
  "etymon-client",
+ "etymon-codegraph",
  "etymon-core",
  "etymon-daemon",
  "etymon-diff",

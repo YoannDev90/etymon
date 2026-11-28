@@ -361,120 +361,33 @@ fn symbols_of(files: &[(String, String, Extract)]) -> Symbols {
     symbols
 }
 
-/// Joins the per-file extracts into one graph.
+/// Joins the per-file extracts into the call edges the review screen uses.
 ///
-/// Each file is extracted alone, so an import can only be followed here, once
-/// every module of the repository is known.
+/// The map also holds imports and containment edges; those answer navigation
+/// questions, not "who calls this", so they are left out here. Candidate calls
+/// are not calls yet; the review screen only follows resolved targets.
 fn graph(files: &[(String, String, Extract)], tests: &[(String, String, Extract)]) -> Vec<Edge> {
-    let mut table: HashMap<String, (String, String)> = HashMap::new();
-    for (path, module, extract) in files {
-        table.insert(module.clone(), (path.clone(), String::new()));
-        for symbol in &extract.symbols {
-            table.insert(
-                format!("{module}::{}", symbol.name),
-                (path.clone(), symbol.name.clone()),
-            );
-        }
-    }
-
-    let mut edges = Vec::new();
-    for (path, module, extract) in files.iter().chain(tests) {
-        for link in &extract.links {
-            edges.push(Edge {
-                from_path: path.clone(),
-                from: link.from.clone(),
-                to_path: path.clone(),
-                to: link.to.clone(),
-                line: link.line,
-            });
-        }
-
-        for call in &extract.calls {
-            let Some((to_path, to)) = follow_import(extract, &call.name, module, &table) else {
-                continue;
-            };
-            edges.push(Edge {
-                from_path: path.clone(),
-                from: call.from.clone(),
-                to_path,
-                to,
-                line: call.line,
-            });
-        }
-    }
-
-    edges
-}
-
-/// Follows a bare call name through the imports of its file.
-fn follow_import(
-    extract: &Extract,
-    name: &str,
-    module: &str,
-    table: &HashMap<String, (String, String)>,
-) -> Option<(String, String)> {
-    for import in &extract.imports {
-        if import.local != name {
-            continue;
-        }
-        for candidate in candidates(&import.path, module) {
-            if let Some((path, symbol)) = table.get(&candidate)
-                && !symbol.is_empty()
-            {
-                return Some((path.clone(), symbol.clone()));
-            }
-        }
-    }
-    None
-}
-
-/// The names an import may be pointing at.
-///
-/// As written, and — when the first segment is a plain name — with that segment read
-/// as the crate itself. An integration test reaches the library through its package
-/// name, and from here the package is the crate.
-fn candidates(path: &str, module: &str) -> Vec<String> {
-    let mut out = vec![canonicalize(path, module)];
-    let mut segments = path.split("::");
-    if let Some(first) = segments.next()
-        && !matches!(first, "crate" | "self" | "super" | "std" | "core" | "alloc")
-    {
-        let rest: Vec<&str> = segments.collect();
-        if !rest.is_empty() {
-            out.push(format!("crate::{}", rest.join("::")));
-        }
-    }
-    out
-}
-
-/// Turns a path written in a `use` into a path from the crate root.
-fn canonicalize(path: &str, module: &str) -> String {
-    let mut segments: Vec<&str> = path.split("::").collect();
-    let mut base: Vec<String> = Vec::new();
-
-    match segments.first().copied() {
-        Some("crate") => {
-            segments.remove(0);
-            base.push("crate".to_string());
-        }
-        Some("self") => {
-            segments.remove(0);
-            base = module.split("::").map(str::to_string).collect();
-        }
-        Some("super") => {
-            base = module.split("::").map(str::to_string).collect();
-            while segments.first() == Some(&"super") {
-                segments.remove(0);
-                if base.len() > 1 {
-                    base.pop();
-                }
-            }
-        }
-        _ => base.push("crate".to_string()),
-    }
-
-    base.extend(segments.into_iter().map(str::to_string));
-    base.join("::")
+    let map = etymon_codegraph::Graph::build("repository", files, tests);
+    map.edges()
+        .iter()
+        .filter(|edge| {
+            matches!(
+                edge.kind,
+                etymon_codegraph::EdgeKind::Call | etymon_codegraph::EdgeKind::Test
+            ) && edge.confidence == Some(etymon_codegraph::Confidence::Resolved)
+        })
+        .filter_map(|edge| {
+            let from = map.node(edge.from)?;
+            let to = map.node(edge.to)?;
+            Some(Edge {
+                from_path: from.path.clone()?,
+                from: from.name.clone(),
+                to_path: to.path.clone()?,
+                to: to.name.clone(),
+                line: edge.line?,
+            })
+        })
+        .collect()
 }
 
 /// The module a file stands for, or nothing when it is not part of the crate.
