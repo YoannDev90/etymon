@@ -2946,6 +2946,50 @@ fn json_errors_and_limits_are_structured() {
 }
 
 #[test]
+fn configured_object_store_and_log_limits_are_enforced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"0123456789abcdef").expect("write");
+
+    let object = run_env(
+        repo,
+        &["hash-object", "-w", "a.txt"],
+        &[("ETYMON_MAX_OBJECT_BYTES", "8")],
+    );
+    assert!(!object.status.success());
+    assert!(
+        String::from_utf8_lossy(&object.stderr).contains("over the 8-byte limit"),
+        "{}",
+        String::from_utf8_lossy(&object.stderr)
+    );
+
+    let store = run_env(
+        repo,
+        &["hash-object", "-w", "a.txt"],
+        &[("ETYMON_MAX_STORE_BYTES", "1")],
+    );
+    assert!(!store.status.success());
+    assert!(
+        String::from_utf8_lossy(&store.stderr).contains("over the 1-byte limit"),
+        "{}",
+        String::from_utf8_lossy(&store.stderr)
+    );
+
+    let log = run_env(
+        repo,
+        &["commit", "-m", "a commit whose log entry is too large"],
+        &[("ETYMON_MAX_LOG_ENTRY_BYTES", "8")],
+    );
+    assert!(!log.status.success());
+    assert!(
+        String::from_utf8_lossy(&log.stderr).contains("over the 8-byte limit"),
+        "{}",
+        String::from_utf8_lossy(&log.stderr)
+    );
+}
+
+#[test]
 fn workspace_exec_runs_in_the_root_and_propagates_the_exit_code() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path();

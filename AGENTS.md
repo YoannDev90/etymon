@@ -293,6 +293,11 @@ authorization, and `etymon gc` roots.
   then nothing writes the index, and commits scan. `ETYMON_DAEMON_IDLE` is how many
   seconds of silence the daemon allows itself before it leaves (600 by default, 0 to
   stay). `etymon daemon --stop` asks it to leave now.
+- Limits are environment-scoped and enforced at the write path: `ETYMON_MAX_OBJECT_BYTES`
+  (1 GiB default), `ETYMON_MAX_STORE_BYTES` (unlimited default, counted from stored
+  object files), and `ETYMON_MAX_LOG_ENTRY_BYTES` (16 MiB default). `ETYMON_WORKSPACE_MAX`
+  is the per-agent workspace quota. Invalid limit values fail the write instead of
+  being ignored.
 - A connection that fails is the client's problem, not the daemon's: `serve` logs and
   carries on, and a client that hangs up before the answer is ignored.
 - `etymon workspace exec [id] -- <program> [args...]` runs a command with the

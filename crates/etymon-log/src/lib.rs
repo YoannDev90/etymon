@@ -18,6 +18,12 @@ pub use snapshot::Snapshot;
 pub use state::{ChangeState, State};
 pub use store::Log;
 
+/// Default maximum encoded bytes for one log entry.
+pub const DEFAULT_MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Environment variable naming the maximum encoded bytes for one log entry.
+pub const MAX_ENTRY_BYTES_ENV: &str = "ETYMON_MAX_LOG_ENTRY_BYTES";
+
 /// Validates a full ref name.
 ///
 /// The grammar is deliberately close to Git's: `refs/` followed by path
@@ -132,6 +138,22 @@ pub enum Error {
     /// A policy key or value is not in the canonical grammar.
     #[error("invalid policy {0:?}")]
     InvalidPolicy(String),
+    /// An encoded log entry exceeds the configured limit.
+    #[error("log entry is {size} bytes, over the {limit}-byte limit")]
+    EntryTooLarge {
+        /// Encoded entry size in bytes.
+        size: u64,
+        /// Configured limit in bytes.
+        limit: u64,
+    },
+    /// A limit environment variable is not a number.
+    #[error("invalid {name}: {value:?}")]
+    InvalidLimit {
+        /// Environment variable name.
+        name: &'static str,
+        /// Rejected value.
+        value: String,
+    },
     /// A snapshot is malformed.
     #[error("corrupt snapshot: {0}")]
     CorruptSnapshot(&'static str),

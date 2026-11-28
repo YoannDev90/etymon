@@ -23,6 +23,15 @@ mod compression;
 /// Maximum bytes a trained dictionary may contain.
 pub const MAX_DICTIONARY_SIZE: usize = 128 * 1024;
 
+/// Default maximum payload bytes for one object.
+pub const DEFAULT_MAX_OBJECT_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Environment variable naming the maximum payload bytes for one object.
+pub const MAX_OBJECT_BYTES_ENV: &str = "ETYMON_MAX_OBJECT_BYTES";
+
+/// Environment variable naming the maximum stored bytes in this object store.
+pub const MAX_STORE_BYTES_ENV: &str = "ETYMON_MAX_STORE_BYTES";
+
 /// Errors from the object database.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -74,12 +83,50 @@ pub enum Error {
     /// A dictionary could not be trained.
     #[error("cannot train a dictionary: {0}")]
     Dictionary(String),
+    /// An object exceeds the configured payload limit.
+    #[error("object is {size} bytes, over the {limit}-byte limit")]
+    ObjectTooLarge {
+        /// Payload size in bytes.
+        size: u64,
+        /// Configured limit in bytes.
+        limit: u64,
+    },
+    /// The object store exceeds its configured size limit.
+    #[error("object store would be {size} bytes, over the {limit}-byte limit")]
+    StoreTooLarge {
+        /// Size after the write in bytes.
+        size: u64,
+        /// Configured limit in bytes.
+        limit: u64,
+    },
+    /// A limit environment variable is not a number.
+    #[error("invalid {name}: {value:?}")]
+    InvalidLimit {
+        /// Environment variable name.
+        name: &'static str,
+        /// Rejected value.
+        value: String,
+    },
     /// An encoding error.
     #[error(transparent)]
     Core(#[from] CoreError),
     /// A filesystem error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+fn max_bytes(name: &'static str) -> Result<Option<u64>, Error> {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| Error::InvalidLimit { name, value }),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(value)) => Err(Error::InvalidLimit {
+            name,
+            value: value.to_string_lossy().into_owned(),
+        }),
+    }
 }
 
 type Dictionaries = Arc<HashMap<u32, Arc<[u8]>>>;
@@ -361,13 +408,56 @@ impl ObjectDb {
         payload: &[u8],
         allow_chunking: bool,
     ) -> Result<Oid, Error> {
+        let object_limit =
+            max_bytes(MAX_OBJECT_BYTES_ENV)?.unwrap_or(DEFAULT_MAX_OBJECT_BYTES as u64);
+        if payload.len() as u64 > object_limit {
+            return Err(Error::ObjectTooLarge {
+                size: payload.len() as u64,
+                limit: object_limit,
+            });
+        }
         let oid = hash_payload(kind, payload);
         if self.contains(oid) {
             return Ok(oid);
         }
         let stored = self.encode_stored(kind, payload, allow_chunking, true)?;
+        if let Some(limit) = max_bytes(MAX_STORE_BYTES_ENV)? {
+            let size = self.stored_bytes()?.saturating_add(stored.len() as u64);
+            if size > limit {
+                return Err(Error::StoreTooLarge { size, limit });
+            }
+        }
         atomic_write_relaxed(&self.path_for(oid), &stored)?;
         Ok(oid)
+    }
+
+    /// Returns the bytes occupied by stored objects and chunks.
+    pub fn stored_bytes(&self) -> Result<u64, Error> {
+        let mut total = 0u64;
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Ok(0);
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if !entry.file_type()?.is_dir()
+                || path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_none_or(|name| {
+                        name.len() != 2 || !name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+            {
+                continue;
+            }
+            for object in fs::read_dir(path)? {
+                let object = object?;
+                if object.file_type()?.is_file() {
+                    total = total.saturating_add(object.metadata()?.len());
+                }
+            }
+        }
+        Ok(total)
     }
 
     fn encode_stored(

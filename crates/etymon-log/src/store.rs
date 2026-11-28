@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use etymon_core::varint;
 
-use crate::{Entry, Error, Snapshot, State};
+use crate::{DEFAULT_MAX_ENTRY_BYTES, Entry, Error, MAX_ENTRY_BYTES_ENV, Snapshot, State};
 
 /// Checksum length in bytes.
 const CHECKSUM_LEN: usize = 8;
@@ -164,7 +164,9 @@ impl Log {
         let mut state = fresh.state.clone();
         state.apply(&entry)?;
 
-        append_frame(&self.segment, &entry.encode()?)?;
+        let payload = entry.encode()?;
+        check_entry_size(&payload)?;
+        append_frame(&self.segment, &payload)?;
         self.state = state;
         self.entries.push(entry);
         Ok(())
@@ -275,12 +277,34 @@ impl Log {
         state.apply(&entry)?;
 
         let payload = entry.encode()?;
+        check_entry_size(&payload)?;
         append_frame(&self.segment, &payload)?;
 
         self.state = state;
         self.entries.push(entry);
         Ok(())
     }
+}
+
+fn check_entry_size(payload: &[u8]) -> Result<(), Error> {
+    let limit = match std::env::var(MAX_ENTRY_BYTES_ENV) {
+        Ok(value) => value.parse::<u64>().map_err(|_| Error::InvalidLimit {
+            name: MAX_ENTRY_BYTES_ENV,
+            value,
+        })?,
+        Err(std::env::VarError::NotPresent) => DEFAULT_MAX_ENTRY_BYTES as u64,
+        Err(std::env::VarError::NotUnicode(value)) => {
+            return Err(Error::InvalidLimit {
+                name: MAX_ENTRY_BYTES_ENV,
+                value: value.to_string_lossy().into_owned(),
+            });
+        }
+    };
+    let size = payload.len() as u64;
+    if size > limit {
+        return Err(Error::EntryTooLarge { size, limit });
+    }
+    Ok(())
 }
 
 /// Locks the segment file, blocking or not.

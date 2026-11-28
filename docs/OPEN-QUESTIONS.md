@@ -141,7 +141,11 @@ are all closed; what remains is design detail to settle as the code lands.
       `refs/etymon/gc/<id>` and opened or closed by `etymon gc epoch`. The root
       set is a blob carried by a commit, so it needs no new object type or log
       operation. See `docs/GC.md`.
-- [ ] Quotas: per agent, per repository, per store.
+- [x] Quotas: per agent (workspace count through `ETYMON_WORKSPACE_MAX`), per
+      repository/store (stored bytes through `ETYMON_MAX_STORE_BYTES`), per object
+      (`ETYMON_MAX_OBJECT_BYTES`) and per log entry
+      (`ETYMON_MAX_LOG_ENTRY_BYTES`). Per-agent object/read quotas stay with the
+      rate-limit question.
 - [ ] Backup and restore: what is the unit, and how is a restore verified?
 
 ## 3. Operation log and control plane
@@ -296,7 +300,9 @@ are all closed; what remains is design detail to settle as the code lands.
       upgrades across a replicated cluster remain open.
 - [ ] Observability: which metrics, traces and logs are the minimum?
 - [ ] Disaster recovery: what is backed up, and how is a restore verified?
-- [ ] Resource limits: memory per connection, maximum object and log entry size.
+- [ ] Resource limits: memory per connection remains open; maximum object and log
+      entry size are enforced with `ETYMON_MAX_OBJECT_BYTES` and
+      `ETYMON_MAX_LOG_ENTRY_BYTES`.
 - [ ] Platforms: Linux only at first? What breaks on macOS and Windows?
 - [ ] How does the review TUI later layer on the CLI without duplicating logic?
 
