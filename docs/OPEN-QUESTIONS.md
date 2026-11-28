@@ -155,8 +155,10 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 3. Operation log and control plane
 
-- [ ] Log granularity: one global log, or per-branch shards? What ordering
-      guarantee does a client get?
+- [x] Log granularity: one log per repository. Every branch shares its total
+      order; a branch is a ref projection, not a shard. Per-branch shards are
+      deferred to a multi-repository daemon, because a global order is what makes
+      leases, GC epochs and integration decisions comparable.
 - [x] Determinism proof: `State::hash` hashes sequence, epoch, refs (including GC
       epoch refs), changes, change attribution and policy canonically. Tests compare
       a full replay, a second replay and a snapshot plus its tail.
@@ -180,13 +182,26 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Clock: lease TTLs use the daemon's monotonic clock; wall-clock time is only
       the log timestamp. Followers do not expire tokens, so cross-node skew cannot
       change a lease. The replicated log inherits these rules in #6.
-- [ ] Membership: static configuration or dynamic join? Quorum size?
-- [ ] Authorization: scope model and policy language.
+- [x] Membership is static: `ETYMON_RAFT_PEERS` lists every voter, and
+      `ETYMON_RAFT_NODE_ID`/`ETYMON_RAFT_LISTEN` name this node. There is no
+      dynamic join. Quorum is the majority of configured voters, so run 1, 3 or
+      5 nodes; a 2-node cluster has no failure tolerance.
+- [x] Authorization uses three scopes: `read` (log, watches, epoch), `append`
+      (log entries, leases, claims, object publication) and `admin` (epoch
+      advance, index record, snapshot, shutdown). A local uid holds all three; a
+      token carries an explicit subset. There is no wildcard or per-path scope,
+      and the daemon checks every request after authentication.
 - [x] Rate limits: `ETYMON_RATE_LIMIT` is the maximum requests per second per
       principal, counted in fixed one-second windows. Zero (the default) is
       unlimited; an invalid value stops the daemon. Object and workspace quotas
       are in section 2.
-- [ ] Audit: what is recorded, for how long, and is it tamper-evident?
+- [x] Audit: every durable mutation is an operation-log entry carrying its id,
+      actor, time, sequence and operations. Reads, leases and rejected requests
+      are not logged. Retention is unbounded until snapshot compaction, which
+      keeps the state hash but not the removed entry bytes. Tamper evidence is
+      `fsck` and content hashes, not signatures: an operator who can rewrite the
+      log can rewrite the audit. A signed audit trail remains a future security
+      feature.
 - [ ] Leader discovery: redirects, client-side retry, or a stable endpoint?
 - [x] Version negotiation and mixed-version clusters: peers exchange
       `protocol: 1` and refuse another version. A follower refuses an operation it

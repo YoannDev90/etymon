@@ -574,6 +574,18 @@ with its length and digest; restore verifies the manifest and every file before
 it creates `.etymon`, and `etymon fsck` is the post-restore check. Workspaces,
 caches, sockets and locks are excluded. See `docs/BACKUP.md`.
 
+## Control-plane decisions
+- One operation log per repository: a branch is a ref, not a shard, so every
+  append, lease and GC epoch shares one total order.
+- Raft membership is static: `ETYMON_RAFT_PEERS` lists voters and there is no
+  dynamic join. Quorum is the majority; deploy 1, 3 or 5 nodes.
+- Authorization has three fixed scopes: `read`, `append`, `admin`. Tokens carry an
+  explicit subset; local uid holds all. There is no wildcard or per-path scope.
+- Audit is the operation log: every durable mutation records id, actor, time,
+  sequence and operations. Reads and leases are not recorded, retention is
+  unbounded until snapshot compaction, and tamper evidence is `fsck` plus content
+  hashes, not signatures.
+
 ## Non-goals (for now)
 
 - Git wire-protocol compatibility. Object-level import and export are supported
