@@ -9,6 +9,7 @@ use etymon_core::oid::Oid;
 use etymon_storage::atomic_write;
 
 use crate::Error;
+use crate::backend::Backend;
 
 /// What a working directory records about itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub struct Marker {
     pub agent: String,
     /// Commit the workspace is relative to.
     pub base: Oid,
+    /// Materialisation backend.
+    pub backend: Backend,
 }
 
 impl Marker {
@@ -48,6 +51,9 @@ impl Marker {
                     branch: block.get("branch").unwrap_or("").to_string(),
                     agent: block.get("agent").unwrap_or("").to_string(),
                     base,
+                    backend: block
+                        .get("backend")
+                        .map_or(Backend::Copy, Backend::from_name),
                 }))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -67,6 +73,7 @@ impl Marker {
         if !self.agent.is_empty() {
             block.push("agent", self.agent.clone())?;
         }
+        block.push("backend", self.backend.as_str())?;
         atomic_write(
             &directory.join(etymon_repo::worktree::MARKER),
             &block.encode(),

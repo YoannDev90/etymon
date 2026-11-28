@@ -13,8 +13,8 @@ use etymon_repo::materialize_fresh;
 use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{diff_reusing, flatten};
 use etymon_workspace::{
-    Stats, Status, Workspace, agent_from_env, enforce_limit, list as list_workspaces, max_from_env,
-    remove as remove_workspace, tokens_of, ttl_from_env,
+    Backend, Stats, Status, Workspace, agent_from_env, enforce_limit, list as list_workspaces,
+    max_from_env, remove as remove_workspace, tokens_of, ttl_from_env,
 };
 use serde_json::json;
 
@@ -85,7 +85,7 @@ fn remove(raw: &str, force: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
+pub fn checkout(reference: &str, directory: &Path, backend: Option<&str>) -> Result<()> {
     let repo = discover()?;
     let _gc = repo.lock_gc_shared()?;
     enforce_limit(&repo, &agent_from_env(), ttl_from_env(), max_from_env())
@@ -97,6 +97,25 @@ pub fn checkout(reference: &str, directory: &Path) -> Result<()> {
     };
 
     ensure_empty(directory)?;
+    let backend = backend.map_or_else(Backend::from_env, Backend::from_name);
+    if backend == Backend::Overlay {
+        if directory.join(etymon_repo::worktree::MARKER).exists() {
+            bail!(
+                "{} already holds a workspace marker; overlay needs an empty mount point",
+                directory.display()
+            );
+        }
+        Workspace::create_overlay(&repo, directory, commit_oid, &branch)
+            .with_context(|| format!("create overlay workspace in {}", directory.display()))?;
+        println!(
+            "checked out {} into {}: overlayfs over a shared lower tree for {}",
+            &commit_oid.to_hex()[..16],
+            directory.display(),
+            &commit_oid.to_hex()[..16]
+        );
+        return Ok(());
+    }
+
     let stats = materialize_fresh(commit.tree, directory, repo.objects())
         .with_context(|| format!("materialize {}", directory.display()))?;
     Workspace::create(&repo, directory, commit_oid, &branch)

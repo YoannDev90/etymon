@@ -282,6 +282,12 @@ authorization, and `etymon gc` roots.
   empty checkout and writes in place; it has already created every directory, so
   the clone path does not create parents again. The other path keeps the temporary
   file and rename so a re-materialised file is never half written.
+- Checkout has two backends: copy by default, and an opt-in overlayfs mount
+  (`etymon checkout --backend overlayfs`, or `ETYMON_WORKSPACE_BACKEND`). The
+  overlay materialises each base once under `.etymon/workspaces/lower/<commit>`,
+  mounts an empty upper and work per workspace, and keeps the original lower when
+  a commit advances the base because the upper already holds every difference.
+  Removal uses a lazy unmount; lower trees are not pruned yet.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

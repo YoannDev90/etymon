@@ -87,6 +87,12 @@ target has not been measured on a COW filesystem: this sandbox has no loop devic
 and no btrfs mount, so a reflink run is not quoted. The 100 concurrent creations
 completed without a global lock and without losing a workspace state.
 
+The overlayfs backend is not in the table yet: it needs `CAP_SYS_ADMIN` and a
+filesystem that can host an upper directory. It was exercised manually on ext4
+with a two-file tree: `checkout --backend overlayfs main <dir>` mounted the
+shared lower, `status` observed two changes, and `commit` advanced the branch
+without remounting. The 10 ms creation target on COW is still not measured.
+
 ## What the numbers say
 
 **The cache pays.** 8.8× on the synthetic repository, 14× on real code. Without it,

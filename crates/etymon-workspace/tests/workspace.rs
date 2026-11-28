@@ -13,7 +13,7 @@ use etymon_core::tree::{EntryMode, Tree, TreeEntry};
 use etymon_repo::tree_builder::Change;
 use etymon_repo::worktree::{ObjectStore, Stamp};
 use etymon_repo::{Repo, create_commit, materialize};
-use etymon_workspace::{Overlay, Stats, Workspace};
+use etymon_workspace::{Backend, Overlay, Stats, Workspace, ensure_lower, lower_path};
 
 fn setup() -> (tempfile::TempDir, Repo, Oid) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -55,12 +55,33 @@ fn overlay_round_trips() {
     entries.insert(b"gone.txt".to_vec(), Change::Delete);
 
     let mut overlay = Overlay::new(Id128::from_bytes([1; 16]), "refs/heads/main", Oid::ZERO);
+    overlay.backend = Backend::Overlay;
+    overlay.lower_base = Oid::from_bytes([9; 32]);
     overlay.replace(entries.clone());
 
     let encoded = overlay.encode().expect("encode");
     let decoded = Overlay::decode(&encoded).expect("decode");
     assert_eq!(decoded.entries(), &entries);
     assert_eq!(decoded.branch, "refs/heads/main");
+    assert_eq!(decoded.backend, Backend::Overlay);
+    assert_eq!(decoded.lower_base, Oid::from_bytes([9; 32]));
+}
+
+#[test]
+fn an_overlay_refuses_the_repository_root() {
+    let (_dir, repo, commit) = setup();
+    let error = Workspace::create_overlay(&repo, repo.root(), commit, "refs/heads/main")
+        .expect_err("repository root");
+    assert!(matches!(error, etymon_workspace::Error::Overlay(_)));
+}
+
+#[test]
+fn lower_tree_is_shared_per_base() {
+    let (_dir, repo, commit) = setup();
+    let lower = ensure_lower(&repo, commit).expect("lower");
+    assert_eq!(lower, lower_path(&repo, commit));
+    assert_eq!(fs::read(lower.join("a.txt")).expect("read"), b"one\n");
+    assert_eq!(ensure_lower(&repo, commit).expect("again"), lower);
 }
 
 #[test]

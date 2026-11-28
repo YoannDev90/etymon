@@ -16,6 +16,7 @@ use etymon_repo::{PathChanges, Repo};
 use etymon_storage::{atomic_write, atomic_write_relaxed};
 
 use crate::Error;
+use crate::backend::{Backend, OverlayMount, ensure_lower, lower_path};
 use crate::marker::Marker;
 use crate::overlay::Overlay;
 use etymon_repo::Index;
@@ -63,6 +64,10 @@ pub struct Info {
     pub root: Option<PathBuf>,
     /// Last write to the state or stat cache, in seconds.
     pub last_used: i64,
+    /// Backend that materialised the workspace.
+    pub backend: Backend,
+    /// Base whose lower tree is mounted, for the overlay backend.
+    pub lower_base: Oid,
     /// True when the marker, state or TTL says it is no longer live.
     pub stale: bool,
 }
@@ -107,8 +112,37 @@ pub struct Workspace {
 impl Workspace {
     /// Creates a workspace over an already materialised directory.
     pub fn create(repo: &Repo, root: &Path, base: Oid, branch: &str) -> Result<Self, Error> {
+        Self::create_with(repo, root, base, branch, Backend::Copy)
+    }
+
+    /// Creates a workspace whose files are an overlayfs union.
+    ///
+    /// The base tree is materialised once into the shared lower directory for
+    /// `base`; the workspace itself only has an empty upper and work directory.
+    /// Mounting needs `CAP_SYS_ADMIN`.
+    pub fn create_overlay(
+        repo: &Repo,
+        root: &Path,
+        base: Oid,
+        branch: &str,
+    ) -> Result<Self, Error> {
+        Self::create_with(repo, root, base, branch, Backend::Overlay)
+    }
+
+    fn create_with(
+        repo: &Repo,
+        root: &Path,
+        base: Oid,
+        branch: &str,
+        backend: Backend,
+    ) -> Result<Self, Error> {
         fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
+        if backend == Backend::Overlay && root == repo.root().canonicalize()? {
+            return Err(Error::Overlay(
+                "an overlay workspace cannot use the repository root".to_string(),
+            ));
+        }
 
         let id = Id128::now();
         let directory = repo.workspaces_dir().join(id.to_hex());
@@ -118,22 +152,45 @@ impl Workspace {
         let stats = directory.join("stats");
         let mut overlay = Overlay::new(id, branch, base);
         overlay.agent = agent_from_env();
+        overlay.backend = backend;
+        let mount = if backend == Backend::Overlay {
+            let mount = OverlayMount::new(
+                root.clone(),
+                ensure_lower(repo, base)?,
+                directory.join("upper"),
+                directory.join("work"),
+            );
+            mount.mount()?;
+            Some(mount)
+        } else {
+            None
+        };
 
         // The marker goes first: a concurrent `list` sees a live workspace while
         // the state file is still being written, instead of a stale directory.
-        Marker {
+        if let Err(error) = (Marker {
             workspace: id,
             repo: repo.root().canonicalize()?,
             branch: overlay.branch.clone(),
             agent: overlay.agent.clone(),
             base: overlay.base,
+            backend,
+        })
+        .write(&root)
+        {
+            if let Some(mount) = &mount {
+                let _ = mount.unmount();
+            }
+            return Err(error);
         }
-        .write(&root)?;
         // The marker is durable and carries the initial overlay fields. The
         // state file is only a cache of them until the first change, so it can
         // be written without an fsync and reconstructed if a crash loses it.
         if let Err(error) = atomic_write_relaxed(&state, &overlay.encode()?) {
             let _ = fs::remove_file(root.join(etymon_repo::worktree::MARKER));
+            if let Some(mount) = &mount {
+                let _ = mount.unmount();
+            }
             return Err(error.into());
         }
         fs::write(directory.join("root"), root.as_os_str().as_bytes())?;
@@ -163,6 +220,7 @@ impl Workspace {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     let mut overlay = Overlay::new(marker.workspace, &marker.branch, marker.base);
                     overlay.agent = marker.agent.clone();
+                    overlay.backend = marker.backend;
                     overlay
                 }
                 Err(error) => return Err(error.into()),
@@ -437,6 +495,8 @@ pub fn list(repo: &Repo, ttl: u64) -> Result<Vec<Info>, Error> {
             agent: String::new(),
             root: None,
             last_used: modified(&state).max(modified(&state_dir.join("stats"))),
+            backend: Backend::Copy,
+            lower_base: Oid::ZERO,
             stale: true,
         };
         let mut live = false;
@@ -449,6 +509,7 @@ pub fn list(repo: &Repo, ttl: u64) -> Result<Vec<Info>, Error> {
                 info.base = marker.base;
                 info.branch = marker.branch;
                 info.agent = marker.agent;
+                info.backend = marker.backend;
                 live = true;
                 if !state.exists() {
                     info.last_used = modified(&state_dir).max(modified(&state_dir.join("stats")));
@@ -461,6 +522,8 @@ pub fn list(repo: &Repo, ttl: u64) -> Result<Vec<Info>, Error> {
             info.base = overlay.base;
             info.branch = overlay.branch;
             info.agent = overlay.agent;
+            info.backend = overlay.backend;
+            info.lower_base = overlay.lower_base;
         }
         // A directory whose state is missing is either being created or left by
         // a crash. Keep it for a short grace period, then let cleanup take it.
@@ -491,6 +554,15 @@ pub fn remove(repo: &Repo, id: Id128, force: bool, ttl: u64) -> Result<Info, Err
         && let Ok(Some(marker)) = Marker::read(root)
         && marker.workspace == id
     {
+        if info.backend == Backend::Overlay {
+            let mount = OverlayMount::new(
+                root.clone(),
+                lower_path(repo, info.lower_base),
+                repo.workspaces_dir().join(id.to_hex()).join("upper"),
+                repo.workspaces_dir().join(id.to_hex()).join("work"),
+            );
+            mount.unmount()?;
+        }
         let _ = fs::remove_file(root.join(etymon_repo::worktree::MARKER));
     }
     match fs::remove_dir_all(repo.workspaces_dir().join(id.to_hex())) {

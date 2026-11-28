@@ -411,6 +411,9 @@ enum Command {
         /// Directory to fill; it must be absent or empty.
         #[arg(default_value = ".")]
         directory: PathBuf,
+        /// Materialisation backend; defaults to ETYMON_WORKSPACE_BACKEND.
+        #[arg(long, value_parser = ["copy", "overlayfs", "overlay"])]
+        backend: Option<String>,
     },
 }
 
@@ -610,7 +613,8 @@ fn run_human(command: Command) -> Result<()> {
         Command::Checkout {
             reference,
             directory,
-        } => workspace::checkout(&reference, &directory),
+            backend,
+        } => workspace::checkout(&reference, &directory, backend.as_deref()),
     }
 }
 

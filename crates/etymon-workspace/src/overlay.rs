@@ -13,6 +13,7 @@ use etymon_core::tree::EntryMode;
 use etymon_repo::tree_builder::{Change, PathChanges};
 
 use crate::Error;
+use crate::backend::Backend;
 use crate::hex;
 
 /// Paths a workspace changed relative to its base.
@@ -26,6 +27,11 @@ pub struct Overlay {
     pub agent: String,
     /// Commit the overlay is relative to; the zero oid means no base.
     pub base: Oid,
+    /// Base whose lower tree is mounted; it stays put until the workspace is
+    /// recreated, because the upper carries every difference from it.
+    pub lower_base: Oid,
+    /// Backend that materialises the workspace.
+    pub backend: Backend,
     entries: BTreeMap<Vec<u8>, Change>,
 }
 
@@ -38,6 +44,8 @@ impl Overlay {
             branch: branch.into(),
             agent: String::new(),
             base,
+            lower_base: base,
+            backend: Backend::Copy,
             entries: BTreeMap::new(),
         }
     }
@@ -77,6 +85,8 @@ impl Overlay {
             block.push("agent", self.agent.clone())?;
         }
         block.push("base", self.base.to_hex())?;
+        block.push("lower", self.lower_base.to_hex())?;
+        block.push("backend", self.backend.as_str())?;
 
         let mut out = block.encode();
         out.push(b'\n');
@@ -109,6 +119,10 @@ impl Overlay {
         let branch = block.get("branch").unwrap_or("").to_string();
         let agent = block.get("agent").unwrap_or("").to_string();
         let base = Oid::from_hex(block.get("base").ok_or(Error::MissingField("base"))?)?;
+        let lower_base = block.get("lower").map_or(Ok(base), Oid::from_hex)?;
+        let backend = block
+            .get("backend")
+            .map_or(Backend::Copy, Backend::from_name);
 
         let mut entries = BTreeMap::new();
         for line in body.split(|&byte| byte == b'\n') {
@@ -160,6 +174,8 @@ impl Overlay {
             branch,
             agent,
             base,
+            lower_base,
+            backend,
             entries,
         })
     }

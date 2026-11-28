@@ -158,14 +158,24 @@ are all closed; what remains is design detail to settle as the code lands.
       runtime and needs no mount. `btrfs` subvolumes, `overlayfs` and FUSE are
       deferred; a reflink is shared with the immutable object, so a working file
       that changes is copied by the filesystem.
-- [ ] #9 follow-up: add the `btrfs` subvolume and `overlayfs` mount backends and
-      measure the 10 ms creation target on a COW filesystem. This sandbox has no
-      loop device and no btrfs module; an overlayfs mount does work with
-      `CAP_SYS_ADMIN` (the sandbox has passwordless `sudo`), but a normal agent
-      process does not, so the reflink path remains the v1 backend and the COW
-      number is deliberately not quoted. On ext4 the measured tree is 11 ms after
-      the parallel, in-place materialiser.
-- [ ] Does an agent see a real filesystem path or a virtual mount?
+- [x] `overlayfs` mount backend: `etymon checkout --backend overlayfs` (or
+      `ETYMON_WORKSPACE_BACKEND=overlayfs`) materialises the base tree once in a
+      shared lower directory and mounts a per-workspace upper over it. It needs
+      `CAP_SYS_ADMIN`, so it is never selected implicitly. The upper and work
+      directories live under the workspace state, the lower is keyed by the base
+      commit, and a commit keeps the original lower because the upper already
+      carries every difference. Measured manually on ext4 with a two-file tree;
+      the 10 ms creation target is still not quoted for COW, and lower pruning
+      after the last workspace on a base is not implemented.
+- [ ] #9 follow-up: add the `btrfs` subvolume backend. This sandbox has no loop
+      device and no btrfs module; overlayfs was exercised with passwordless
+      `sudo`. A normal agent process does not have mount privileges, so the
+      reflink path remains the default and the COW number is deliberately not
+      quoted. On ext4 the measured tree is 11 ms after the parallel, in-place
+      materialiser.
+- [x] Does an agent see a real filesystem path or a virtual mount? Real path for
+      the copy default; with `overlayfs`, the workspace root is a mountpoint and
+      the lower and upper are hidden under `.etymon/workspaces`.
 - [ ] Sandbox: how is the execution environment created, what is mounted, what are
       the network and resource limits?
 - [ ] Build caches (`cargo` target, `node_modules`): shared by content? How do

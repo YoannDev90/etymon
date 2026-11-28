@@ -260,10 +260,13 @@ merge.
   benchmark or a fallback. The clone reads only the object header and shares the
   immutable payload, so mutating the working file triggers COW. btrfs and
   reflink-enabled XFS therefore use reflink without a mount; overlayfs uses the
-  upper layer's capability. btrfs subvolumes and overlayfs mounts are deferred:
-  both need a pre-materialised lower directory and mount privileges, and neither
-  is needed to get COW from a reflink. Every benchmark records the filesystem and
-  the backend counts.
+  upper layer's capability. `etymon checkout --backend overlayfs` (or
+  `ETYMON_WORKSPACE_BACKEND=overlayfs`) is an opt-in mount backend: the base tree
+  is materialised once into `.etymon/workspaces/lower/<commit>` and each
+  workspace mounts an empty upper over it. It needs `CAP_SYS_ADMIN` and is never
+  selected implicitly. A commit advances the base without remounting, because the
+  upper carries every difference from the lower. btrfs subvolumes are still
+  deferred. Every benchmark records the filesystem and the backend counts.
 - **Lazy fetch.** The base tree is fetched on demand and in batches.
 - **Early conflict detection.** At write time, from leases and from the semantic
   graph, not at merge time.
@@ -272,8 +275,8 @@ merge.
   agent, last use and whether it is active or stale. A workspace is stale when its
   marker, state or root is gone, or when its last write is older than
   `ETYMON_WORKSPACE_TTL` seconds (seven days by default; zero disables the TTL).
-  `etymon workspace remove <id>` deletes only the marker and state, never the files
-  or the objects, and refuses an active workspace unless `--force` is given. The
+  `etymon workspace remove <id>` unmounts an overlay, then deletes only the marker
+  and state, never the files or the objects, and refuses an active workspace unless `--force` is given. The
   command takes the collection guard shared, so `etymon gc` cannot see a half-removed
   workspace, and releases the lease and claim tokens the workspace recorded.
   `ETYMON_WORKSPACE_MAX` bounds active workspaces per `ETYMON_AGENT` (64 by default;

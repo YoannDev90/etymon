@@ -8,11 +8,13 @@
 //! The overlay is client state. It is folded onto the base when a change is
 //! sealed, so the log never carries a partial tree.
 
+mod backend;
 mod hex;
 mod marker;
 mod overlay;
 mod workspace;
 
+pub use backend::{Backend, OverlayMount, ensure_lower, lower_path};
 pub use etymon_repo::Index as Stats;
 pub use marker::Marker;
 pub use overlay::Overlay;
@@ -27,6 +29,9 @@ pub enum Error {
     /// The overlay version is not supported.
     #[error("unsupported overlay version {0:?}")]
     UnsupportedOverlayVersion(String),
+    /// An overlay mount or unmount failed.
+    #[error("overlayfs: {0}")]
+    Overlay(String),
     /// A required header is missing.
     #[error("overlay is missing {0}")]
     MissingField(&'static str),
