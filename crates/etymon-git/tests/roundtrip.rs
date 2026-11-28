@@ -280,7 +280,7 @@ fn a_merge_commit_and_a_gitlink_round_trip() {
 }
 
 #[test]
-fn a_sha256_repository_is_refused() {
+fn a_sha256_repository_round_trips_through_a_pack() {
     let source = tempdir().expect("source");
     fs::create_dir_all(source.path()).expect("mkdir");
     let output = Command::new("git")
@@ -290,6 +290,7 @@ fn a_sha256_repository_is_refused() {
         .output()
         .expect("run git");
     if !output.status.success() {
+        eprintln!("skipping SHA-256 test: git does not support sha256");
         return;
     }
     git(source.path(), &["config", "user.name", "Etymon Test"]);
@@ -298,15 +299,54 @@ fn a_sha256_repository_is_refused() {
         &["config", "user.email", "etymon@example.test"],
     );
     write(source.path(), "file.txt", b"hello\n");
+    write(source.path(), "src/lib.rs", b"pub fn walk() {}\n");
     git(source.path(), &["add", "."]);
     git(source.path(), &["commit", "-q", "-m", "base"]);
+    git(source.path(), &["tag", "-a", "v1", "-m", "tag"]);
+    let gitlink = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    git(
+        source.path(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{gitlink},sub"),
+        ],
+    );
+    git(source.path(), &["commit", "-q", "-m", "gitlink"]);
+    git(source.path(), &["gc", "--quiet"]);
 
     let etymon_dir = tempdir().expect("etymon");
     let repo = Repo::init(etymon_dir.path()).expect("init etymon");
-    let error = import(&repo, source.path()).expect_err("SHA-256 must be refused");
+    let report = import(&repo, source.path()).expect("import sha256");
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(
+        fs::read_to_string(etymon_dir.path().join(".etymon/git")).expect("sidecar"),
+        "etymon-git: 1\nhash: sha256\n"
+    );
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export sha256");
+    assert_eq!(
+        git(&destination, &["rev-parse", "--show-object-format"]).trim(),
+        "sha256"
+    );
+    assert_eq!(
+        ref_value(source.path(), "HEAD"),
+        ref_value(&destination, "HEAD")
+    );
+    assert_eq!(object_set(source.path()), object_set(&destination));
+    let fsck = Command::new("git")
+        .arg("-C")
+        .arg(&destination)
+        .arg("fsck")
+        .output()
+        .expect("git fsck");
     assert!(
-        error.to_string().contains("SHA-256") || error.to_string().contains("sha256"),
-        "{error}"
+        fsck.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fsck.stderr)
     );
 }
 

@@ -1,10 +1,11 @@
 //! Import and export bridge to Git repositories.
 //!
 //! This bridge reads loose objects and packfiles and writes loose objects with
-//! SHA-1 object identifiers. A Git object is translated into its Etymon peer;
+//! either Git object format. A Git object is translated into its Etymon peer;
 //! export rebuilds the Git bytes from the Etymon object, so an imported
-//! repository round-trips without a side table. SHA-256 repositories and
-//! incremental import are reported as unsupported rather than guessed at.
+//! repository round-trips without a side table. The object format and the
+//! Gitlink width are recorded in `.etymon/git`; incremental import is reported
+//! as unsupported rather than guessed at.
 
 mod pack;
 
@@ -27,12 +28,60 @@ use etymon_storage::atomic_write_relaxed;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use sha1::{Digest, Sha1};
+use sha1::Sha1;
+use sha2::Sha256;
 
 use pack::PackSet;
 
 /// Length of a SHA-1 Git object identifier.
 pub const GIT_OID_LEN: usize = 20;
+
+/// Length of a SHA-256 Git object identifier.
+pub const GIT_SHA256_LEN: usize = 32;
+
+/// The object format of a Git repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitHash {
+    /// Git's original SHA-1 format.
+    Sha1,
+    /// Git's SHA-256 format.
+    Sha256,
+}
+
+impl GitHash {
+    /// Returns the identifier length in bytes.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        match self {
+            Self::Sha1 => GIT_OID_LEN,
+            Self::Sha256 => GIT_SHA256_LEN,
+        }
+    }
+
+    /// Returns the Git configuration name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+        }
+    }
+
+    /// Hashes a complete Git object, header included.
+    fn digest(self, raw: &[u8]) -> GitOid {
+        use sha1::Digest as _;
+        match self {
+            Self::Sha1 => {
+                let digest: [u8; GIT_OID_LEN] = Sha1::digest(raw).into();
+                GitOid::from_bytes(digest)
+            }
+            Self::Sha256 => {
+                let digest: [u8; GIT_SHA256_LEN] = Sha256::digest(raw).into();
+                GitOid::from_sha256(digest)
+            }
+        }
+    }
+}
 
 /// Errors from the Git bridge.
 #[derive(Debug, thiserror::Error)]
@@ -69,9 +118,12 @@ pub enum Error {
     EtymonNotEmpty,
 }
 
-/// A SHA-1 Git object identifier.
+/// A Git object identifier, SHA-1 or SHA-256.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GitOid([u8; GIT_OID_LEN]);
+pub struct GitOid {
+    bytes: [u8; GIT_SHA256_LEN],
+    len: u8,
+}
 
 impl std::fmt::Display for GitOid {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -80,38 +132,90 @@ impl std::fmt::Display for GitOid {
 }
 
 impl GitOid {
-    /// Parses 40 hexadecimal characters.
+    /// Parses 40 or 64 hexadecimal characters.
     pub fn from_hex(text: &str) -> Result<Self, Error> {
         let bytes = text.as_bytes();
-        if bytes.len() != GIT_OID_LEN * 2 {
+        let len = if bytes.len() == GIT_OID_LEN * 2 {
+            GIT_OID_LEN
+        } else if bytes.len() == GIT_SHA256_LEN * 2 {
+            GIT_SHA256_LEN
+        } else {
             return Err(Error::Malformed(format!("invalid Git object id {text:?}")));
-        }
-        let mut out = [0u8; GIT_OID_LEN];
-        for (index, slot) in out.iter_mut().enumerate() {
+        };
+        let mut out = [0u8; GIT_SHA256_LEN];
+        for (index, slot) in out[..len].iter_mut().enumerate() {
             let high = hex_value(bytes[index * 2])?;
             let low = hex_value(bytes[index * 2 + 1])?;
             *slot = (high << 4) | low;
         }
-        Ok(Self(out))
+        Ok(Self {
+            bytes: out,
+            len: len as u8,
+        })
     }
 
-    /// Builds an identifier from raw bytes.
+    /// Builds a SHA-1 identifier from raw bytes.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; GIT_OID_LEN]) -> Self {
-        Self(bytes)
+        let mut out = [0u8; GIT_SHA256_LEN];
+        let mut index = 0;
+        while index < GIT_OID_LEN {
+            out[index] = bytes[index];
+            index += 1;
+        }
+        Self {
+            bytes: out,
+            len: GIT_OID_LEN as u8,
+        }
+    }
+
+    /// Builds a SHA-256 identifier from raw bytes.
+    #[must_use]
+    pub const fn from_sha256(bytes: [u8; GIT_SHA256_LEN]) -> Self {
+        Self {
+            bytes,
+            len: GIT_SHA256_LEN as u8,
+        }
+    }
+
+    /// Builds an identifier from raw bytes of either supported length.
+    pub fn from_raw(bytes: &[u8]) -> Result<Self, Error> {
+        match bytes.len() {
+            GIT_OID_LEN => {
+                let mut out = [0u8; GIT_OID_LEN];
+                out.copy_from_slice(bytes);
+                Ok(Self::from_bytes(out))
+            }
+            GIT_SHA256_LEN => {
+                let mut out = [0u8; GIT_SHA256_LEN];
+                out.copy_from_slice(bytes);
+                Ok(Self::from_sha256(out))
+            }
+            other => Err(Error::Malformed(format!("Git object id has {other} bytes"))),
+        }
     }
 
     /// Returns the raw bytes.
     #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; GIT_OID_LEN] {
-        &self.0
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+
+    /// Returns the object format.
+    #[must_use]
+    pub const fn hash(self) -> GitHash {
+        if self.len as usize == GIT_SHA256_LEN {
+            GitHash::Sha256
+        } else {
+            GitHash::Sha1
+        }
     }
 
     /// Renders the identifier as lowercase hexadecimal.
     #[must_use]
     pub fn to_hex(self) -> String {
-        let mut out = String::with_capacity(GIT_OID_LEN * 2);
-        for byte in self.0 {
+        let mut out = String::with_capacity(usize::from(self.len) * 2);
+        for byte in self.as_bytes() {
             out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
             out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
         }
@@ -163,22 +267,23 @@ impl Report {
 /// unrelated histories by accident.
 pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
     let git_dir = resolve_git_dir(worktree)?;
-    reject_sha256(&git_dir)?;
+    let hash = read_git_hash(&git_dir)?;
     let mut log = Log::open_writer(repo.log_dir())?;
     if log.state().sequence != 0 {
         return Err(Error::EtymonNotEmpty);
     }
 
-    let refs = read_refs(&git_dir)?;
+    let refs = read_refs(&git_dir, hash)?;
     if refs.is_empty() {
         return Err(Error::Unsupported(
             "the Git repository has no refs".to_string(),
         ));
     }
-    let packs = PackSet::open(&git_dir)?;
+    let packs = PackSet::open(&git_dir, hash)?;
     let mut importer = Importer {
         repo,
         git_dir,
+        hash,
         packs,
         objects: HashMap::new(),
         report: Report::default(),
@@ -221,10 +326,11 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
         time: now_seconds(),
         operations,
     };
+    write_git_sidecar(repo, hash)?;
     log.append_exclusive(entry)?;
     importer.report.refs = imported_refs.len();
 
-    let head = read_head(&importer.git_dir, &refs)?;
+    let head = read_head(&importer.git_dir, &refs, hash)?;
     let head = match head {
         Some(HeadValue::Symbolic(name)) if imported_refs.contains_key(&name) => {
             Head::Symbolic(name)
@@ -272,9 +378,11 @@ pub fn export(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
         ));
     }
 
+    let hash = read_git_sidecar(repo)?;
     let mut exporter = Exporter {
         repo,
         git_dir: git_dir.clone(),
+        hash,
         objects: HashMap::new(),
         report: Report::default(),
     };
@@ -305,11 +413,7 @@ pub fn export(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
     fs::create_dir_all(git_dir.join("objects"))?;
     fs::create_dir_all(git_dir.join("refs").join("heads"))?;
     fs::create_dir_all(git_dir.join("refs").join("tags"))?;
-    let config = if bare {
-        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n"
-    } else {
-        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"
-    };
+    let config = git_config(hash, bare);
     fs::write(git_dir.join("config"), config)?;
 
     for (name, git_oid) in &exported_refs {
@@ -400,6 +504,7 @@ struct GitObject {
 struct Importer<'a> {
     repo: &'a Repo,
     git_dir: PathBuf,
+    hash: GitHash,
     packs: PackSet,
     objects: HashMap<GitOid, Oid>,
     report: Report,
@@ -447,6 +552,7 @@ impl Importer<'_> {
     fn import_tree(&mut self, payload: &[u8]) -> Result<Tree, Error> {
         let mut entries = Vec::new();
         let mut pos = 0;
+        let hash_len = self.hash.len();
         while pos < payload.len() {
             let space = payload[pos..]
                 .iter()
@@ -461,13 +567,12 @@ impl Importer<'_> {
                 .ok_or_else(|| Error::Malformed("tree entry has no NUL".to_string()))?;
             let name = payload[pos..pos + nul].to_vec();
             pos += nul + 1;
-            let target: [u8; GIT_OID_LEN] = payload
-                .get(pos..pos + GIT_OID_LEN)
-                .ok_or_else(|| Error::Malformed("tree entry is truncated".to_string()))?
-                .try_into()
-                .expect("length checked");
-            pos += GIT_OID_LEN;
-            let target = GitOid::from_bytes(target);
+            let target = GitOid::from_raw(
+                payload
+                    .get(pos..pos + hash_len)
+                    .ok_or_else(|| Error::Malformed("tree entry is truncated".to_string()))?,
+            )?;
+            pos += hash_len;
             let (mode, oid) = match mode {
                 "100644" => (EntryMode::File, self.import_object(target)?),
                 "100755" => (EntryMode::Executable, self.import_object(target)?),
@@ -544,6 +649,7 @@ impl Importer<'_> {
 struct Exporter<'a> {
     repo: &'a Repo,
     git_dir: PathBuf,
+    hash: GitHash,
     objects: HashMap<Oid, GitOid>,
     report: Report,
 }
@@ -572,7 +678,7 @@ impl Exporter<'_> {
                 (GitKind::Tag, self.export_tag(&tag)?)
             }
         };
-        let git_oid = write_loose(&self.git_dir, kind, &payload)?;
+        let git_oid = write_loose(&self.git_dir, kind, &payload, self.hash)?;
         self.objects.insert(oid, git_oid);
         Ok(git_oid)
     }
@@ -588,7 +694,7 @@ impl Exporter<'_> {
                 EntryMode::Tree => "40000",
             };
             let git_oid = if entry.mode == EntryMode::Gitlink {
-                gitlink_git_oid(entry.oid)?
+                gitlink_git_oid(entry.oid, self.hash)?
             } else {
                 self.export_object(entry.oid)?
             };
@@ -661,20 +767,20 @@ fn git_tree_key(mode: EntryMode, name: &[u8]) -> Vec<u8> {
 
 fn gitlink_oid(git_oid: GitOid) -> Oid {
     let mut bytes = [0u8; etymon_core::oid::OID_LEN];
-    bytes[..GIT_OID_LEN].copy_from_slice(git_oid.as_bytes());
+    bytes[..git_oid.as_bytes().len()].copy_from_slice(git_oid.as_bytes());
     Oid::from_bytes(bytes)
 }
 
-fn gitlink_git_oid(oid: Oid) -> Result<GitOid, Error> {
+fn gitlink_git_oid(oid: Oid, hash: GitHash) -> Result<GitOid, Error> {
     let bytes = oid.as_bytes();
-    if bytes[GIT_OID_LEN..].iter().any(|&byte| byte != 0) {
-        return Err(Error::Unsupported(
-            "a gitlink does not carry a raw Git SHA-1".to_string(),
-        ));
+    let len = hash.len();
+    if bytes[len..].iter().any(|&byte| byte != 0) {
+        return Err(Error::Unsupported(format!(
+            "a gitlink does not carry a raw Git {}",
+            hash.name()
+        )));
     }
-    let mut sha = [0u8; GIT_OID_LEN];
-    sha.copy_from_slice(&bytes[..GIT_OID_LEN]);
-    Ok(GitOid::from_bytes(sha))
+    Ok(GitOid::from_raw(&bytes[..len])?)
 }
 
 fn push_git_header(out: &mut Vec<u8>, key: &str, value: &str) {
@@ -745,7 +851,7 @@ fn parse_git_headers(payload: &[u8]) -> Result<(GitHeaders, Vec<u8>), Error> {
     ))
 }
 
-fn reject_sha256(git_dir: &Path) -> Result<(), Error> {
+fn read_git_hash(git_dir: &Path) -> Result<GitHash, Error> {
     let config = fs::read_to_string(git_dir.join("config")).unwrap_or_default();
     for line in config.lines() {
         let line = line.trim();
@@ -755,16 +861,74 @@ fn reject_sha256(git_dir: &Path) -> Result<(), Error> {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim().eq_ignore_ascii_case("objectformat")
-            && !value.trim().eq_ignore_ascii_case("sha1")
-        {
-            return Err(Error::Unsupported(format!(
-                "Git object format {} (only SHA-1 is implemented)",
-                value.trim()
-            )));
+        if key.trim().eq_ignore_ascii_case("objectformat") {
+            return match value.trim().to_ascii_lowercase().as_str() {
+                "sha1" => Ok(GitHash::Sha1),
+                "sha256" => Ok(GitHash::Sha256),
+                other => Err(Error::Unsupported(format!("Git object format {other}"))),
+            };
         }
     }
+    Ok(GitHash::Sha1)
+}
+
+fn read_git_sidecar(repo: &Repo) -> Result<GitHash, Error> {
+    let path = Repo::metadata_dir(repo.root()).join("git");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(GitHash::Sha1),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    let mut version = None;
+    let mut hash = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(": ") else {
+            continue;
+        };
+        match key {
+            "etymon-git" => version = Some(value),
+            "hash" => hash = Some(value),
+            _ => {}
+        }
+    }
+    if version != Some("1") {
+        return Err(Error::Malformed(
+            "the Git bridge sidecar has an unsupported version".to_string(),
+        ));
+    }
+    match hash {
+        Some("sha1") => Ok(GitHash::Sha1),
+        Some("sha256") => Ok(GitHash::Sha256),
+        Some(other) => Err(Error::Unsupported(format!(
+            "Git object format {other} in the bridge sidecar"
+        ))),
+        None => Err(Error::Malformed(
+            "the Git bridge sidecar has no hash".to_string(),
+        )),
+    }
+}
+
+fn write_git_sidecar(repo: &Repo, hash: GitHash) -> Result<(), Error> {
+    let path = Repo::metadata_dir(repo.root()).join("git");
+    let payload = format!("etymon-git: 1\nhash: {}\n", hash.name());
+    etymon_storage::atomic_write(&path, payload.as_bytes())?;
     Ok(())
+}
+
+fn git_config(hash: GitHash, bare: bool) -> String {
+    let mut config = format!(
+        "[core]\n\trepositoryformatversion = {}\n\tfilemode = true\n",
+        if hash == GitHash::Sha256 { 1 } else { 0 }
+    );
+    if bare {
+        config.push_str("\tbare = true\n");
+    } else {
+        config.push_str("\tbare = false\n\tlogallrefupdates = true\n");
+    }
+    if hash == GitHash::Sha256 {
+        config.push_str("[extensions]\n\tobjectformat = sha256\n");
+    }
+    config
 }
 
 fn ensure_empty_git_dir(git_dir: &Path) -> Result<(), Error> {
@@ -837,8 +1001,7 @@ fn read_loose(git_dir: &Path, oid: GitOid) -> Result<GitObject, Error> {
     let mut decoder = ZlibDecoder::new(&compressed[..]);
     let mut raw = Vec::new();
     decoder.read_to_end(&mut raw)?;
-    let digest: [u8; GIT_OID_LEN] = <Sha1 as Digest>::digest(&raw).into();
-    if &digest != oid.as_bytes() {
+    if oid.hash().digest(&raw) != oid {
         return Err(Error::Malformed(format!(
             "Git object {hex} does not hash to its name"
         )));
@@ -869,15 +1032,19 @@ fn read_loose(git_dir: &Path, oid: GitOid) -> Result<GitObject, Error> {
     })
 }
 
-fn write_loose(git_dir: &Path, kind: GitKind, payload: &[u8]) -> Result<GitOid, Error> {
+fn write_loose(
+    git_dir: &Path,
+    kind: GitKind,
+    payload: &[u8],
+    hash: GitHash,
+) -> Result<GitOid, Error> {
     let mut raw = Vec::with_capacity(payload.len() + 32);
     raw.extend_from_slice(kind.name().as_bytes());
     raw.push(b' ');
     raw.extend_from_slice(payload.len().to_string().as_bytes());
     raw.push(0);
     raw.extend_from_slice(payload);
-    let digest: [u8; GIT_OID_LEN] = <Sha1 as Digest>::digest(&raw).into();
-    let git_oid = GitOid::from_bytes(digest);
+    let git_oid = hash.digest(&raw);
     let hex = git_oid.to_hex();
     let path = git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
     if path.exists() {
@@ -899,7 +1066,11 @@ enum HeadValue {
     Detached(GitOid),
 }
 
-fn read_head(git_dir: &Path, refs: &BTreeMap<String, GitOid>) -> Result<Option<HeadValue>, Error> {
+fn read_head(
+    git_dir: &Path,
+    refs: &BTreeMap<String, GitOid>,
+    hash: GitHash,
+) -> Result<Option<HeadValue>, Error> {
     let bytes = match fs::read(git_dir.join("HEAD")) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -914,10 +1085,12 @@ fn read_head(git_dir: &Path, refs: &BTreeMap<String, GitOid>) -> Result<Option<H
         }
         return Ok(None);
     }
-    Ok(Some(HeadValue::Detached(GitOid::from_hex(text)?)))
+    let oid = GitOid::from_hex(text)?;
+    check_ref_hash(oid, hash)?;
+    Ok(Some(HeadValue::Detached(oid)))
 }
 
-fn read_refs(git_dir: &Path) -> Result<BTreeMap<String, GitOid>, Error> {
+fn read_refs(git_dir: &Path, hash: GitHash) -> Result<BTreeMap<String, GitOid>, Error> {
     let mut refs = BTreeMap::new();
     let packed = git_dir.join("packed-refs");
     match fs::read(&packed) {
@@ -932,7 +1105,9 @@ fn read_refs(git_dir: &Path) -> Result<BTreeMap<String, GitOid>, Error> {
                         "packed-refs line has no ref name".to_string(),
                     ));
                 };
-                refs.insert(name.to_string(), GitOid::from_hex(oid)?);
+                let oid = GitOid::from_hex(oid)?;
+                check_ref_hash(oid, hash)?;
+                refs.insert(name.to_string(), oid);
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -962,7 +1137,9 @@ fn read_refs(git_dir: &Path) -> Result<BTreeMap<String, GitOid>, Error> {
                     if let Some(target) = text.strip_prefix("ref: ") {
                         symbolic.insert(name, target.to_string());
                     } else {
-                        refs.insert(name, GitOid::from_hex(text)?);
+                        let oid = GitOid::from_hex(text)?;
+                        check_ref_hash(oid, hash)?;
+                        refs.insert(name, oid);
                     }
                 }
             }
@@ -982,6 +1159,17 @@ fn read_refs(git_dir: &Path) -> Result<BTreeMap<String, GitOid>, Error> {
         }
     }
     Ok(refs)
+}
+
+fn check_ref_hash(oid: GitOid, hash: GitHash) -> Result<(), Error> {
+    if oid.hash() != hash {
+        return Err(Error::Malformed(format!(
+            "Git ref {} does not use {}",
+            oid.to_hex(),
+            hash.name()
+        )));
+    }
+    Ok(())
 }
 
 fn write_ref(git_dir: &Path, name: &str, oid: GitOid) -> Result<(), Error> {

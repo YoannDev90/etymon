@@ -16,7 +16,7 @@ It covers:
 
 - loose and packed objects: blob, tree, commit and annotated tag;
 - pack index v1 and v2, PACK v2 and v3, and `OFS_DELTA`/`REF_DELTA` chains;
-- SHA-1 object identifiers;
+- SHA-1 and SHA-256 object identifiers, selected from the repository config;
 - file, executable, symlink, subtree and gitlink modes;
 - refs under `refs/`, plus `packed-refs` and symbolic refs (resolved to their
   target object; only `HEAD` keeps its symbolic form);
@@ -26,7 +26,6 @@ It covers:
 
 It does not cover:
 
-- SHA-256 repositories;
 - alternate object stores: a base that only exists in `objects/info/alternates`
   is missing, not silently fetched;
 - incremental or resumable import;
@@ -50,14 +49,23 @@ containing the `ref.updated` operations. `HEAD` is written after the entry.
 Objects come from loose files first. When a loose file is absent, the bridge
 reads `objects/pack/*.idx`, finds the offset, inflates the PACK entry and follows
 `OFS_DELTA` and `REF_DELTA` bases. Deltas may chain and may cross packs; a base
-may also be loose. The reconstructed object is hashed and must match the id the
-index and the tree or commit named. The index checksum and the pack trailer are
-checked when the index is loaded.
+may also be loose. The reconstructed object is hashed with the repository's
+object format and must match the id the index and the tree or commit named. The
+index checksum and the pack trailer are checked with the same hash when the index
+is loaded.
 
-Gitlinks are preserved without fetching the submodule: the Git SHA-1 is stored in
-the first 20 bytes of the Etymon tree entry's identifier, with the rest zero.
-Export reads it back exactly. A gitlink created by Etymon itself has no raw Git
-SHA-1, so exporting it is refused rather than invented.
+The object format is read from `objectformat` under `[extensions]` in the Git
+config, defaulting to SHA-1. Import records it in `.etymon/git` as
+`etymon-git: 1` and `hash: sha1` or `hash: sha256`; export reads the sidecar and
+writes the matching Git config. An unknown format is refused, and a ref or tree
+entry whose identifier length disagrees with the configured format is malformed,
+not guessed.
+
+Gitlinks are preserved without fetching the submodule: the raw Git identifier is
+stored at the start of the Etymon tree entry's identifier (20 bytes for SHA-1,
+32 for SHA-256), with the rest zero. Export reads it back with the repository's
+width. A gitlink created by Etymon itself has no raw Git identifier, so exporting
+it is refused rather than invented.
 
 An unsupported mode or ref is listed in the report and skipped. Objects already
 written before a later failure stay in the store as unreachable objects; `fsck`
@@ -99,9 +107,9 @@ Both commands accept `--json`. The human report is one line followed by
 a repository with a nested tree, an executable, a symlink and an annotated tag;
 a merge commit and a gitlink; a commit with an unknown header; and packed
 repositories with `OFS_DELTA`, `REF_DELTA`, a v1 pack index and a mix of loose
-and packed objects. It imports each one, exports it, compares every reachable
-object id and ref, and runs `git fsck --full` on the export. A SHA-256 repository
-is checked to be refused.
+and packed objects. A SHA-256 repository is packed with `git gc`, imported,
+exported and checked with `git fsck`. It imports each one, exports it, compares
+every reachable object id and ref, and runs `git fsck --full` on the export.
 
 The CLI test `git_import_and_export_round_trip` runs the same path through the
 `etymon` binary.

@@ -305,6 +305,10 @@ authorization, and `etymon gc` roots.
   being ignored.
 - A connection that fails is the client's problem, not the daemon's: `serve` logs and
   carries on, and a client that hangs up before the answer is ignored.
+- The Git bridge records the source object format in `.etymon/git` (`etymon-git: 1`,
+  `hash: sha1|sha256`). Pack indices, refs, trees and gitlinks are sized from it;
+  an unknown format or a mismatched identifier length is refused. The sidecar is
+  part of a repository backup.
 - `etymon workspace exec [id] -- <program> [args...]` runs a command with the
   workspace root as its directory, sets `ETYMON_WORKSPACE`, `ETYMON_AGENT`,
   `ETYMON_BASE` and `ETYMON_BRANCH`, and exits with the child's status. Without
@@ -386,7 +390,7 @@ authorization, and `etymon gc` roots.
 
 ## Git bridge
 
-- `etymon-git` imports loose and packed SHA-1 Git objects and exports loose
+- `etymon-git` imports loose and packed SHA-1 and SHA-256 Git objects and exports loose
   objects and refs. It is one-shot: import requires an empty Etymon repository,
   and export requires a target that is absent or an empty Git repository.
 - Import reads pack index v1/v2 and PACK v2/v3, resolves `OFS_DELTA` and
@@ -401,10 +405,10 @@ authorization, and `etymon gc` roots.
   `Tag::extra`. Export writes them after the standard headers; this is exact for
   Git's canonical order and is the known normalisation otherwise.
 - Gitlinks do not exist as Git objects in the repository. Import stores the raw
-  Git SHA-1 in the first 20 bytes of the Etymon tree entry (rest zero); export
-  reads it back. A gitlink created by Etymon itself has no raw Git SHA-1 and is
-  refused on export.
-- SHA-256, alternates, LFS expansion, submodule fetching and incremental import
-  are not implemented. They are reported as unsupported, never guessed.
+  Git identifier in the Etymon tree entry, 20 or 32 bytes by format (rest zero);
+  export reads it back. A gitlink created by Etymon itself has no raw Git
+  identifier and is refused on export.
+- Alternates, LFS expansion, submodule fetching and incremental import are not
+  implemented. They are reported as unsupported, never guessed.
 - `docs/GIT.md` has the exact scope and fidelity limits. The round-trip suite is
   `cargo test -p etymon-git`; it shells out to the real `git`.

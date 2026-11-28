@@ -621,6 +621,7 @@ dependencies = [
  "etymon-storage",
  "flate2",
  "sha1",
+ "sha2",
  "tempfile",
  "thiserror",
 ]

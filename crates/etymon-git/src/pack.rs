@@ -11,9 +11,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use flate2::read::ZlibDecoder;
-use sha1::Digest;
 
-use super::{Error, GIT_OID_LEN, GitKind, GitObject, GitOid};
+use super::{Error, GitHash, GitKind, GitObject, GitOid};
 
 const INDEX_MAGIC: [u8; 4] = [0xff, 0x74, 0x4f, 0x63];
 const MAX_DELTA_DEPTH: usize = 128;
@@ -21,6 +20,7 @@ const MAX_DELTA_DEPTH: usize = 128;
 /// Every pack under `objects/pack`, indexed by object id.
 pub(crate) struct PackSet {
     git_dir: PathBuf,
+    hash: GitHash,
     packs: Vec<PackFile>,
     locations: HashMap<GitOid, Location>,
     cache: HashMap<(usize, u64), GitObject>,
@@ -38,7 +38,7 @@ struct Location {
 
 impl PackSet {
     /// Scans `objects/pack` and parses every `.idx` it finds.
-    pub(crate) fn open(git_dir: &Path) -> Result<Self, Error> {
+    pub(crate) fn open(git_dir: &Path, hash: GitHash) -> Result<Self, Error> {
         let directory = git_dir.join("objects").join("pack");
         let mut paths = match fs::read_dir(&directory) {
             Ok(entries) => entries
@@ -51,6 +51,7 @@ impl PackSet {
 
         let mut set = Self {
             git_dir: git_dir.to_path_buf(),
+            hash,
             packs: Vec::new(),
             locations: HashMap::new(),
             cache: HashMap::new(),
@@ -59,9 +60,9 @@ impl PackSet {
             if path.extension().and_then(OsStr::to_str) != Some("idx") {
                 continue;
             }
-            let (entries, checksum) = read_index(&path)?;
+            let (entries, checksum) = read_index(&path, hash)?;
             let pack_path = path.with_extension("pack");
-            validate_pack(&pack_path, entries.len(), &checksum)?;
+            validate_pack(&pack_path, entries.len(), &checksum, hash)?;
             let pack = set.packs.len();
             set.packs.push(PackFile { path: pack_path });
             for (oid, offset) in entries {
@@ -84,8 +85,7 @@ impl PackSet {
         raw.extend_from_slice(object.payload.len().to_string().as_bytes());
         raw.push(0);
         raw.extend_from_slice(&object.payload);
-        let digest: [u8; GIT_OID_LEN] = sha1::Sha1::digest(&raw).into();
-        if &digest != oid.as_bytes() {
+        if self.hash.digest(&raw) != oid {
             return Err(Error::Malformed(format!(
                 "packed Git object {} does not hash to its name",
                 oid.to_hex()
@@ -107,7 +107,7 @@ impl PackSet {
         let path = self.packs[pack].path.clone();
         let mut file = File::open(&path)?;
         file.seek(SeekFrom::Start(offset))?;
-        let (entry_kind, size, base) = read_entry_header(&mut file, offset)?;
+        let (entry_kind, size, base) = read_entry_header(&mut file, offset, self.hash.len())?;
         let mut decoder = ZlibDecoder::new(file);
         let mut data = Vec::new();
         decoder.read_to_end(&mut data)?;
@@ -180,7 +180,11 @@ enum Base {
     Ref(GitOid),
 }
 
-fn read_entry_header(file: &mut File, offset: u64) -> Result<(u8, u64, Option<Base>), Error> {
+fn read_entry_header(
+    file: &mut File,
+    offset: u64,
+    hash_len: usize,
+) -> Result<(u8, u64, Option<Base>), Error> {
     let first = read_byte(file)?;
     let kind = (first >> 4) & 0x07;
     let mut size = u64::from(first & 0x0f);
@@ -217,9 +221,9 @@ fn read_entry_header(file: &mut File, offset: u64) -> Result<(u8, u64, Option<Ba
             Some(Base::Offset(before))
         }
         7 => {
-            let mut oid = [0u8; GIT_OID_LEN];
+            let mut oid = vec![0u8; hash_len];
             file.read_exact(&mut oid)?;
-            Some(Base::Ref(GitOid::from_bytes(oid)))
+            Some(Base::Ref(GitOid::from_raw(&oid)?))
         }
         _ => None,
     };
@@ -329,40 +333,44 @@ fn read_delta_byte(data: &[u8], pos: &mut usize) -> Result<u8, Error> {
 
 type IndexEntries = Vec<(GitOid, u64)>;
 
-fn read_index(path: &Path) -> Result<(IndexEntries, [u8; GIT_OID_LEN]), Error> {
+fn read_index(path: &Path, hash: GitHash) -> Result<(IndexEntries, Vec<u8>), Error> {
     let bytes = fs::read(path)?;
-    if bytes.len() < 40 {
+    let hash_len = hash.len();
+    if bytes.len() < 2 * hash_len + 4 {
         return Err(Error::Malformed(format!(
             "pack index {} is too short",
             path.display()
         )));
     }
-    let digest: [u8; GIT_OID_LEN] = sha1::Sha1::digest(&bytes[..bytes.len() - GIT_OID_LEN]).into();
-    if digest != bytes[bytes.len() - GIT_OID_LEN..] {
+    let digest = hash.digest(&bytes[..bytes.len() - hash_len]);
+    if digest.as_bytes() != &bytes[bytes.len() - hash_len..] {
         return Err(Error::Malformed(format!(
             "pack index {} has a bad checksum",
             path.display()
         )));
     }
     let entries = if bytes.starts_with(&INDEX_MAGIC) {
-        read_index_v2(path, &bytes)?
+        read_index_v2(path, &bytes, hash)?
     } else {
-        read_index_v1(path, &bytes)?
+        read_index_v1(path, &bytes, hash)?
     };
-    let mut checksum = [0u8; GIT_OID_LEN];
-    checksum.copy_from_slice(&bytes[bytes.len() - 2 * GIT_OID_LEN..bytes.len() - GIT_OID_LEN]);
+    let checksum = bytes[bytes.len() - 2 * hash_len..bytes.len() - hash_len].to_vec();
     Ok((entries, checksum))
 }
 
-fn read_index_v1(path: &Path, bytes: &[u8]) -> Result<IndexEntries, Error> {
+fn read_index_v1(path: &Path, bytes: &[u8], hash: GitHash) -> Result<IndexEntries, Error> {
+    let hash_len = hash.len();
     let count = be_u32(bytes, 255 * 4)? as usize;
     let entry_start: usize = 256 * 4;
+    let entry_size = 4usize
+        .checked_add(hash_len)
+        .ok_or_else(|| Error::Malformed("pack index v1 size overflows".to_string()))?;
     let entries_size = count
-        .checked_mul(24)
+        .checked_mul(entry_size)
         .ok_or_else(|| Error::Malformed("pack index v1 size overflows".to_string()))?;
     let expected = entry_start
         .checked_add(entries_size)
-        .and_then(|value| value.checked_add(2 * GIT_OID_LEN))
+        .and_then(|value| value.checked_add(2 * hash_len))
         .ok_or_else(|| Error::Malformed("pack index v1 size overflows".to_string()))?;
     if bytes.len() != expected {
         return Err(Error::Malformed(format!(
@@ -372,19 +380,16 @@ fn read_index_v1(path: &Path, bytes: &[u8]) -> Result<IndexEntries, Error> {
     }
     let mut entries = Vec::with_capacity(count);
     for index in 0..count {
-        let start = entry_start + index * 24;
+        let start = entry_start + index * entry_size;
         let offset = u64::from(be_u32(bytes, start)?);
-        let oid = GitOid::from_bytes(
-            bytes[start + 4..start + 4 + GIT_OID_LEN]
-                .try_into()
-                .expect("length checked"),
-        );
+        let oid = GitOid::from_raw(&bytes[start + 4..start + 4 + hash_len])?;
         entries.push((oid, offset));
     }
     Ok(entries)
 }
 
-fn read_index_v2(path: &Path, bytes: &[u8]) -> Result<IndexEntries, Error> {
+fn read_index_v2(path: &Path, bytes: &[u8], hash: GitHash) -> Result<IndexEntries, Error> {
+    let hash_len = hash.len();
     let version = be_u32(bytes, 4)?;
     if version != 2 {
         return Err(Error::Unsupported(format!(
@@ -394,7 +399,7 @@ fn read_index_v2(path: &Path, bytes: &[u8]) -> Result<IndexEntries, Error> {
     let count = be_u32(bytes, 8 + 255 * 4)? as usize;
     let oid_start: usize = 8 + 256 * 4;
     let oid_size = count
-        .checked_mul(GIT_OID_LEN)
+        .checked_mul(hash_len)
         .ok_or_else(|| Error::Malformed("pack index v2 size overflows".to_string()))?;
     let crc_start = oid_start
         .checked_add(oid_size)
@@ -409,7 +414,7 @@ fn read_index_v2(path: &Path, bytes: &[u8]) -> Result<IndexEntries, Error> {
         .checked_add(offset_size)
         .ok_or_else(|| Error::Malformed("pack index v2 size overflows".to_string()))?;
     let minimum = large_start
-        .checked_add(2 * GIT_OID_LEN)
+        .checked_add(2 * hash_len)
         .ok_or_else(|| Error::Malformed("pack index v2 size overflows".to_string()))?;
     if bytes.len() < minimum {
         return Err(Error::Malformed(format!(
@@ -432,7 +437,7 @@ fn read_index_v2(path: &Path, bytes: &[u8]) -> Result<IndexEntries, Error> {
         .ok_or_else(|| Error::Malformed("pack index v2 size overflows".to_string()))?;
     let expected = large_start
         .checked_add(large_size)
-        .and_then(|value| value.checked_add(2 * GIT_OID_LEN))
+        .and_then(|value| value.checked_add(2 * hash_len))
         .ok_or_else(|| Error::Malformed("pack index v2 size overflows".to_string()))?;
     if bytes.len() != expected {
         return Err(Error::Malformed(format!(
@@ -443,12 +448,8 @@ fn read_index_v2(path: &Path, bytes: &[u8]) -> Result<IndexEntries, Error> {
 
     let mut entries = Vec::with_capacity(count);
     for (index, raw) in offsets.into_iter().enumerate() {
-        let start = oid_start + index * GIT_OID_LEN;
-        let oid = GitOid::from_bytes(
-            bytes[start..start + GIT_OID_LEN]
-                .try_into()
-                .expect("length checked"),
-        );
+        let start = oid_start + index * hash_len;
+        let oid = GitOid::from_raw(&bytes[start..start + hash_len])?;
         let offset = if raw & 0x8000_0000 != 0 {
             let large = (raw & 0x7fff_ffff) as usize;
             be_u64(bytes, large_start + large * 8)?
@@ -463,11 +464,13 @@ fn read_index_v2(path: &Path, bytes: &[u8]) -> Result<IndexEntries, Error> {
 fn validate_pack(
     path: &Path,
     entries: usize,
-    index_checksum: &[u8; GIT_OID_LEN],
+    index_checksum: &[u8],
+    hash: GitHash,
 ) -> Result<(), Error> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
-    if length < 12 + GIT_OID_LEN as u64 {
+    let hash_len = hash.len();
+    if length < 12 + hash_len as u64 {
         return Err(Error::Malformed(format!(
             "packfile {} is too short",
             path.display()
@@ -492,8 +495,8 @@ fn validate_pack(
             path.display()
         )));
     }
-    file.seek(SeekFrom::End(-(GIT_OID_LEN as i64)))?;
-    let mut trailer = [0u8; GIT_OID_LEN];
+    file.seek(SeekFrom::End(-(hash_len as i64)))?;
+    let mut trailer = vec![0u8; hash_len];
     file.read_exact(&mut trailer)?;
     if &trailer != index_checksum {
         return Err(Error::Malformed(format!(

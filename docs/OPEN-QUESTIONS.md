@@ -330,7 +330,7 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Scope: the first slice imports file, executable, symlink, subtree and
       gitlink modes, loose objects and packfiles (index v1/v2, PACK v2/v3,
       `ofs`/`ref` deltas), refs, `packed-refs`, symbolic refs and `HEAD`. A gitlink keeps
-      the raw Git SHA-1 and is not fetched; LFS pointers stay blobs; notes, replace
+      the raw Git SHA-1 or SHA-256 and is not fetched; LFS pointers stay blobs; notes, replace
       refs and remote refs are ordinary refs when their names pass Etymon's grammar.
       Submodule content, grafts and worktree-specific state are not migrated.
 - [x] One-shot migration only for now. Incremental synchronisation is future work;
@@ -338,8 +338,10 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Signed commits and unknown headers are preserved as `extra` fields and written
       back after the standard headers. This reproduces Git's canonical order; a
       non-canonical interleaving is normalised, see `docs/GIT.md`.
-- [x] SHA-256 is refused on import with an explicit error. It is not accepted on
-      export yet, because the first slice hashes with SHA-1.
+- [x] SHA-256 is supported for loose and packed objects, refs, trees, commits,
+      tags and gitlinks. The format is recorded in `.etymon/git`; export writes a
+      SHA-256 Git config with `repositoryformatversion = 1` and
+      `[extensions] objectformat = sha256`.
 - [ ] Multi-gigabyte import resumption: not implemented; the first slice is a
       one-shot walk with no journal.
 - [x] Export writes loose objects and refs only; packing is left to Git.
