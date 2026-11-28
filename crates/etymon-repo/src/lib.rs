@@ -24,6 +24,7 @@ pub mod dag;
 pub mod index;
 mod materialize;
 pub mod tree_builder;
+pub mod tree_cache;
 pub mod worktree;
 
 pub use commit_builder::create_commit;
@@ -31,6 +32,7 @@ pub use dag::merge_base;
 pub use index::{DirStamp, Index};
 pub use materialize::{Stats, materialize, materialize_fresh, sync_tree};
 pub use tree_builder::{Change, PathChanges, TreeStore, fold};
+pub use tree_cache::TreeCache;
 pub use worktree::{ObjectStore, diff};
 
 /// Current on-disk format version.

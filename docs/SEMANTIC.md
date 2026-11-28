@@ -104,6 +104,20 @@ describes. A changed file is a different blob, so it is a different key, so the
 stale entry is not stale, it is simply another entry. The worst that happens is
 disk use, and that is a garbage collection problem, not a correctness problem.
 
+### Tree summaries
+
+Before extraction, the repository has to know which blobs a tree names. That
+flattened tree is cached under `.etymon/trees-v<version>/<oid>` by
+`etymon_repo::TreeCache`: path, blob and mode for every file, keyed by the tree
+identifier and written recursively. When a new commit shares a subtree with an
+old one, the shared subtree is read from its summary instead of being walked
+again; only the trees on the path from the root to a changed file are read.
+
+The summary is language-neutral and contains no source, so it never needs an
+extractor version. It and the per-blob extract cache are independent: the summary
+answers "which files and blobs", the blob cache answers "what the source says".
+Both are caches. A missing or corrupt summary costs a tree walk, never an error.
+
 ## Comparing two revisions
 
 `etymon semantic-diff <old> <new>` extracts every supported file of both trees,

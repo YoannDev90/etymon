@@ -218,6 +218,11 @@ authorization, and `etymon gc` roots.
   every refusal is the same `not authorized` answer so a ref's existence does
   not leak. The object plane applies the same `read`/`append` scopes on
   `GET`/`HEAD` and `PUT`/`PATCH`/`POST`.
+- A flattened tree is cached under `.etymon/trees-v1/<oid>` by
+  `etymon_repo::TreeCache`, recursively and keyed by tree oid. It stores paths,
+  blobs and modes only; `status` and the semantic pass read through it, and a
+  new commit reads only the trees on the path to a changed file. It is a cache:
+  missing or corrupt entries fall back to a walk.
 - A workspace keeps a `stats` cache next to its overlay, and the repository keeps
   `.etymon/index` for its own working directory; a stamp is trusted only if the
   filesystem numbers still match and the file is older than the scan. These are
@@ -323,6 +328,9 @@ authorization, and `etymon gc` roots.
   is refused, and removal uses `remove_dir_all` because the unprivileged
   `btrfs subvolume delete` is refused. Both prune what no workspace state
   references through `prune_lowers` (under the exclusive collection guard).
+  CI has a conditional `btrfs` job: it creates a loopback btrfs volume when the
+  runner supports one and runs the btrfs tests, otherwise it logs a notice and
+  skips, so an ordinary runner still gets a green build.
 - Format 3 stores objects larger than 256 bytes in a zstd envelope
   (`00 44 5a 01`, raw length, frame) when it is strictly smaller; the oid is
   always verified against the decompressed bytes. Format 1 and 2 repositories

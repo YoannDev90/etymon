@@ -9,8 +9,7 @@ use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_refs::Head;
-use etymon_repo::worktree::flatten;
-use etymon_repo::{ObjectStore, Repo, merge_base};
+use etymon_repo::{ObjectStore, Repo, TreeCache, merge_base};
 use etymon_review::{
     App, Body, Call, Caller, Candidate, Outcome, Overlap, View, key, render_once, run,
     terminal_size,
@@ -277,6 +276,12 @@ pub(crate) fn cache_for(repo: &Repo) -> Result<Cache> {
     )?)
 }
 
+fn tree_cache_for(repo: &Repo) -> Result<TreeCache> {
+    Ok(TreeCache::open(
+        Repo::metadata_dir(repo.root()).join("trees-v1"),
+    )?)
+}
+
 /// Extracts every supported file of a commit, through the cache.
 fn collect(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Vec<(String, String, Extract)>> {
     collect_files(repo, cache, commit, module_of, None)
@@ -308,8 +313,9 @@ fn collect_files(
     };
 
     let mut files = Vec::new();
+    let trees = tree_cache_for(repo)?;
 
-    for (path, (blob, _)) in flatten(tree, repo.objects())? {
+    for (path, (blob, _)) in trees.flatten(tree, repo.objects())? {
         if let Some(only) = only
             && !only.contains(&path)
         {
@@ -890,7 +896,8 @@ fn changed_paths(
             continue;
         }
         let mut map = BTreeMap::new();
-        for (path, (blob, _)) in flatten(tree, repo.objects())? {
+        let trees = tree_cache_for(repo)?;
+        for (path, (blob, _)) in trees.flatten(tree, repo.objects())? {
             map.insert(path, blob);
         }
         memo.insert(tree, map);
@@ -984,7 +991,8 @@ fn sources(repo: &Repo, commit: Oid, paths: &BTreeSet<String>) -> Result<HashMap
     };
 
     let mut out = HashMap::new();
-    for (path, (blob, _)) in flatten(tree, repo.objects())? {
+    let trees = tree_cache_for(repo)?;
+    for (path, (blob, _)) in trees.flatten(tree, repo.objects())? {
         let path = String::from_utf8_lossy(&path).into_owned();
         if paths.contains(&path) {
             let source = repo.objects().read_blob(blob)?;

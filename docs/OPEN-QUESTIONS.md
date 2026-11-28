@@ -215,6 +215,11 @@ are all closed; what remains is design detail to settle as the code lands.
       (2026-11-28, see `docs/BENCHMARKS.md`): creation 8-9 ms for 204 and 1004
       files, status 4 ms and 12 ms, 100 concurrent checkouts 758 ms — the 10 ms
       COW target and the 50 ms status target are both quoted from this run.
+- [x] Lazy base-tree fetch: deferred for v1. The copy, overlayfs and btrfs
+      backends all need a complete base before a workspace is usable; fetching
+      pages on demand needs a FUSE lower or a paging service. What exists is a
+      batched one-pass materialisation and a recursive tree summary that avoids
+      walking unchanged subtrees after the first visit.
 - [x] Does an agent see a real filesystem path or a virtual mount? Real path for
       the copy default; with `overlayfs`, the workspace root is a mountpoint and
       the lower and upper are hidden under `.etymon/workspaces`.

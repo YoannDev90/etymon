@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use etymon_core::id::Id128;
 use etymon_core::oid::Oid;
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::{flatten, scan_files_reusing, scan_files_watching};
-use etymon_repo::{PathChanges, Repo};
+use etymon_repo::worktree::{scan_files_reusing, scan_files_watching};
+use etymon_repo::{PathChanges, Repo, TreeCache};
 use etymon_storage::{atomic_write, atomic_write_relaxed};
 
 use crate::Error;
@@ -482,7 +482,7 @@ impl Workspace {
         let work = &scan.files;
         let base = match self.overlay.base {
             Oid::ZERO => BTreeMap::new(),
-            base => flatten(base_tree(&self.repo, base)?, store)?,
+            base => tree_cache(&self.repo)?.flatten(base_tree(&self.repo, base)?, store)?,
         };
 
         let mut entries = BTreeMap::new();
@@ -784,6 +784,12 @@ fn now_seconds() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+fn tree_cache(repo: &Repo) -> Result<TreeCache, Error> {
+    Ok(TreeCache::open(
+        Repo::metadata_dir(repo.root()).join("trees-v1"),
+    )?)
 }
 
 fn base_tree(repo: &Repo, commit: Oid) -> Result<Oid, Error> {

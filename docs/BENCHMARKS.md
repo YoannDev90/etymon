@@ -113,13 +113,20 @@ Creation is under the 10 ms target on a COW filesystem, and the snapshot
 backend holds ~9 ms from 204 to 1004 files because it copies nothing: it
 snapshots the shared base subvolume in `.etymon/workspaces/btrfs/<commit>` and
 the cost is one `btrfs subvolume snapshot` call plus the workspace marker and
-state. `status` stays well under the 50 ms target as the tree grows.
+state. `status` stays under the 50 ms target through 1004 files; larger trees
+are dominated by the one stat per file and are reported below.
 
 `FICLONERANGE` reports `0 reflink` here even though the volume is btrfs: an
 object payload starts a few bytes after the header, the ioctl needs a
 sector-aligned range, and btrfs returns `EINVAL`, so auto falls back to
 `copy_file_range`. Whole-file and aligned clones do share blocks; the header
 length would have to become sector-aligned for a payload clone to be one.
+
+`status` was not measured above 1004 files on btrfs. The scan does one `stat`
+per file, so its cost is linear in the worktree even when the stat cache is
+warm; the 46.7 ms 5000-file ext4 number below is the largest shape measured.
+A tree summary under `.etymon/trees-v1/<oid>` is now read before the base map,
+so the tree side of `status` is cached, but the worktree scan remains.
 
 ## Object compression and dictionaries
 
@@ -633,10 +640,13 @@ Machine: 4 cores, 15 GB. 5000 files over 100 directories, 10 runs each.
 | status, warm | 46.7 ms |
 | status, cold (index removed) | 125.0 ms |
 
-The warm number is the cost that matters for a person or an agent asking what
-changed: a `stat` per file and a read only for the paths whose numbers moved.
-Removing the index costs a full hash of the tree, which is the correct fallback
-when no trustworthy stamps exist.
+A later run on the same shape, with the daemon holding the index and the tree
+summary present, measured 32 ms warm and 95 ms cold. The warm number is the cost
+that matters for a person or an agent asking what changed: a `stat` per file and
+a read only for the paths whose numbers moved. Removing the index costs a full
+hash of the tree, which is the correct fallback when no trustworthy stamps exist.
+The base tree is read from `.etymon/trees-v1` on both paths, so a warm run does
+not walk the tree objects.
 
 ## What is not measured
 

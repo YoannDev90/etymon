@@ -11,7 +11,8 @@ use etymon_log::Log;
 use etymon_refs::Head;
 use etymon_repo::materialize_fresh;
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::{diff_reusing, flatten};
+use etymon_repo::worktree::diff_reusing;
+use etymon_repo::{Repo, TreeCache};
 use etymon_workspace::{
     Backend, Stats, Status, Workspace, agent_from_env, enforce_limit, list as list_workspaces,
     max_from_env, prune_lowers, remove as remove_workspace, tokens_of, ttl_from_env,
@@ -192,7 +193,8 @@ fn root_status(json_output: bool) -> Result<()> {
     let known = Stats::read(&repo.index_path()).trusted_before(now);
     let (changes, _scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
     let base_files = match base_tree {
-        Some(tree) => flatten(tree, repo.objects())?,
+        Some(tree) => TreeCache::open(Repo::metadata_dir(repo.root()).join("trees-v1"))?
+            .flatten(tree, repo.objects())?,
         None => BTreeMap::new(),
     };
 

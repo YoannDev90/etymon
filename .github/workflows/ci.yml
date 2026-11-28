@@ -43,6 +43,52 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
 
+  btrfs:
+    name: btrfs backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Prepare a btrfs volume
+        id: volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v btrfs >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y btrfs-progs
+          fi
+          if ! grep -Eq '[[:space:]]btrfs$' /proc/filesystems; then
+            sudo modprobe btrfs || true
+          fi
+          if ! grep -Eq '[[:space:]]btrfs$' /proc/filesystems; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No btrfs support on this runner; the btrfs tests will be skipped"
+            exit 0
+          fi
+          image=/mnt/etymon-btrfs.img
+          mountpoint=/mnt/etymon-btrfs
+          sudo truncate -s 2G "$image"
+          sudo mkfs.btrfs -f "$image" >/dev/null
+          sudo mkdir -p "$mountpoint"
+          if ! sudo mount -o loop "$image" "$mountpoint"; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::The runner cannot mount a loopback btrfs volume; the btrfs tests will be skipped"
+            exit 0
+          fi
+          sudo chown "$(id -u):$(id -g)" "$mountpoint"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          echo "mountpoint=$mountpoint" >> "$GITHUB_OUTPUT"
+      - name: Run btrfs tests
+        if: steps.volume.outputs.available == 'true'
+        env:
+          ETYMON_TEST_BTRFS: ${{ steps.volume.outputs.mountpoint }}
+        run: cargo test -p etymon-workspace btrfs -- --nocapture
+      - name: No btrfs volume
+        if: steps.volume.outputs.available != 'true'
+        run: echo "::notice::btrfs tests skipped: this runner has no usable btrfs volume"
+
   deny:
     name: Dependencies
     runs-on: ubuntu-latest
