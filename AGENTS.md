@@ -298,6 +298,9 @@ authorization, and `etymon gc` roots.
   `etymon restore <dir> <target>` verifies every digest and length before it
   creates `.etymon`, then `etymon fsck` checks the result. The unit is one
   repository and workspaces/caches/locks are excluded. See `docs/BACKUP.md`.
+- The daemon enforces `ETYMON_RATE_LIMIT` requests per second per principal (0,
+  the default, is unlimited). It is a fixed one-second window, not a billing
+  meter; an invalid value stops the daemon.
 - Limits are environment-scoped and enforced at the write path: `ETYMON_MAX_OBJECT_BYTES`
   (1 GiB default), `ETYMON_MAX_STORE_BYTES` (unlimited default, counted from stored
   object files), and `ETYMON_MAX_LOG_ENTRY_BYTES` (16 MiB default). `ETYMON_WORKSPACE_MAX`

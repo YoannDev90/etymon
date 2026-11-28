@@ -23,6 +23,7 @@ use etymon_transport::frame;
 use etymon_transport::{Claim, Holder, Request, Response};
 
 use crate::Error;
+use crate::limit::RateLimiter;
 use crate::peer;
 use crate::watch::{Watcher, Watches};
 
@@ -35,6 +36,7 @@ pub struct Daemon {
     workspaces: Watches,
     index: PathBuf,
     policy: Policy,
+    rate: RateLimiter,
     stopping: bool,
 }
 
@@ -164,6 +166,7 @@ impl Daemon {
             workspaces: Watches::new(),
             index: repo.index_path(),
             policy,
+            rate: RateLimiter::from_env()?,
             stopping: false,
         })
     }
@@ -196,6 +199,9 @@ impl Daemon {
     }
 
     fn handle_authorized(&mut self, request: Request, principal: &Principal) -> Response {
+        if !self.rate.allow(principal.id(), Instant::now()) {
+            return Response::Error("rate limit exceeded".to_string());
+        }
         match request {
             Request::Ping => Response::Pong,
             Request::Authenticated { .. } => denied(),

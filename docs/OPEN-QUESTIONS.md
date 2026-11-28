@@ -182,7 +182,10 @@ are all closed; what remains is design detail to settle as the code lands.
       change a lease. The replicated log inherits these rules in #6.
 - [ ] Membership: static configuration or dynamic join? Quorum size?
 - [ ] Authorization: scope model and policy language.
-- [ ] Rate limits and quotas per agent.
+- [x] Rate limits: `ETYMON_RATE_LIMIT` is the maximum requests per second per
+      principal, counted in fixed one-second windows. Zero (the default) is
+      unlimited; an invalid value stops the daemon. Object and workspace quotas
+      are in section 2.
 - [ ] Audit: what is recorded, for how long, and is it tamper-evident?
 - [ ] Leader discovery: redirects, client-side retry, or a stable endpoint?
 - [x] Version negotiation and mixed-version clusters: peers exchange

@@ -11,6 +11,7 @@
 //! one work.
 
 mod client;
+mod limit;
 mod peer;
 mod server;
 mod tls;
@@ -54,4 +55,7 @@ pub enum Error {
     /// A PEM file could not be read.
     #[error(transparent)]
     Pem(#[from] rustls::pki_types::pem::Error),
+    /// The request rate limit is not a number.
+    #[error("invalid ETYMON_RATE_LIMIT: {0:?}")]
+    RateLimit(String),
 }

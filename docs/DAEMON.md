@@ -155,6 +155,14 @@ say whether a ref, lease or object exists.
 must be set for the daemon and the object plane to accept tokens at all. Without
 it, the local same-uid path still works.
 
+## Request rate limit
+
+`ETYMON_RATE_LIMIT` caps requests per second per principal. The count is a fixed
+one-second window; `0` or an unset variable means unlimited. The limit applies
+after authentication and before the request is dispatched, so an over-limit
+caller receives `rate limit exceeded` without touching the log or leases. An
+invalid value stops the daemon rather than being ignored.
+
 ## What the daemon does not do
 
 It does not compute commits, trees or merges. Clients do that locally, because
