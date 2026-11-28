@@ -5,7 +5,7 @@
 //! error and never silent corruption.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +31,9 @@ pub const MAX_OBJECT_BYTES_ENV: &str = "ETYMON_MAX_OBJECT_BYTES";
 
 /// Environment variable naming the maximum stored bytes in this object store.
 pub const MAX_STORE_BYTES_ENV: &str = "ETYMON_MAX_STORE_BYTES";
+
+/// Derived byte counter kept beside the object directory.
+const STORE_BYTES: &str = "store-bytes";
 
 /// Errors from the object database.
 #[derive(Debug, thiserror::Error)]
@@ -421,18 +424,43 @@ impl ObjectDb {
             return Ok(oid);
         }
         let stored = self.encode_stored(kind, payload, allow_chunking, true)?;
-        if let Some(limit) = max_bytes(MAX_STORE_BYTES_ENV)? {
-            let size = self.stored_bytes()?.saturating_add(stored.len() as u64);
-            if size > limit {
-                return Err(Error::StoreTooLarge { size, limit });
-            }
+        let limit = max_bytes(MAX_STORE_BYTES_ENV)?;
+        if let Some(limit) = limit {
+            self.reserve(stored.len() as u64, limit)?;
         }
-        atomic_write_relaxed(&self.path_for(oid), &stored)?;
+        if let Err(error) = atomic_write_relaxed(&self.path_for(oid), &stored) {
+            if limit.is_some() {
+                let _ = self.release(stored.len() as u64);
+            }
+            return Err(Error::Io(error));
+        }
         Ok(oid)
     }
 
     /// Returns the bytes occupied by stored objects and chunks.
+    ///
+    /// The value is kept in a small counter beside the object directory, so a
+    /// write does not walk the whole store. A missing or unreadable counter is
+    /// rebuilt once from the files; a reservation that outlives a crash can only
+    /// overcount, which is safe for a quota.
     pub fn stored_bytes(&self) -> Result<u64, Error> {
+        if let Some(bytes) = self.read_counter() {
+            return Ok(bytes);
+        }
+        self.with_counter(|_| Ok(()))?;
+        Ok(self.read_counter().unwrap_or(0))
+    }
+
+    /// Rebuilds the counter from the files and returns the result.
+    pub fn recount(&self) -> Result<u64, Error> {
+        self.with_counter(|current| {
+            *current = self.scan_stored_bytes()?;
+            Ok(())
+        })?;
+        Ok(self.read_counter().unwrap_or(0))
+    }
+
+    fn scan_stored_bytes(&self) -> Result<u64, Error> {
         let mut total = 0u64;
         let Ok(entries) = fs::read_dir(&self.root) else {
             return Ok(0);
@@ -458,6 +486,87 @@ impl ObjectDb {
             }
         }
         Ok(total)
+    }
+
+    fn counter_path(&self) -> PathBuf {
+        self.root.parent().unwrap_or(&self.root).join(STORE_BYTES)
+    }
+
+    fn counter_lock_path(&self) -> PathBuf {
+        self.root
+            .parent()
+            .unwrap_or(&self.root)
+            .join(format!("{STORE_BYTES}.lock"))
+    }
+
+    fn read_counter(&self) -> Option<u64> {
+        fs::read_to_string(self.counter_path())
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn with_counter<T>(
+        &self,
+        update: impl FnOnce(&mut u64) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if let Some(parent) = self.counter_lock_path().parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.counter_lock_path())?;
+        lock.lock()?;
+        let mut current = match self.read_counter() {
+            Some(bytes) => bytes,
+            None => self.scan_stored_bytes()?,
+        };
+        let result = update(&mut current)?;
+        if self.read_counter() != Some(current) {
+            atomic_write_relaxed(&self.counter_path(), current.to_string().as_bytes())?;
+        }
+        drop(lock);
+        Ok(result)
+    }
+
+    fn reserve(&self, bytes: u64, limit: u64) -> Result<(), Error> {
+        self.with_counter(|current| {
+            let size = current.saturating_add(bytes);
+            if size > limit {
+                return Err(Error::StoreTooLarge { size, limit });
+            }
+            *current = size;
+            Ok(())
+        })
+    }
+
+    fn release(&self, bytes: u64) -> Result<(), Error> {
+        if self.read_counter().is_none() {
+            // No counter yet: the next `stored_bytes` scans the real files.
+            return Ok(());
+        }
+        self.with_counter(|current| {
+            *current = current.saturating_sub(bytes);
+            Ok(())
+        })
+    }
+
+    fn adjust(&self, delta: i128) -> Result<(), Error> {
+        if delta == 0 {
+            return Ok(());
+        }
+        self.with_counter(|current| {
+            if delta > 0 {
+                *current = current.saturating_add(delta as u64);
+            } else {
+                *current = current.saturating_sub((-delta) as u64);
+            }
+            Ok(())
+        })
     }
 
     fn encode_stored(
@@ -509,11 +618,31 @@ impl ObjectDb {
         let (kind, payload) = self.read_raw(oid)?;
         let stored = self.encode_stored(kind, &payload, true, true)?;
         let path = self.path_for(oid);
-        let current = fs::read(&path)?;
-        if current == stored {
+        let old = fs::metadata(&path)?.len();
+        if fs::read(&path)? == stored {
             return Ok(false);
         }
-        atomic_write_relaxed(&path, &stored)?;
+        let new = stored.len() as u64;
+        let grew = new.saturating_sub(old);
+        let limit = max_bytes(MAX_STORE_BYTES_ENV)?;
+        if grew > 0 {
+            match limit {
+                Some(limit) => self.reserve(grew, limit)?,
+                None => self.adjust(grew as i128)?,
+            }
+        }
+        if let Err(error) = atomic_write_relaxed(&path, &stored) {
+            if grew > 0 {
+                let _ = match limit {
+                    Some(_) => self.release(grew),
+                    None => self.adjust(-(grew as i128)),
+                };
+            }
+            return Err(Error::Io(error));
+        }
+        if new < old {
+            self.release(old - new)?;
+        }
         Ok(true)
     }
 
@@ -611,8 +740,16 @@ impl ObjectDb {
 
     /// Removes an object file. Returns false when it was already absent.
     pub fn remove(&self, oid: Oid) -> Result<bool, Error> {
+        let length = fs::metadata(self.path_for(oid))
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
         match fs::remove_file(self.path_for(oid)) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                if length > 0 {
+                    self.release(length)?;
+                }
+                Ok(true)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(Error::Io(error)),
         }
@@ -778,4 +915,24 @@ fn load_dictionaries(root: &Path) -> (Option<Arc<[u8]>>, Dictionaries) {
         .and_then(|text| u32::from_str_radix(text.trim(), 16).ok())
         .and_then(|id| map.get(&id).cloned());
     (current, Arc::new(map))
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_counter_is_scanned_before_reserving_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = ObjectDb::open(dir.path().join("objects"));
+        db.write_object(&Object::Blob(b"an existing object".to_vec()))
+            .expect("write");
+        let _ = fs::remove_file(db.counter_path());
+        let existing = db.scan_stored_bytes().expect("scan");
+        assert!(existing > 0);
+
+        let error = db.reserve(1, existing).expect_err("over quota");
+        assert!(matches!(error, Error::StoreTooLarge { .. }));
+        assert_eq!(db.stored_bytes().expect("stored bytes"), existing);
+    }
 }

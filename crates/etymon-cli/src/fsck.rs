@@ -18,9 +18,24 @@ use crate::json;
 /// Checks every object, ref and change, and reports objects no root reaches.
 pub fn run(limit: usize, json_output: bool) -> Result<()> {
     let repo = discover()?;
+    run_in(&repo, limit, json_output)
+}
+
+/// Runs the same check against an already opened repository.
+pub fn run_in(repo: &Repo, limit: usize, json_output: bool) -> Result<()> {
+    check(repo, limit, json_output, false)
+}
+
+/// Runs the check without reporting success, for a caller that only needs to
+/// know whether the repository is intact.
+pub fn verify_in(repo: &Repo, limit: usize) -> Result<()> {
+    check(repo, limit, false, true)
+}
+
+fn check(repo: &Repo, limit: usize, json_output: bool, quiet: bool) -> Result<()> {
     let log = Log::open(repo.log_dir())?;
     let mut errors = Vec::new();
-    let objects = load_objects(&repo, &mut errors)?;
+    let objects = load_objects(repo, &mut errors)?;
 
     let mut edges = BTreeMap::new();
     for (oid, object) in &objects {
@@ -179,7 +194,7 @@ pub fn run(limit: usize, json_output: bool) -> Result<()> {
     // Collection keeps roots fsck's ref/change walk does not name: old reflog
     // values, workspace overlays and the offline outbox. Use the same policy so
     // the dangling list and `etymon gc` agree.
-    roots.extend(etymon_gc::roots(&repo, &log)?);
+    roots.extend(etymon_gc::roots(repo, &log)?);
 
     let mut reachable = BTreeSet::new();
     let mut queue: VecDeque<Oid> = roots.into_iter().collect();
@@ -223,7 +238,9 @@ pub fn run(limit: usize, json_output: bool) -> Result<()> {
                 "errors": errors,
             }),
         );
-        json::emit(&report)?;
+        if !quiet {
+            json::emit(&report)?;
+        }
         if !errors.is_empty() {
             return Err(json::reported());
         }
@@ -231,18 +248,20 @@ pub fn run(limit: usize, json_output: bool) -> Result<()> {
     }
 
     if errors.is_empty() {
-        for oid in unreachable.iter().take(shown) {
-            println!("dangling {oid}");
+        if !quiet {
+            for oid in unreachable.iter().take(shown) {
+                println!("dangling {oid}");
+            }
+            if truncated {
+                println!("... {} more dangling object(s)", unreachable.len() - shown);
+            }
+            println!(
+                "checked {} object(s): {} reachable, {} unreachable",
+                objects.len(),
+                reachable.len(),
+                unreachable.len()
+            );
         }
-        if truncated {
-            println!("... {} more dangling object(s)", unreachable.len() - shown);
-        }
-        println!(
-            "checked {} object(s): {} reachable, {} unreachable",
-            objects.len(),
-            reachable.len(),
-            unreachable.len()
-        );
         return Ok(());
     }
 

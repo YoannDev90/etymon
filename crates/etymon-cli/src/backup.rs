@@ -15,8 +15,10 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use etymon_daemon::{Request, Response};
 use etymon_repo::Repo;
 use serde_json::json;
 
@@ -29,9 +31,14 @@ const TOP_LEVEL_FILES: [&str; 4] = ["repo", "HEAD", "ready", "git"];
 const TOP_LEVEL_DIRS: [&str; 4] = ["outbox", "log", "objects", "dicts"];
 
 /// Writes a verified backup of the current repository into `target`.
-pub fn backup(target: &Path, json_output: bool) -> Result<()> {
+pub fn backup(target: &Path, stop_daemon: bool, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let metadata = Repo::metadata_dir(repo.root());
+    let daemon_stopped = if stop_daemon {
+        stop_local_daemon(&repo)?
+    } else {
+        false
+    };
     let target = absolute(target)?;
     if target.starts_with(repo.root()) || repo.root().starts_with(&target) {
         bail!("the backup target must be outside the repository");
@@ -85,7 +92,12 @@ pub fn backup(target: &Path, json_output: bool) -> Result<()> {
     if json_output {
         json::emit(&json::value(
             "backup",
-            json!({"entries": entries.len(), "bytes": bytes, "digest": digest}),
+            json!({
+                "entries": entries.len(),
+                "bytes": bytes,
+                "digest": digest,
+                "daemon_stopped": daemon_stopped,
+            }),
         ))?;
     } else {
         println!(
@@ -97,7 +109,7 @@ pub fn backup(target: &Path, json_output: bool) -> Result<()> {
 }
 
 /// Restores a backup into an empty `target` directory and verifies every file.
-pub fn restore(source: &Path, target: &Path, json_output: bool) -> Result<()> {
+pub fn restore(source: &Path, target: &Path, verify: bool, json_output: bool) -> Result<()> {
     let source = absolute(source)?;
     let target = absolute(target)?;
     let manifest = fs::read_to_string(source.join(MANIFEST))
@@ -193,14 +205,27 @@ pub fn restore(source: &Path, target: &Path, json_output: bool) -> Result<()> {
     }
     fs::rename(&staging, &metadata)?;
 
+    if verify {
+        let restored = Repo::open(&target).context("open the restored repository")?;
+        crate::fsck::verify_in(&restored, 0).context("post-restore fsck failed")?;
+    }
+
     let entries = verified.len() as u64;
     if json_output {
         json::emit(&json::value(
             "restore",
-            json!({"entries": entries, "bytes": bytes, "digest": actual_digest}),
+            json!({
+                "entries": entries,
+                "bytes": bytes,
+                "digest": actual_digest,
+                "verified": verify,
+            }),
         ))?;
     } else {
-        println!("restored {entries} files, {bytes} bytes");
+        println!(
+            "restored {entries} files, {bytes} bytes{}",
+            if verify { ", fsck clean" } else { "" }
+        );
     }
     Ok(())
 }
@@ -217,6 +242,34 @@ fn parse_number(header: &str, name: &str) -> Result<u64> {
         .ok_or_else(|| anyhow::anyhow!("backup manifest has no {name}"))?
         .parse()
         .with_context(|| format!("backup {name} is not a number"))
+}
+
+fn stop_local_daemon(repo: &Repo) -> Result<bool> {
+    let socket = repo.socket_path();
+    if !socket.exists() {
+        return Ok(false);
+    }
+    match etymon_daemon::call(&socket, &Request::Shutdown) {
+        Ok(Response::Bye) => {}
+        Ok(Response::Error(message)) => bail!("cannot stop the daemon: {message}"),
+        Ok(other) => bail!("unexpected response from the daemon: {other:?}"),
+        Err(etymon_daemon::Error::Io(error))
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    for _ in 0..250 {
+        if !socket.exists() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    bail!("the daemon did not stop; the backup was not written")
 }
 
 fn prepare_target(target: &Path) -> Result<()> {

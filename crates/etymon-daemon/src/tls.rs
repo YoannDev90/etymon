@@ -73,7 +73,7 @@ pub fn call_tls(
     .encode()?;
     frame::write_frame(&mut tls, &payload)?;
     let mut reader = BufReader::new(&mut tls);
-    let bytes = frame::read_frame(&mut reader)?;
+    let bytes = frame::read_frame_limit(&mut reader, frame::limit_from_env()?)?;
     Ok(Response::decode(&bytes)?)
 }
 

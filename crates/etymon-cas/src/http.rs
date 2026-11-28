@@ -5,6 +5,7 @@
 //! identifier is the `ETag`. Every response closes the connection, which keeps
 //! the parser small and makes resumption explicit rather than implicit.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -12,9 +13,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use etymon_auth::{Authority, Scope};
+use etymon_auth::{Authority, Principal, Scope};
 use etymon_core::oid::Oid;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -29,6 +30,9 @@ const MAX_HEAD: usize = 64 * 1024;
 
 /// Largest HTTP response body accepted by the client.
 const MAX_RESPONSE: usize = MAX_OBJECT_SIZE as usize;
+
+/// Environment variable naming the object-plane request rate limit.
+const RATE_LIMIT_ENV: &str = "ETYMON_CAS_RATE_LIMIT";
 
 /// Errors from the object plane.
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +69,12 @@ pub enum Error {
     /// The TLS configuration is not usable.
     #[error("invalid TLS configuration: {0}")]
     TlsConfig(String),
+    /// The object-plane rate limit is not a number.
+    #[error("invalid {RATE_LIMIT_ENV}: {0:?}")]
+    RateLimit(String),
+    /// The principal sent too many requests in its window.
+    #[error("rate limit exceeded")]
+    RateLimited,
 }
 
 /// HTTP method understood by the object plane.
@@ -645,6 +655,63 @@ impl Client {
     }
 }
 
+/// A fixed one-second request limit per principal.
+struct RateLimit {
+    per_second: u32,
+    buckets: HashMap<String, (Instant, u32)>,
+}
+
+impl RateLimit {
+    fn from_env() -> Result<Self, Error> {
+        match std::env::var(RATE_LIMIT_ENV) {
+            Ok(value) => Self::parse(&value),
+            Err(std::env::VarError::NotPresent) => Ok(Self::unlimited()),
+            Err(std::env::VarError::NotUnicode(value)) => {
+                Err(Error::RateLimit(value.to_string_lossy().into_owned()))
+            }
+        }
+    }
+
+    fn unlimited() -> Self {
+        Self {
+            per_second: 0,
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, Error> {
+        let per_second = value
+            .parse::<u32>()
+            .map_err(|_| Error::RateLimit(value.to_string()))?;
+        Ok(Self {
+            per_second,
+            buckets: HashMap::new(),
+        })
+    }
+
+    fn allow(&mut self, principal: &str) -> bool {
+        self.allow_at(principal, Instant::now())
+    }
+
+    fn allow_at(&mut self, principal: &str, now: Instant) -> bool {
+        if self.per_second == 0 {
+            return true;
+        }
+        let bucket = self
+            .buckets
+            .entry(principal.to_string())
+            .or_insert((now, 0));
+        if now.duration_since(bucket.0) >= Duration::from_secs(1) {
+            *bucket = (now, 0);
+        }
+        if bucket.1 >= self.per_second {
+            return false;
+        }
+        bucket.1 += 1;
+        true
+    }
+}
+
 /// An HTTP server for one object plane.
 pub struct Server {
     addr: SocketAddr,
@@ -714,6 +781,7 @@ impl Server {
         let store = Arc::new(store);
         let auth_for_thread = auth.clone();
         let tls_for_thread = tls.clone();
+        let mut rate = RateLimit::from_env()?;
         let handle = thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -733,10 +801,16 @@ impl Server {
                                 auth_for_thread.as_ref(),
                                 true,
                                 &mut tls_stream,
+                                &mut rate,
                             );
                         } else {
-                            let _ =
-                                handle_connection(&store, auth_for_thread.as_ref(), false, stream);
+                            let _ = handle_connection(
+                                &store,
+                                auth_for_thread.as_ref(),
+                                false,
+                                stream,
+                                &mut rate,
+                            );
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -897,6 +971,7 @@ fn handle_connection<S: Read + Write>(
     auth: Option<&Authority>,
     tls: bool,
     mut stream: S,
+    rate: &mut RateLimit,
 ) -> Result<(), Error> {
     let mut reader = BufReader::new(&mut stream);
 
@@ -915,10 +990,11 @@ fn handle_connection<S: Read + Write>(
         }
     };
 
-    let reply = match route(store, auth, tls, &head, &mut reader) {
+    let reply = match route(store, auth, tls, &head, &mut reader, rate) {
         Ok(reply) => reply,
         Err(Error::Store(error)) => store_error_reply(&error),
         Err(Error::Unauthorized) => error_reply(401, "not authorized"),
+        Err(Error::RateLimited) => error_reply(429, "rate limit exceeded"),
         Err(error) => error_reply(400, &error.to_string()),
     };
     drop(reader);
@@ -931,8 +1007,13 @@ fn route<R: BufRead>(
     tls: bool,
     head: &RequestHead,
     reader: &mut R,
+    rate: &mut RateLimit,
 ) -> Result<Reply, Error> {
-    authorize(auth, tls, head)?;
+    let principal = authorize(auth, tls, head)?;
+    let key = principal.as_ref().map_or("anonymous", Principal::id);
+    if !rate.allow(key) {
+        return Err(Error::RateLimited);
+    }
     let oid = oid_from_target(&head.target)?;
     let etag = format!("\"{}\"", oid.to_hex());
     match head.method {
@@ -994,13 +1075,17 @@ fn route<R: BufRead>(
     }
 }
 
-fn authorize(auth: Option<&Authority>, tls: bool, head: &RequestHead) -> Result<(), Error> {
+fn authorize(
+    auth: Option<&Authority>,
+    tls: bool,
+    head: &RequestHead,
+) -> Result<Option<Principal>, Error> {
     let bearer = head.header("authorization").is_some();
     if bearer && !tls {
         return Err(Error::Unauthorized);
     }
     let Some(auth) = auth else {
-        return Ok(());
+        return Ok(None);
     };
     let token = head
         .header("authorization")
@@ -1014,7 +1099,7 @@ fn authorize(auth: Option<&Authority>, tls: bool, head: &RequestHead) -> Result<
         Method::Put | Method::Patch | Method::Post => Scope::Append,
     };
     if principal.has(scope) || principal.is_admin() {
-        Ok(())
+        Ok(Some(principal))
     } else {
         Err(Error::Unauthorized)
     }
@@ -1634,5 +1719,32 @@ mod tests {
         client.put(oid, &bytes).expect("put");
         assert_eq!(client.get(oid).expect("get"), bytes);
         server.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use std::time::{Duration, Instant};
+
+    use super::RateLimit;
+
+    #[test]
+    fn a_rate_limit_is_per_principal_and_refills_after_a_second() {
+        let mut rate = RateLimit::parse("2").expect("parse");
+        let start = Instant::now();
+        assert!(rate.allow_at("agent-a", start));
+        assert!(rate.allow_at("agent-a", start));
+        assert!(!rate.allow_at("agent-a", start));
+        assert!(rate.allow_at("agent-b", start));
+        assert!(rate.allow_at("agent-a", start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn zero_is_unlimited_and_a_bad_value_is_refused() {
+        let mut rate = RateLimit::parse("0").expect("parse");
+        for _ in 0..100 {
+            assert!(rate.allow_at("agent", Instant::now()));
+        }
+        assert!(RateLimit::parse("many").is_err());
     }
 }

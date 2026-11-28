@@ -455,7 +455,8 @@ headers and gitlinks.
 - **Limits.** `ETYMON_MAX_OBJECT_BYTES` (1 GiB default),
   `ETYMON_MAX_STORE_BYTES`, `ETYMON_MAX_LOG_ENTRY_BYTES` and
   `ETYMON_MAX_FRAME_BYTES` are enforced at the write or read path; per-agent
-  workspace count is `ETYMON_WORKSPACE_MAX`.
+  workspace count is `ETYMON_WORKSPACE_MAX`. The store quota reads a persisted
+  `store-bytes` counter instead of walking the object tree.
 - **Resources.** Peak RSS (`dhat`, `heaptrack`), logical and physical disk usage
   (physical matters once reflinks are involved), and cold-cache versus warm-cache
   runs.

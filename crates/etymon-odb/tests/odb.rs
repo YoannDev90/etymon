@@ -380,8 +380,12 @@ fn repack_rewrites_a_raw_object_without_changing_its_oid() {
         &[0x00, b'D', b'Z', 0x01]
     );
 
+    let before = raw.stored_bytes().expect("raw size");
     let compressed = ObjectDb::open_with_options(dir.path().join("objects"), true, false);
     assert!(compressed.repack(oid).expect("repack"));
+    let after = compressed.stored_bytes().expect("compressed size");
+    assert!(after < before);
+    assert_eq!(compressed.recount().expect("recount"), after);
     assert_eq!(
         &std::fs::read(compressed.path_for(oid)).expect("compressed file")[..4],
         &[0x00, b'D', b'Z', 0x01]
@@ -458,4 +462,55 @@ fn a_dictionary_larger_than_the_limit_is_refused() {
     .expect("huge dictionary");
     let reopened = db_after_dictionary(&dir);
     assert!(reopened.dictionary().is_none());
+}
+
+#[test]
+fn stored_bytes_counter_tracks_writes_and_removals() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let first = db
+        .write_object(&Object::Blob(b"first object".to_vec()))
+        .expect("first");
+    let second = db
+        .write_object(&Object::Blob(b"second object".to_vec()))
+        .expect("second");
+
+    let after_writes = db.stored_bytes().expect("size");
+    assert!(after_writes > 0);
+    assert_eq!(db.recount().expect("recount"), after_writes);
+
+    assert!(db.remove(second).expect("remove"));
+    let after_remove = db.stored_bytes().expect("size");
+    assert!(after_remove < after_writes);
+    assert_eq!(db.recount().expect("recount"), after_remove);
+    assert!(db.contains(first));
+}
+
+#[test]
+fn removing_without_a_counter_does_not_poison_the_next_scan() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let kept = db
+        .write_object(&Object::Blob(b"kept object".to_vec()))
+        .expect("kept");
+    let removed = db
+        .write_object(&Object::Blob(b"removed object".to_vec()))
+        .expect("removed");
+    assert!(db.remove(removed).expect("remove"));
+
+    let size = db.stored_bytes().expect("size");
+    assert!(size > 0);
+    assert_eq!(db.recount().expect("recount"), size);
+    assert!(db.contains(kept));
+}
+
+#[test]
+fn a_missing_counter_is_rebuilt_from_the_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    db.write_object(&Object::Blob(b"some bytes".to_vec()))
+        .expect("write");
+    let expected = db.recount().expect("recount");
+    std::fs::remove_file(dir.path().join("store-bytes")).expect("remove counter");
+    assert_eq!(db.stored_bytes().expect("size"), expected);
 }

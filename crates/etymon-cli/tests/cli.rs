@@ -2980,12 +2980,53 @@ fn backup_and_restore_verify_the_durable_state() {
         "{}",
         String::from_utf8_lossy(&restore.stderr)
     );
+    assert!(
+        stdout(&restore).contains("fsck clean"),
+        "{}",
+        stdout(&restore)
+    );
     assert_eq!(stdout(&run(&restored, &["rev-parse", "HEAD"])), head);
     assert_eq!(
         stdout(&run(&restored, &["cat-file", "-p", "HEAD^{tree}"])),
         blob
     );
     assert!(run(&restored, &["fsck"]).status.success());
+
+    let quick = dir.path().join("quick");
+    let quick = run(
+        &repo,
+        &[
+            "restore",
+            "--no-verify",
+            snapshot.to_str().unwrap(),
+            quick.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        quick.status.success(),
+        "{}",
+        String::from_utf8_lossy(&quick.stderr)
+    );
+    assert!(!stdout(&quick).contains("fsck clean"));
+
+    let json_restore = dir.path().join("json-restore");
+    let output = run(
+        &repo,
+        &[
+            "restore",
+            "--json",
+            snapshot.to_str().unwrap(),
+            json_restore.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = json_stdout(&output);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["verified"], true);
 
     let data = snapshot.join("data").join("repo");
     let mut bytes = fs::read(&data).expect("read data");
@@ -3007,6 +3048,36 @@ fn backup_and_restore_verify_the_durable_state() {
         String::from_utf8_lossy(&refused.stderr)
     );
     assert!(!tampered.join(".etymon").exists());
+}
+
+#[test]
+fn backup_can_stop_the_local_daemon_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).expect("create repo");
+    assert!(run(&repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"point in time\n").expect("write");
+    let commit = alone(&repo, &["commit", "-m", "first"]);
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    let socket = repo.join(".etymon/etyemond.sock");
+    assert!(socket.exists(), "the commit did not start a daemon");
+
+    let snapshot = dir.path().join("snapshot");
+    let backup = run(
+        &repo,
+        &["backup", "--stop-daemon", snapshot.to_str().unwrap()],
+    );
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    assert!(!socket.exists(), "the daemon did not stop");
+    assert!(snapshot.join("manifest").is_file());
 }
 
 #[test]

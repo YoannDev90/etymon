@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes are recorded here. The format follows Keep a Changelog, and
+the project uses semantic versioning for the command-line tools; the repository
+header keeps its own major format version.
+
+## [0.1.0-rc.1] - 2026-11-26
+
+First release candidate.
+
+### Added
+
+- Content-addressed object store with format 1, 2 and 3 readers; chunking,
+  zstd compression and versioned dictionaries.
+- Operation log, refs, leases, claims, offline outbox and snapshot compaction.
+- Local daemon over a Unix socket and remote control plane over TLS with
+  short-lived bearer tokens.
+- Copy, overlayfs and btrfs workspaces, sandboxed execution, status and impact
+  analysis.
+- Structure-aware diff, call graph and review screen across 20 languages.
+- Git import/export bridge for loose and packed SHA-1 and SHA-256 objects,
+  with incremental and resumable import.
+- Verified backup and restore, with `--stop-daemon` and post-restore `fsck`.
+- Configurable object, store, log-entry and frame limits, plus per-principal
+  control-plane and object-plane rate limits.
+
+### Changed
+
+- The object-store quota uses a persisted `store-bytes` counter instead of
+  walking the store on every write.
+- The daemon and remote client read `ETYMON_MAX_FRAME_BYTES` from the same
+  environment variable.
+
+### Security
+
+- The sandbox binds the workspace at its real path, so it works on a read-only
+  root and reports failure instead of falling back.
+- The object plane has its own `ETYMON_CAS_RATE_LIMIT`.
+
+[0.1.0-rc.1]: https://github.com/YoannDev90/etymon/releases/tag/v0.1.0-rc.1

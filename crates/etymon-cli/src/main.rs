@@ -408,6 +408,9 @@ enum Command {
     Backup {
         /// Directory to write; it must not exist or must be empty.
         target: PathBuf,
+        /// Stop the local daemon first, for a point-in-time backup.
+        #[arg(long)]
+        stop_daemon: bool,
     },
     /// Restore a verified backup into an empty directory.
     Restore {
@@ -415,6 +418,9 @@ enum Command {
         source: PathBuf,
         /// Directory to restore into; its `.etymon` must be absent or empty.
         target: PathBuf,
+        /// Skip the fsck that runs before a successful restore is reported.
+        #[arg(long)]
+        no_verify: bool,
     },
     /// Remove objects no ref, reflog, ready branch, change, workspace or epoch reaches.
     Gc {
@@ -497,6 +503,17 @@ enum Command {
         #[arg(long, value_parser = ["copy", "overlayfs", "overlay", "btrfs"])]
         backend: Option<String>,
     },
+}
+
+/// Ignores a broken pipe. Servers answer many peers; one that hung up must not
+/// end the process, which is what the CLI's default `SIGPIPE` would do.
+pub(crate) fn ignore_sigpipe() {
+    // SAFETY: `signal` takes a signal number and a handler with no pointer.
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
 }
 
 fn main() -> ExitCode {
@@ -597,8 +614,15 @@ fn run_json(command: Command) -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev, true),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, true),
         Command::Fsck { limit } => fsck::run(limit, true),
-        Command::Backup { target } => backup::backup(&target, true),
-        Command::Restore { source, target } => backup::restore(&source, &target, true),
+        Command::Backup {
+            target,
+            stop_daemon,
+        } => backup::backup(&target, stop_daemon, true),
+        Command::Restore {
+            source,
+            target,
+            no_verify,
+        } => backup::restore(&source, &target, !no_verify, true),
         Command::Gc {
             dry_run,
             limit,
@@ -693,8 +717,15 @@ fn run_human(command: Command) -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev, false),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, false),
         Command::Fsck { limit } => fsck::run(limit, false),
-        Command::Backup { target } => backup::backup(&target, false),
-        Command::Restore { source, target } => backup::restore(&source, &target, false),
+        Command::Backup {
+            target,
+            stop_daemon,
+        } => backup::backup(&target, stop_daemon, false),
+        Command::Restore {
+            source,
+            target,
+            no_verify,
+        } => backup::restore(&source, &target, !no_verify, false),
         Command::Gc {
             dry_run,
             limit,

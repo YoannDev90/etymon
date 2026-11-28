@@ -391,7 +391,11 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
     };
     head.write(&repo.head_path())?;
 
-    Ok(importer.report)
+    let report = importer.report;
+    // Release the segment lock before returning: the next import must be able to
+    // take it in the same process.
+    drop(log);
+    Ok(report)
 }
 
 /// Exports every head and tag ref of `repo` into a new or empty Git worktree.

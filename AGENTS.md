@@ -230,6 +230,10 @@ authorization, and `etymon gc` roots.
   blobs and modes only; `status` and the semantic pass read through it, and a
   new commit reads only the trees on the path to a changed file. It is a cache:
   missing or corrupt entries fall back to a walk.
+- The object store keeps a `store-bytes` counter beside `objects/`; a quota write
+  reserves bytes under `store-bytes.lock` before the object is written, and `gc`
+  subtracts on removal. The counter is a cache, not durable state; a missing or
+  unreadable value is rebuilt from the files, and a crash can only overcount.
 - A workspace keeps a `stats` cache next to its overlay, and the repository keeps
   `.etymon/index` for its own working directory; a stamp is trusted only if the
   filesystem numbers still match and the file is older than the scan. These are
@@ -306,7 +310,8 @@ authorization, and `etymon gc` roots.
 - Limits are environment-scoped and enforced at the write path: `ETYMON_MAX_OBJECT_BYTES`
   (1 GiB default), `ETYMON_MAX_STORE_BYTES` (unlimited default, counted from stored
   object files), `ETYMON_MAX_LOG_ENTRY_BYTES` (16 MiB default) and
-  `ETYMON_MAX_FRAME_BYTES` (16 MiB default). `ETYMON_WORKSPACE_MAX`
+  `ETYMON_MAX_FRAME_BYTES` (16 MiB default) on both ends of the control
+  protocol. `ETYMON_WORKSPACE_MAX`
   is the per-agent workspace quota. Invalid limit values fail the write instead of
   being ignored.
 - A connection that fails is the client's problem, not the daemon's: `serve` logs and

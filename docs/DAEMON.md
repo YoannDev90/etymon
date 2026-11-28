@@ -160,7 +160,9 @@ it, the local same-uid path still works.
 `ETYMON_MAX_FRAME_BYTES` caps one control-protocol frame, before it is allocated;
 the default is 16 MiB. The daemon reads one frame per connection and answers it
 before accepting the next connection, so this is also the per-connection memory
-bound. An invalid value stops the daemon.
+bound. The remote client reads the same variable for the answer frame, so a
+daemon configured with a larger limit and a client left at the default still
+agree on the smaller one. An invalid value stops the daemon or the client.
 
 ## Request rate limit
 

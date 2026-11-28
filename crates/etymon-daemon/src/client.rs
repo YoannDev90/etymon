@@ -35,6 +35,6 @@ fn send(socket: &Path, request: &Request) -> Result<Response, Error> {
     frame::write_frame(&mut stream, &payload)?;
 
     let mut reader = BufReader::new(stream);
-    let bytes = frame::read_frame(&mut reader)?;
+    let bytes = frame::read_frame_limit(&mut reader, frame::limit_from_env()?)?;
     Ok(Response::decode(&bytes)?)
 }

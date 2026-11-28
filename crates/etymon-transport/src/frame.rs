@@ -23,6 +23,23 @@ pub fn read_frame(stream: &mut impl BufRead) -> io::Result<Vec<u8>> {
     read_frame_limit(stream, DEFAULT_LIMIT)
 }
 
+/// Returns the limit named by [`LIMIT_ENV`], or [`DEFAULT_LIMIT`].
+pub fn limit_from_env() -> io::Result<usize> {
+    match std::env::var(LIMIT_ENV) {
+        Ok(value) => value.parse().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid {LIMIT_ENV}: {value:?}"),
+            )
+        }),
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_LIMIT),
+        Err(std::env::VarError::NotUnicode(value)) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid {LIMIT_ENV}: {value:?}"),
+        )),
+    }
+}
+
 /// Reads one frame, refusing a length above `limit` before allocating it.
 pub fn read_frame_limit(stream: &mut impl BufRead, limit: usize) -> io::Result<Vec<u8>> {
     let mut line = String::new();

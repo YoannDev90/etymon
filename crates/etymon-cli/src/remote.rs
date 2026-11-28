@@ -231,6 +231,7 @@ pub fn daemon(
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
 ) -> Result<()> {
+    crate::ignore_sigpipe();
     let repo = discover()?;
     let socket = repo.socket_path();
     if stop {

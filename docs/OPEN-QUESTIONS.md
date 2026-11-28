@@ -191,10 +191,11 @@ are all closed; what remains is design detail to settle as the code lands.
       advance, index record, snapshot, shutdown). A local uid holds all three; a
       token carries an explicit subset. There is no wildcard or per-path scope,
       and the daemon checks every request after authentication.
-- [x] Rate limits: `ETYMON_RATE_LIMIT` is the maximum requests per second per
-      principal, counted in fixed one-second windows. Zero (the default) is
-      unlimited; an invalid value stops the daemon. Object and workspace quotas
-      are in section 2.
+- [x] Rate limits: `ETYMON_RATE_LIMIT` is the maximum control-plane requests per
+      second per principal, counted in fixed one-second windows. Zero (the default)
+      is unlimited; an invalid value stops the daemon. The object plane has its own
+      `ETYMON_CAS_RATE_LIMIT`, keyed by token principal, with the same window and
+      `429` on excess. Object and workspace quotas are in section 2.
 - [x] Audit: every durable mutation is an operation-log entry carrying its id,
       actor, time, sequence and operations. Reads, leases and rejected requests
       are not logged. Retention is unbounded until snapshot compaction, which

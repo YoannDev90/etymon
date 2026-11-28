@@ -98,7 +98,18 @@ impl Log {
     pub fn open_writer(dir: impl AsRef<Path>) -> Result<Self, Error> {
         let dir = dir.as_ref().to_path_buf();
         let log = Self::open(&dir)?;
-        let Some(file) = lock_segment(&log.segment, false)? else {
+        let mut file = None;
+        for attempt in 0..50 {
+            if let Some(held) = lock_segment(&log.segment, false)? {
+                file = Some(held);
+                break;
+            }
+            if attempt == 49 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let Some(file) = file else {
             return Err(Error::Io(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
                 "another writer holds the log",

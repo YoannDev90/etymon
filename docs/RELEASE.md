@@ -2,8 +2,9 @@
 
 This note is the compatibility and migration reference for the format-3
 release. It is deliberately about the on-disk format, not about a semantic
-version number: the workspace is still `0.0.0`, and the repository header is
-the contract a tool must satisfy.
+version number: the workspace version is `0.1.0`, while the repository header is
+the contract a tool must satisfy. A format change moves the header, not
+necessarily the package version.
 
 ## Compatibility
 
@@ -85,6 +86,18 @@ backup if a mixed-version fleet still needs the old reader.
   A missing, wrong-length or non-blob chunk is an error.
 - Format 3 has no minor versions or feature-flag bits. Readers reject a newer
   major format and unknown object types rather than partially applying them.
+
+## Versioning and artifacts
+
+The command-line tools use semantic versioning (`MAJOR.MINOR.PATCH`), with
+`-rc.N` for a release candidate. The repository header has its own integer major
+and is not bumped by a package release. A package release never silently changes
+the format; a format migration is still `etymon repack`.
+
+A tag `v*` runs `.github/workflows/release.yml`, which tests the workspace, builds
+`etymon` and `etyemond` for Linux x86_64, and publishes a release with a tarball
+and its SHA-256. A tag containing `-rc.`, `-beta.` or `-alpha.` is marked as a
+prerelease. There is no signed binary, macOS package or Windows package in v1.
 
 ## Verification for a release
 

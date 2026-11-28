@@ -62,6 +62,14 @@ Without a secret the server is open, which is what loopback development and the
 tests use. The object plane speaks plain HTTP; put it behind a TLS terminator
 before exposing it beyond a trusted network.
 
+## Rate limit
+
+`ETYMON_CAS_RATE_LIMIT` caps object-plane requests per second per principal, in
+fixed one-second windows. Zero or an unset variable is unlimited; an invalid value
+stops the server. The key is the bearer token's principal id, or `anonymous` when
+the server has no authority. An over-limit request gets `429` without touching the
+store.
+
 ## Fuzzing
 
 `fuzz/fuzz_targets/parsers.rs` covers the request-head parser, `Content-Range`
