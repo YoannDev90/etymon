@@ -87,7 +87,7 @@ jobs:
         run: cargo test -p etymon-workspace btrfs -- --nocapture
       - name: No btrfs volume
         if: steps.volume.outputs.available != 'true'
-        run: echo "::notice::btrfs tests skipped: this runner has no usable btrfs volume"
+        run: 'echo "::notice::btrfs tests skipped: this runner has no usable btrfs volume"'
 
   deny:
     name: Dependencies
