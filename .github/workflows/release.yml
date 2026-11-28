@@ -43,6 +43,7 @@ jobs:
           case "$GITHUB_REF_NAME" in
             *-rc.*|*-beta.*|*-alpha.*) prerelease="--prerelease" ;;
           esac
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/${stage}.tar.gz" "dist/${stage}.tar.gz.sha256" \
             --title "etymon $GITHUB_REF_NAME" \
             --generate-notes $prerelease
