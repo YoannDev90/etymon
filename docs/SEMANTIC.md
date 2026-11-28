@@ -244,3 +244,16 @@ merges anyway, and says the tree may not compile.
 It does not refuse `both edited`: two branches editing the same function in different
 places is what a text merge is good at, and second-guessing it there would make the
 command useless.
+
+## Measuring moves and renames
+
+The hand-labelled corpus is in `crates/etymon-semantic/tests/corpus.rs` and its
+method and current figures are in `docs/BENCHMARKS.md`. Run it with:
+
+```sh
+benches/semantic-corpus.sh
+```
+
+The test prints precision, recall and exact classification and fails if they
+regress below the baseline. Labels are written by hand in the test: the corpus
+is ground truth, not a second implementation of the matcher.

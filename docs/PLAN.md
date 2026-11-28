@@ -492,7 +492,9 @@ the build and the cached query against a fresh object walk; the crossover is the
 second query. Format 3 stores large objects in a zstd envelope, may chunk blobs of 1 MiB or
 more, and may use a versioned dictionary; `benches/compress.sh`,
 `benches/chunk.sh` and `benches/repack.sh` measure the representation, the chunk
-reuse and the recompression. Phase 5 remains as described below. Phase 6 has its first slice implemented:
+reuse and the recompression. Phase 5 remains as described below; a small
+hand-labelled move/rename corpus now reports precision, recall and exact
+classification, with the method and limits in `docs/BENCHMARKS.md`. Phase 6 has its first slice implemented:
 `etymon git import` and `etymon git export` handle loose and packed SHA-1
 objects, pack index v1/v2, `OFS_DELTA`/`REF_DELTA` chains, refs, `HEAD`,
 annotated tags, merge commits and gitlinks, with an explicit fidelity report;

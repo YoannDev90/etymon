@@ -40,6 +40,35 @@ Two shapes were measured:
 
 The disk table predates format 2 compression and reports raw object bytes.
 
+## Semantic move and rename corpus
+
+```sh
+benches/semantic-corpus.sh
+```
+
+Measured 2026-11-26 with the corpus in
+`crates/etymon-semantic/tests/corpus.rs`. The corpus has 11 cases and 13
+hand-labelled move, rename or shifted symbols:
+
+| Metric | Value |
+|---|---|
+| Precision | 1.000 |
+| Recall | 1.000 |
+| Exact classification | 1.000 |
+
+Precision is the number of predicted move, rename or shifted pairs that match a
+label divided by every such prediction. Recall is the number of labels matched
+divided by all labels. Exact classification additionally requires the matcher to
+choose the same category as the label (`moved`, `renamed` or `shifted`).
+
+The corpus is deliberately small and is a regression floor, not a claim about
+all repositories. The `frame.rs` case is a real file rename from commit
+`1000c43`; its old and new revisions were read and every surviving symbol was
+labelled. The other cases use real functions from this repository with one
+hand-written transformation each. Negative cases cover ambiguous identical
+bodies, unrelated symbols and comment-only changes. Expand the corpus before
+quoting a precision or recall figure for a release.
+
 ## Commit graph
 
 ```sh

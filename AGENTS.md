@@ -159,6 +159,11 @@ authorization, and `etymon gc` roots.
   it. `integrate --all` consumes it in order, rewrites it after each merge, and marks
   the entry it stopped on. `history::blockers` says where, by running the merge without
   writing; the queue asks it rather than storing the reason.
+- `crates/etymon-semantic/tests/corpus.rs` is the hand-labelled move/rename
+  corpus; `benches/semantic-corpus.sh` prints precision, recall and exact
+  classification. The frame case is a real rename from commit `1000c43`; the
+  other cases are controlled transformations of real functions. Keep labels
+  explicit and expand the corpus before quoting a general precision figure.
 - The queue compares branches pairwise with `etymon_semantic::conflicts`, but only
   pairs whose changed files intersect: `changed_paths` walks two trees once per commit
   (memoised by tree oid), and the symbol maps are read through the union of all changed
