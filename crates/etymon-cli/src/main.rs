@@ -1,5 +1,6 @@
 //! The `etymon` command line.
 
+mod backup;
 mod cas;
 mod fsck;
 mod gc;
@@ -403,6 +404,18 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         limit: usize,
     },
+    /// Back up the durable repository state into a verified directory.
+    Backup {
+        /// Directory to write; it must not exist or must be empty.
+        target: PathBuf,
+    },
+    /// Restore a verified backup into an empty directory.
+    Restore {
+        /// Directory written by `etymon backup`.
+        source: PathBuf,
+        /// Directory to restore into; its `.etymon` must be absent or empty.
+        target: PathBuf,
+    },
     /// Remove objects no ref, reflog, ready branch, change, workspace or epoch reaches.
     Gc {
         /// Report what would be removed without removing it.
@@ -584,6 +597,8 @@ fn run_json(command: Command) -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev, true),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, true),
         Command::Fsck { limit } => fsck::run(limit, true),
+        Command::Backup { target } => backup::backup(&target, true),
+        Command::Restore { source, target } => backup::restore(&source, &target, true),
         Command::Gc {
             dry_run,
             limit,
@@ -678,6 +693,8 @@ fn run_human(command: Command) -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev, false),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, false),
         Command::Fsck { limit } => fsck::run(limit, false),
+        Command::Backup { target } => backup::backup(&target, false),
+        Command::Restore { source, target } => backup::restore(&source, &target, false),
         Command::Gc {
             dry_run,
             limit,

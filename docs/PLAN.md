@@ -562,6 +562,15 @@ Phase 1 exit criteria.
 The full backlog of undecided questions, including the ones blocking the first
 commit, lives in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 
+## Backup
+
+`etymon backup` and `etymon restore` cover one repository's durable state, not a
+collection: the header, `HEAD`, the ready list, the Git sidecar, objects,
+dictionaries, the log and the offline outbox. A BLAKE3 manifest names every file
+with its length and digest; restore verifies the manifest and every file before
+it creates `.etymon`, and `etymon fsck` is the post-restore check. Workspaces,
+caches, sockets and locks are excluded. See `docs/BACKUP.md`.
+
 ## Non-goals (for now)
 
 - Git wire-protocol compatibility. Object-level import and export are supported

@@ -2946,6 +2946,69 @@ fn json_errors_and_limits_are_structured() {
 }
 
 #[test]
+fn backup_and_restore_verify_the_durable_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).expect("create repo");
+    assert!(run(&repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"backed up\n").expect("write");
+    assert!(run(&repo, &["commit", "-m", "first"]).status.success());
+    let head = stdout(&run(&repo, &["rev-parse", "HEAD"]));
+    let blob = stdout(&run(&repo, &["cat-file", "-p", "HEAD^{tree}"]));
+
+    let snapshot = dir.path().join("snapshot");
+    let backup = run(&repo, &["backup", snapshot.to_str().unwrap()]);
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    assert!(snapshot.join("manifest").is_file());
+    assert!(snapshot.join("data").is_dir());
+
+    let restored = dir.path().join("restored");
+    let restore = run(
+        &repo,
+        &[
+            "restore",
+            snapshot.to_str().unwrap(),
+            restored.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        restore.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+    assert_eq!(stdout(&run(&restored, &["rev-parse", "HEAD"])), head);
+    assert_eq!(
+        stdout(&run(&restored, &["cat-file", "-p", "HEAD^{tree}"])),
+        blob
+    );
+    assert!(run(&restored, &["fsck"]).status.success());
+
+    let data = snapshot.join("data").join("repo");
+    let mut bytes = fs::read(&data).expect("read data");
+    bytes[0] ^= 0xff;
+    fs::write(&data, bytes).expect("tamper");
+    let tampered = dir.path().join("tampered");
+    let refused = run(
+        &repo,
+        &[
+            "restore",
+            snapshot.to_str().unwrap(),
+            tampered.to_str().unwrap(),
+        ],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("wrong digest"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}
+
+#[test]
 fn configured_object_store_and_log_limits_are_enforced() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path();

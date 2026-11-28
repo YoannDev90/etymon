@@ -293,6 +293,11 @@ authorization, and `etymon gc` roots.
   then nothing writes the index, and commits scan. `ETYMON_DAEMON_IDLE` is how many
   seconds of silence the daemon allows itself before it leaves (600 by default, 0 to
   stay). `etymon daemon --stop` asks it to leave now.
+- `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
+  Git sidecar, objects, dictionaries, log, outbox) with a BLAKE3 manifest;
+  `etymon restore <dir> <target>` verifies every digest and length before it
+  creates `.etymon`, then `etymon fsck` checks the result. The unit is one
+  repository and workspaces/caches/locks are excluded. See `docs/BACKUP.md`.
 - Limits are environment-scoped and enforced at the write path: `ETYMON_MAX_OBJECT_BYTES`
   (1 GiB default), `ETYMON_MAX_STORE_BYTES` (unlimited default, counted from stored
   object files), and `ETYMON_MAX_LOG_ENTRY_BYTES` (16 MiB default). `ETYMON_WORKSPACE_MAX`

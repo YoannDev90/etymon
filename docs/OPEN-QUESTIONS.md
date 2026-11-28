@@ -146,7 +146,12 @@ are all closed; what remains is design detail to settle as the code lands.
       (`ETYMON_MAX_OBJECT_BYTES`) and per log entry
       (`ETYMON_MAX_LOG_ENTRY_BYTES`). Per-agent object/read quotas stay with the
       rate-limit question.
-- [ ] Backup and restore: what is the unit, and how is a restore verified?
+- [x] Backup and restore: the unit is one repository's durable `.etymon` state
+      (`repo`, `HEAD`, `ready`, the Git sidecar, objects, dictionaries, log and
+      outbox). `etymon backup` writes a BLAKE3 manifest and data copy;
+      `etymon restore` verifies manifest, per-file digests, lengths, counts and
+      bytes before creating `.etymon`, then `etymon fsck` checks the result. See
+      `docs/BACKUP.md`.
 
 ## 3. Operation log and control plane
 
@@ -299,7 +304,9 @@ are all closed; what remains is design detail to settle as the code lands.
       `etymon repack` upgrades the header and rewrites objects in place; rolling
       upgrades across a replicated cluster remain open.
 - [ ] Observability: which metrics, traces and logs are the minimum?
-- [ ] Disaster recovery: what is backed up, and how is a restore verified?
+- [x] Disaster recovery: one repository's durable state is backed up with a
+      BLAKE3 manifest and restored file by file; see `docs/BACKUP.md`. Scheduling,
+      remote copies and multi-repository snapshots remain deployment work.
 - [ ] Resource limits: memory per connection remains open; maximum object and log
       entry size are enforced with `ETYMON_MAX_OBJECT_BYTES` and
       `ETYMON_MAX_LOG_ENTRY_BYTES`.
