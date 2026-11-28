@@ -3136,6 +3136,8 @@ fn workspace_exec_runs_in_the_root_and_propagates_the_exit_code() {
 }
 
 fn sandbox_available() -> bool {
+    let dir = tempfile::tempdir().expect("sandbox probe");
+    let path = dir.path().to_string_lossy().into_owned();
     Command::new("bwrap")
         .args([
             "--die-with-parent",
@@ -3147,6 +3149,11 @@ fn sandbox_available() -> bool {
             "/dev",
             "--proc",
             "/proc",
+            "--bind",
+            &path,
+            &path,
+            "--chdir",
+            &path,
             "--",
             "true",
         ])

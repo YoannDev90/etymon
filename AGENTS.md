@@ -300,7 +300,8 @@ authorization, and `etymon gc` roots.
   repository and workspaces/caches/locks are excluded. See `docs/BACKUP.md`.
 - The daemon enforces `ETYMON_RATE_LIMIT` requests per second per principal (0,
   the default, is unlimited). It is a fixed one-second window, not a billing
-  meter; an invalid value stops the daemon.
+  meter; an invalid value stops the daemon. A connection reads one frame capped
+  at 16 MiB and carries one request, so its memory is bounded.
 - Limits are environment-scoped and enforced at the write path: `ETYMON_MAX_OBJECT_BYTES`
   (1 GiB default), `ETYMON_MAX_STORE_BYTES` (unlimited default, counted from stored
   object files), and `ETYMON_MAX_LOG_ENTRY_BYTES` (16 MiB default). `ETYMON_WORKSPACE_MAX`
@@ -316,8 +317,8 @@ authorization, and `etymon gc` roots.
   workspace root as its directory, sets `ETYMON_WORKSPACE`, `ETYMON_AGENT`,
   `ETYMON_BASE` and `ETYMON_BRANCH`, and exits with the child's status. Without
   an id it uses the workspace containing the current directory. `--sandbox`
-  requires `bwrap` and mounts the workspace at `/workspace` with a read-only
-  host, no network, new PID/IPC/UTS namespaces and a temporary `/tmp`;
+  requires `bwrap` and binds the workspace root at its own host path with a
+  read-only host, no network, new PID/IPC/UTS namespaces and a temporary `/tmp`;
   `--timeout`, `--memory-mb` and `--procs` wrap it with `timeout` and `prlimit`.
   The runner is not a security boundary without `--sandbox`; the sandbox is
   best-effort and reports its failure rather than silently falling back.

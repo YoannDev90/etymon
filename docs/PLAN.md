@@ -239,8 +239,9 @@ The loop is: query from the semantic index, edit into the overlay, materialize a
 sandbox to run, commit a change, integrate with conflict prediction before the
 merge. `etymon workspace exec` is the execution primitive: without `--sandbox`
 it runs a command in an existing workspace and propagates its exit status; with
-`--sandbox` it delegates to `bwrap` for a read-only host, a writable `/workspace`,
-no network and new PID/IPC/UTS/user namespaces, and wraps the launch with
+`--sandbox` it delegates to `bwrap`, binding the workspace at its own host path
+over a read-only host, with no network and new PID/IPC/UTS/user namespaces, and
+wraps the launch with
 `timeout` and `prlimit` when asked. Sandbox availability is a deployment property,
 not a silent fallback.
 
@@ -585,6 +586,28 @@ caches, sockets and locks are excluded. See `docs/BACKUP.md`.
   sequence and operations. Reads and leases are not recorded, retention is
   unbounded until snapshot compaction, and tamper evidence is `fsck` plus content
   hashes, not signatures.
+
+## P1 decisions
+- A workspace pins its base commit; a branch may move, and a commit rebases the
+  overlay automatically or stops on a conflict. The worktree is resynchronised
+  after a clean rebase.
+- The worktree never hardlinks a mutable file to the immutable store. Reflink,
+  overlayfs upper and btrfs snapshot all give copy-on-write isolation.
+- Each command reads one log position; there is no cross-command snapshot. Only
+  per-branch tips exist, and `HEAD` is symbolic.
+- Certainty is the `links` (same file) versus `calls` (resolved through imports)
+  split. Symbol identity is kind, qualified name, fingerprint and sketch.
+  `impact` is a closure to a fixpoint; the review `reach` stops after three steps.
+- The semantic index is a rebuildable `.etymon/semantic` cache, not a CAS
+  artifact. Queries are subcommands with versioned JSON; there is no DSL.
+- One daemon serves one repository: local Unix socket or remote TLS with a bearer
+  token. Build caches are per workspace and not shared in v1.
+- A connection is one 16 MiB frame and one request, served serially. Observability
+  is stderr plus `Ping`, `Leader`, `Epoch` and JSON. Linux is the supported
+  platform.
+- Cluster upgrades start with readers because peers refuse another protocol.
+  Format-changing upgrades stop all nodes. Fuzzing targets and small corpora are
+  checked in; large histories stay in `benches/`.
 
 ## Non-goals (for now)
 

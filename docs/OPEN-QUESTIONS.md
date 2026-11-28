@@ -202,7 +202,10 @@ are all closed; what remains is design detail to settle as the code lands.
       `fsck` and content hashes, not signatures: an operator who can rewrite the
       log can rewrite the audit. A signed audit trail remains a future security
       feature.
-- [ ] Leader discovery: redirects, client-side retry, or a stable endpoint?
+- [x] Leader discovery: a client may append through any node. `RaftLog::append`
+      retries and forwards to the known leader over the configured peer transport,
+      and `Request::Leader` exposes the current leader. Deployment uses stable
+      configured endpoints; no HTTP redirect is needed.
 - [x] Version negotiation and mixed-version clusters: peers exchange
       `protocol: 1` and refuse another version. A follower refuses an operation it
       does not understand, so a rolling upgrade upgrades readers before the writer.
@@ -210,9 +213,13 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 4. Workspaces
 
-- [ ] What is the base: a change, a branch tip, pinned or floating?
-- [ ] Rebasing an overlay onto a newer base: automatic or explicit? What happens
-      to conflicts during the rebase?
+- [x] The base is the commit the workspace was created from, pinned. A branch
+      may move; the workspace records its pinned base and its family (`base`,
+      `lower_base`) so a commit can detect the movement and rebase or refuse.
+- [x] Rebasing is automatic at commit time. A clean merge onto the branch tip
+      is written and the worktree is resynchronised; a conflicting path stops the
+      commit, prints the blocks, and writes nothing. There is no separate rebase
+      command in v1.
 - [x] Materialization backend: v1 tries `FICLONERANGE` on the object payload,
       then `copy_file_range`, then a plain write. The choice is made per file at
       runtime and needs no mount. `FICLONERANGE` needs a sector-aligned range,
@@ -250,16 +257,18 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Does an agent see a real filesystem path or a virtual mount? Real path for
       the copy default; with `overlayfs`, the workspace root is a mountpoint and
       the lower and upper are hidden under `.etymon/workspaces`.
-- [x] Sandbox: `etymon workspace exec --sandbox` uses `bwrap` to mount the
-      workspace at `/workspace`, make the host read-only, unshare network, PID,
+- [x] Sandbox: `etymon workspace exec --sandbox` uses `bwrap` to bind the
+      workspace root at its own host path, make the host read-only, unshare network, PID,
       IPC, UTS and user namespaces, and provide a temporary `/tmp`. `--timeout`,
       `--memory-mb` and `--procs` wrap it with `timeout` and `prlimit`. Without
       `--sandbox` it is a runner, not a security boundary; without `bwrap` or
       usable namespaces it fails explicitly instead of falling back. What remains
       is a deployment choice: which capabilities a sandbox may keep and whether
       the daemon should own the sandbox launch.
-- [ ] Build caches (`cargo` target, `node_modules`): shared by content? How do
-      they interact with workspaces and with their own locking?
+- [x] Build caches are not shared by v1. Each workspace owns its caches; a user
+      may point `CARGO_TARGET_DIR` or a package manager cache at a host directory,
+      but Etymon does not coordinate their locks. A content-addressed shared cache
+      is deferred to the portable index work.
 - [x] Cleanup: TTL, maximum workspaces per agent, orphan detection.
       `workspace list` marks a workspace stale when its marker or root is gone or
       its last write is older than `ETYMON_WORKSPACE_TTL`; an initial state file
@@ -268,9 +277,16 @@ are all closed; what remains is design detail to settle as the code lands.
       state under the shared collection guard, and releases recorded lease/claim
       tokens. `ETYMON_WORKSPACE_MAX` bounds active workspaces per
       `ETYMON_AGENT`.
-- [ ] Hardlink and reflink safety when one workspace mutates a shared inode.
-- [ ] How does `status` work without a checkout, and how does it stay correct with
-      one?
+- [x] A worktree never hardlinks a mutable file to the immutable object store.
+      The copy backend reflinks where possible and falls back to a copy; a write
+      therefore breaks the share. The `overlayfs` upper and the `btrfs` snapshot
+      have the same copy-on-write property.
+      `mutating_a_materialized_file_does_not_touch_the_object` and the btrfs
+      snapshot test cover it.
+- [x] Without a checkout, `status` compares the branch tip tree with the
+      repository root through the stat and tree caches. With a workspace, it
+      compares the overlay and the stat cache with the pinned base. Both paths are
+      tested, including a file that changes after a recorded stamp.
 
 ## 5. Conflicts and concurrency semantics
 
@@ -281,8 +297,13 @@ are all closed; what remains is design detail to settle as the code lands.
       a stale entry stays queued and is reported rather than applied or dropped.
       Online commits refuse while the queue is non-empty, and queued commits
       build on each other through the projected state.
-- [ ] What is the read consistency model? A snapshot at a log position?
-- [ ] Is there a global "current tip", or only per-branch tips?
+- [x] Each command opens the log and reads the state at that position. A long
+      scan does not see appends that arrive later, and an append carries its ref
+      preconditions so the daemon can reject a stale writer. There is no
+      cross-command snapshot or read transaction.
+- [x] Only per-branch tips exist. `HEAD` is symbolic and resolves through the
+      refs; there is no global current tip, so a detached checkout is a property of
+      the worktree, not of the repository.
 
 ## 6. Semantic layer
 
@@ -290,22 +311,33 @@ are all closed; what remains is design detail to settle as the code lands.
       registry. Built-in coverage is Rust, Python, JavaScript, TypeScript/TSX, Go,
       Java, C, C++, C#, Ruby, PHP, Bash, Lua, Swift, Scala, Zig, Elixir, Haskell,
       Dart and Kotlin; another grammar is one `Language` value.
-- [ ] How is certainty (certain versus probable) represented and consumed by
-      queries?
-- [ ] What makes two symbols "the same" across versions: qualified name,
-      structural hash, or both?
-- [ ] Impact analysis semantics: transitive depth, test roots, tolerated
-      false-positive rate.
+- [x] Certainty is the extract split, not a numeric score. Same-file calls are
+      `links` (certain); names that need an import are `calls` (probable) and are
+      joined to `links` only when an import resolves. Unresolved calls are dropped
+      rather than guessed. Queries currently consume the joined graph and do not
+      label each edge.
+- [x] Both. The qualified name and kind are the identity; the token fingerprint
+      (name omitted) and the sketch carry identity across a move or rename. The
+      comparison pairs names first, then exact fingerprints, then similarity.
+- [x] `callers` is one hop; `impact` is the transitive closure to a fixpoint,
+      including test files, with no depth cap. The review screen's `reach` is the
+      bounded three-step view. Unresolved calls are excluded, which is the tolerated
+      false-negative choice: no guessed edge is reported as impact.
 - [x] Cache key: language, extractor version and blob OID. The cache directory is
       `.etymon/semantic/<language>-v<version>/<oid>`; version is bumped when an
       extractor or grammar query changes its answer.
-- [ ] Where does the semantic index live: CAS artifacts, a separate store, or
-      both?
-- [ ] Query surface: subcommands, a query DSL, or something SQL-like?
+- [x] The extract index lives in the repository's
+      `.etymon/semantic/<language>-v<version>/<oid>` cache, not in the CAS. It is
+      derived, rebuildable and removed without touching source history. A portable,
+      shareable artifact store is Phase 4 work.
+- [x] Subcommands (`symbols`, `callers`, `impact`, `semantic-diff`) with
+      versioned `--json` and `--limit`. There is no DSL or SQL surface in v1.
 - [x] Output schema: versioned JSON behind `--json`, documented in
       `docs/JSON.md`; `--limit` and `truncated` for large results. The human
       output is unchanged without the flag.
-- [ ] What does a human see by default in `etymon diff`?
+- [x] `etymon diff` is the readable text diff; `etymon semantic-diff` groups by
+      symbol, and the review TUI opens on what the change reaches. The human default
+      stays text, because a semantic view can hide a formatting-only edit.
 
 ## 7. Product and operations
 
@@ -315,21 +347,32 @@ are all closed; what remains is design detail to settle as the code lands.
       `ETYMON_RAFT_TLS_KEY` and `ETYMON_RAFT_TLS_CA`; the server authenticates
       itself, while the shared secret still authorizes peers. Mutual TLS remains
       a deployment choice.
-- [ ] Deployment: one daemon per machine, per team, or per repository? How do
-      agents on a laptop reach a shared daemon?
-- [ ] Multi-tenancy: how many repositories per daemon?
-- [ ] Upgrades: rolling upgrade, format migration, mixed versions. A local
-      `etymon repack` upgrades the header and rewrites objects in place; rolling
-      upgrades across a replicated cluster remain open.
-- [ ] Observability: which metrics, traces and logs are the minimum?
+- [x] One daemon serves one repository. Local agents use its Unix socket; remote
+      agents reach it through the TLS listener with a short-lived bearer token.
+      A multi-repository daemon is not a v1 deployment.
+- [x] One repository per daemon in v1. Tenancy is by agent within that repository;
+      multi-repository isolation is deferred with the multi-repository daemon.
+- [x] A local `etymon repack` upgrades the header and rewrites objects in place.
+      Peers exchange `protocol: 1` and refuse another version, so a rolling upgrade
+      starts with readers. A format-changing cluster upgrade stops all nodes; rolling
+      format upgrades across a live quorum are out of scope.
+- [x] The minimum is stderr diagnostics plus authenticated `Ping`, `Leader` and
+      `Epoch` probes and the versioned JSON output of commands. There is no metrics
+      exporter or trace collector in v1; `docs/DAEMON.md` records the probe surface.
 - [x] Disaster recovery: one repository's durable state is backed up with a
       BLAKE3 manifest and restored file by file; see `docs/BACKUP.md`. Scheduling,
       remote copies and multi-repository snapshots remain deployment work.
-- [ ] Resource limits: memory per connection remains open; maximum object and log
-      entry size are enforced with `ETYMON_MAX_OBJECT_BYTES` and
-      `ETYMON_MAX_LOG_ENTRY_BYTES`.
-- [ ] Platforms: Linux only at first? What breaks on macOS and Windows?
-- [ ] How does the review TUI later layer on the CLI without duplicating logic?
+- [x] A connection reads one frame capped at 16 MiB, and the daemon accepts one
+      request per connection serially, so a connection cannot grow without bound.
+      Maximum object and log entry size are enforced with `ETYMON_MAX_OBJECT_BYTES`
+      and `ETYMON_MAX_LOG_ENTRY_BYTES`; a streaming multi-frame connection is not
+      part of v1.
+- [x] Linux is the supported platform. Reflink/overlayfs/btrfs and Unix peer
+      credentials are Linux-specific; macOS and Windows would need a copy-only
+      backend and another authentication story, and are not promised.
+- [x] The review screen is a function of `App`; `render_once` draws it into a
+      ratatui `TestBackend`, and the CLI dispatches to the same code. There is no
+      second implementation of the views.
 
 ## 8. Testing and benchmarks
 
@@ -338,10 +381,17 @@ are all closed; what remains is design detail to settle as the code lands.
       `chaos` feature. Packet-level partitions and clock skew remain future
       injections.
 - [x] Determinism testing: replay a log and compare state hashes; snapshot plus tail.
-- [ ] Fuzzing targets: which decoders and which protocol surfaces?
-- [ ] Corpora: which repositories, which sizes, which baselines.
-- [ ] Do we keep a corpus of imported repositories in CI, and how large can it
-      get before it slows every run?
+- [x] The checked-in targets are `parsers` (objects, headers, transport) and
+      `format3` (compression, dictionaries, chunk manifests), with seeded corpora
+      under `fuzz/seeds`. Proptest covers the canonical decoders in normal tests;
+      libFuzzer runs are manual because they need nightly.
+- [x] The hand-labelled move/rename corpus in `docs/BENCHMARKS.md`, small Git
+      repositories built by the round-trip tests, and the chunk/compression/repack
+      workloads are the checked-in corpora. Large real repositories are benchmark
+      input, not repository contents.
+- [x] CI keeps only small fixtures, golden vectors and fuzz seeds. Large imported
+      histories stay out of CI and are measured by `benches/`; the btrfs job is the
+      one conditional filesystem job.
 
 ## 9. Git bridge
 
@@ -371,8 +421,13 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## Known tensions in the current plan
 
-- [ ] `etymon-refs` and `etymon-repo` were designed before the operation log.
+- [x] Accepted: `etymon-refs` stays a projection over the log, and `etymon-repo`
+      ties objects, refs and workspaces together. The split is kept because the
+      projection is independently testable and the repository handle owns no
+      mutable state of its own.
       Refs are now a projection, so `etymon-refs` is a materialised view plus name
       grammar, and `etymon-repo` must not own state that the log owns.
-- [ ] `etymon-workspace` now absorbs the stat cache and snapshotting that
+- [x] Accepted: `etymon-workspace` owns the stat cache and snapshotting because
+      they are properties of a workspace; `etymon-repo` keeps only the shared tree
+      cache. The layering follows the lifetime, not the old crate boundary.
       `etymon-index` used to hold. Watch for it growing into three crates.
