@@ -71,6 +71,7 @@ wrong edge is worse than no edge.
 etymon map [REVISION]
 etymon map [REVISION] --json
 etymon map --around tokenize --depth 2 --direction callers
+etymon map --changed OLD NEW
 etymon map --around tokenize --depth 2 --html map.html
 ```
 
@@ -82,6 +83,14 @@ qualified. `--depth` counts hops and defaults to 2; `--direction` is `callers`,
 `callees` or `both`. A focused document carries `focus`, `depth` and
 `direction`, and each node carries its `distance` from the seeds. Identifiers
 are remapped so the focused document is still dense.
+
+`--changed OLD NEW` keeps the symbols `semantic-diff` reports between the two
+revisions, plus their direct callers in `NEW`. A changed node has `distance` 0
+and a `status`: `added`, `removed`, `changed`, `moved` or `renamed`. A caller
+has `distance` 1, and `test` when the edge is a test edge. A removed symbol
+keeps the path and lines it had in `OLD`. The document carries `base` and
+`revision`. Only resolved call and test edges are kept; containment edges are
+not, because the point is a small answer.
 
 ## JSON v1
 
@@ -108,7 +117,9 @@ The envelope is the one every JSON command uses: `schema`, `command`, `ok`.
 Fields specific to the map are `revision`, `nodes`, `edges` and `truncated`.
 
 A focused document adds `focus`, `depth` and `direction`, and each node adds
-`distance`. The full document has none of those fields.
+`distance`. A changed document adds `base` and `changes`; each changed node adds
+`status`, `distance` and, when it came from similarity, `similarity`; a caller
+reached by a test edge adds `test`. The full document has none of those fields.
 
 `truncated` is always false in version 1. A later token budget may set it; the
 field exists now so a client does not need a new version to notice.
@@ -144,6 +155,7 @@ builder is unit-tested with hand-written extracts.
 ## Status
 
 Version 1 is the full graph of one revision, as JSON and as a short human
-summary, plus a resolved call neighbourhood through `--around` and a first
-self-contained rendered view through `--html`. Token budgets and changed
-overlays are later phases. They change the query, not the node and edge model.
+summary, plus a resolved call neighbourhood through `--around`, a changed
+overlay through `--changed` and a first self-contained rendered view through
+`--html`. Token budgets are a later phase. They change the query, not the node
+and edge model.

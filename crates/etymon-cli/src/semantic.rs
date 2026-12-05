@@ -54,8 +54,30 @@ pub fn symbols(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Exports the code map of a revision, optionally around one symbol.
+/// Exports the code map of a revision, around a symbol or between revisions.
 pub fn map(
+    rev: Option<&str>,
+    changed: Option<&[String]>,
+    around: Option<&str>,
+    depth: usize,
+    direction: &str,
+    html: Option<&Path>,
+    json_output: bool,
+) -> Result<()> {
+    if let Some(changed) = changed {
+        return map_changed(changed, html, json_output);
+    }
+    map_one(
+        rev.unwrap_or("HEAD"),
+        around,
+        depth,
+        direction,
+        html,
+        json_output,
+    )
+}
+
+fn map_one(
     rev: &str,
     around: Option<&str>,
     depth: usize,
@@ -190,6 +212,282 @@ pub fn map(
         println!("{candidates} candidate call(s) to a module, not to a symbol");
     }
     Ok(())
+}
+
+fn map_changed(range: &[String], html: Option<&Path>, json_output: bool) -> Result<()> {
+    let [old, new] = range else {
+        bail!("--changed needs OLD and NEW");
+    };
+    let repo = discover()?;
+    let cache = cache_for(&repo)?;
+    let old_commit = resolve(&repo, old)?;
+    let new_commit = resolve(&repo, new)?;
+    let old_files = collect(&repo, &cache, old_commit)?;
+    let old_tests = collect_tests(&repo, &cache, old_commit)?;
+    let new_files = collect(&repo, &cache, new_commit)?;
+    let new_tests = collect_tests(&repo, &cache, new_commit)?;
+    let name = repo
+        .root()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("repository");
+    let before = symbols_of_all(&old_files, &old_tests);
+    let after = symbols_of_all(&new_files, &new_tests);
+    let changes = etymon_semantic::compare(&before, &after);
+    let old_map = Graph::build(name, &old_files, &old_tests);
+    let new_map = Graph::build(name, &new_files, &new_tests);
+    let view = ChangedView::build(&old_map, &new_map, &changes);
+    let document = view.document(&old_commit.to_hex(), &new_commit.to_hex());
+
+    if let Some(path) = html {
+        if json_output {
+            bail!("--html and --json cannot be combined");
+        }
+        write_html(path, &document)?;
+        println!("{}", path.display());
+        return Ok(());
+    }
+    if json_output {
+        json::emit(&json::value("map", document))?;
+        return Ok(());
+    }
+
+    println!("base {}", old_commit.to_hex());
+    println!("revision {}", new_commit.to_hex());
+    println!(
+        "{} changed symbols, {} callers",
+        view.changes,
+        view.callers()
+    );
+    for node in &view.nodes {
+        let role = node
+            .status
+            .unwrap_or(if node.test { "test" } else { "caller" });
+        println!(
+            "{:<9} {:<9} {:<28} {}:{}",
+            node.distance,
+            role,
+            node.node.name,
+            node.node.path.as_deref().unwrap_or(""),
+            node.node.line.unwrap_or(0)
+        );
+    }
+    Ok(())
+}
+
+struct ChangedNode {
+    id: NodeId,
+    node: Node,
+    distance: usize,
+    status: Option<&'static str>,
+    test: bool,
+    similarity: Option<f32>,
+}
+
+struct ChangedEdge {
+    edge: GraphEdge,
+    from: NodeId,
+    to: NodeId,
+}
+
+struct ChangedView {
+    nodes: Vec<ChangedNode>,
+    edges: Vec<ChangedEdge>,
+    changes: usize,
+}
+
+impl ChangedView {
+    fn build(old: &Graph, new: &Graph, changes: &[Change]) -> Self {
+        let old_index = symbol_index(old);
+        let new_index = symbol_index(new);
+        let mut selected: BTreeMap<(String, String), ChangedNode> = BTreeMap::new();
+
+        for change in changes {
+            let (symbol, path, status, similarity, removed) = change_target(change);
+            let (graph, index) = if removed {
+                (old, &old_index)
+            } else {
+                (new, &new_index)
+            };
+            let key = (path.clone(), symbol.name.clone());
+            let Some(id) = index.get(&key) else {
+                continue;
+            };
+            let node = graph.node(*id).expect("changed node").clone();
+            let changed = ChangedNode {
+                id: 0,
+                node,
+                distance: 0,
+                status: Some(status),
+                test: false,
+                similarity,
+            };
+            match selected.entry(key) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(changed);
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    if slot.get().status == Some("removed") && status != "removed" {
+                        slot.insert(changed);
+                    }
+                }
+            }
+        }
+
+        let mut impact = Vec::new();
+        let targets: Vec<(String, String)> = selected.keys().cloned().collect();
+        for key in targets {
+            let removed = selected
+                .get(&key)
+                .is_some_and(|node| node.status == Some("removed"));
+            let (graph, index) = if removed {
+                (old, &old_index)
+            } else {
+                (new, &new_index)
+            };
+            let Some(target) = index.get(&key) else {
+                continue;
+            };
+            for edge in graph
+                .edges()
+                .iter()
+                .filter(|edge| matches!(edge.kind, EdgeKind::Call | EdgeKind::Test))
+                .filter(|edge| edge.confidence == Some(Confidence::Resolved))
+                .filter(|edge| edge.to == *target)
+            {
+                let Some(caller) = graph.node(edge.from) else {
+                    continue;
+                };
+                let Some(caller_path) = &caller.path else {
+                    continue;
+                };
+                let caller_key = (caller_path.clone(), caller.name.clone());
+                let Some(caller_id) = new_index.get(&caller_key) else {
+                    continue;
+                };
+                let caller = new.node(*caller_id).expect("caller node");
+                let is_test = edge.kind == EdgeKind::Test;
+                let entry = selected
+                    .entry(caller_key.clone())
+                    .or_insert_with(|| ChangedNode {
+                        id: 0,
+                        node: caller.clone(),
+                        distance: 1,
+                        status: None,
+                        test: false,
+                        similarity: None,
+                    });
+                entry.test |= is_test;
+                impact.push((caller_key, key.clone(), edge.clone()));
+            }
+        }
+
+        let mut items: Vec<((String, String), ChangedNode)> = selected.into_iter().collect();
+        items.sort_by(|a, b| (a.1.distance, &a.0).cmp(&(b.1.distance, &b.0)));
+        let remap: HashMap<(String, String), NodeId> = items
+            .iter()
+            .enumerate()
+            .map(|(id, (key, _))| (key.clone(), id as NodeId))
+            .collect();
+        let mut nodes = Vec::with_capacity(items.len());
+        for (key, mut node) in items {
+            node.id = remap[&key];
+            nodes.push(node);
+        }
+
+        let mut seen = BTreeSet::new();
+        let mut edges = Vec::new();
+        for (from_key, to_key, edge) in impact {
+            let (Some(from), Some(to)) = (remap.get(&from_key), remap.get(&to_key)) else {
+                continue;
+            };
+            if seen.insert((*from, *to, edge.kind, edge.line)) {
+                edges.push(ChangedEdge {
+                    edge,
+                    from: *from,
+                    to: *to,
+                });
+            }
+        }
+
+        Self {
+            nodes,
+            edges,
+            changes: changes.len(),
+        }
+    }
+
+    fn callers(&self) -> usize {
+        self.nodes.iter().filter(|node| node.distance > 0).count()
+    }
+
+    fn document(&self, base: &str, revision: &str) -> Value {
+        let nodes: Vec<Value> = self
+            .nodes
+            .iter()
+            .map(|changed| {
+                let mut value = node_json(&changed.node, changed.id);
+                let object = value.as_object_mut().expect("object");
+                object.insert("distance".to_string(), json!(changed.distance));
+                if let Some(status) = changed.status {
+                    object.insert("status".to_string(), json!(status));
+                }
+                if changed.test {
+                    object.insert("test".to_string(), json!(true));
+                }
+                if let Some(similarity) = changed.similarity {
+                    object.insert("similarity".to_string(), json!(similarity));
+                }
+                value
+            })
+            .collect();
+        let edges: Vec<Value> = self
+            .edges
+            .iter()
+            .map(|changed| edge_json(&changed.edge, changed.from, changed.to))
+            .collect();
+        json!({
+            "base": base,
+            "revision": revision,
+            "changes": self.changes,
+            "nodes": nodes,
+            "edges": edges,
+            "truncated": false,
+        })
+    }
+}
+
+fn symbol_index(graph: &Graph) -> HashMap<(String, String), NodeId> {
+    graph
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == NodeKind::Symbol)
+        .filter_map(|node| Some(((node.path.clone()?, node.name.clone()), node.id)))
+        .collect()
+}
+
+fn change_target(change: &Change) -> (&Symbol, String, &'static str, Option<f32>, bool) {
+    match change {
+        Change::Moved { symbol, to, .. } => (symbol, to.clone(), "moved", None, false),
+        Change::Renamed { symbol, path, .. } => (symbol, path.clone(), "renamed", None, false),
+        Change::Shifted {
+            symbol,
+            from_path,
+            to_path,
+            similarity,
+            ..
+        } => {
+            let status = if from_path == to_path {
+                "renamed"
+            } else {
+                "moved"
+            };
+            (symbol, to_path.clone(), status, Some(*similarity), false)
+        }
+        Change::Modified { symbol, path } => (symbol, path.clone(), "changed", None, false),
+        Change::Added { symbol, path } => (symbol, path.clone(), "added", None, false),
+        Change::Removed { symbol, path } => (symbol, path.clone(), "removed", None, true),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -675,9 +973,19 @@ pub(crate) fn symbols_at(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Symb
 }
 
 fn symbols_of(files: &[(String, String, Extract)]) -> Symbols {
+    symbols_of_all(files, &[])
+}
+
+fn symbols_of_all(
+    files: &[(String, String, Extract)],
+    tests: &[(String, String, Extract)],
+) -> Symbols {
     let mut symbols = Symbols::new();
-    for (path, _, extract) in files {
-        symbols.insert(path.clone(), extract.symbols.clone());
+    for (path, _, extract) in files.iter().chain(tests) {
+        symbols
+            .entry(path.clone())
+            .or_default()
+            .extend(extract.symbols.iter().cloned());
     }
     symbols
 }

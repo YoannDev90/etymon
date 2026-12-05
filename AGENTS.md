@@ -177,6 +177,11 @@ authorization, and `etymon gc` roots.
 - Test files are not part of the symbol index (`module_of` skips `tests/`), but the
   call graph reads them, with module names `test::<path>` and an import whose first
   segment is a package name tried as `crate::`. That is how a change reaches its tests.
+- `map --changed OLD NEW` is `semantic-diff` over both trees, then the new graph
+  (the old one for removed symbols) queried one hop backwards. A changed node has
+  `distance` 0 and a `status`; a caller has `distance` 1 and `test` when the edge is
+  a test edge. Only resolved call and test edges are kept, and the ids are remapped
+  so the answer stays small.
 - Extraction is per blob and pure; anything that needs another file (an import, a
   module path) happens at query time in the CLI. A per-blob cache must never hold
   an answer that depends on a file it has not read.

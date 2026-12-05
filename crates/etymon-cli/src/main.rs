@@ -352,10 +352,12 @@ enum Command {
     /// Export the modules, files, symbols and calls of a revision.
     Map {
         /// Revision to read; `HEAD` by default.
-        #[arg(default_value = "HEAD")]
-        rev: String,
+        rev: Option<String>,
+        /// Keep only the symbols changed between two revisions.
+        #[arg(long, num_args = 2, value_names = ["OLD", "NEW"], conflicts_with = "rev")]
+        changed: Option<Vec<String>>,
         /// Keep only the call neighbourhood of this symbol.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "changed")]
         around: Option<String>,
         /// How many call hops to keep around the symbol.
         #[arg(long, default_value_t = 2, requires = "around")]
@@ -629,12 +631,14 @@ fn run_json(command: Command) -> Result<()> {
         Command::Status => workspace::status(true),
         Command::Map {
             rev,
+            changed,
             around,
             depth,
             direction,
             html,
         } => semantic::map(
-            &rev,
+            rev.as_deref(),
+            changed.as_deref(),
             around.as_deref(),
             depth,
             &direction,
@@ -743,12 +747,14 @@ fn run_human(command: Command) -> Result<()> {
         Command::Symbols { path } => semantic::symbols(&path),
         Command::Map {
             rev,
+            changed,
             around,
             depth,
             direction,
             html,
         } => semantic::map(
-            &rev,
+            rev.as_deref(),
+            changed.as_deref(),
             around.as_deref(),
             depth,
             &direction,

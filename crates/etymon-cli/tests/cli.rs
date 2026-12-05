@@ -1471,6 +1471,156 @@ fn map_can_focus_on_a_symbol() {
 }
 
 #[test]
+fn map_changed_keeps_changed_symbols_and_their_callers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input)\n}\n\npub fn render(input: &str) -> usize {\n    parse(input)\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let old = head_oid(root);
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.chars().count()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input)\n}\n\npub fn render(input: &str) -> usize {\n    parse(input)\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let new = head_oid(root);
+
+    let map = json_stdout(&run(root, &["map", "--changed", &old, &new, "--json"]));
+    assert_eq!(map["base"], old);
+    assert_eq!(map["revision"], new);
+    assert_eq!(map["changes"], 1);
+    let nodes = map["nodes"].as_array().expect("nodes");
+    let node = |name: &str| {
+        nodes
+            .iter()
+            .find(|node| node["name"] == name)
+            .unwrap_or_else(|| panic!("node {name}"))
+    };
+    assert_eq!(node("tokenize")["status"], "changed");
+    assert_eq!(node("tokenize")["distance"], 0);
+    assert_eq!(node("parse")["distance"], 1);
+    assert!(nodes.iter().all(|node| node["name"] != "render"));
+    assert!(
+        map["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .any(|edge| edge["kind"] == "call" && edge["from"] == 1 && edge["to"] == 0)
+    );
+
+    let human = stdout(&run(root, &["map", "--changed", &old, &new]));
+    assert!(human.contains("changed"), "{human}");
+    assert!(human.contains("caller"), "{human}");
+}
+
+#[test]
+fn map_changed_keeps_a_removed_symbol_and_its_old_callers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input)\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let old = head_oid(root);
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(input: &str) -> usize {\n    tokenize(input)\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let new = head_oid(root);
+
+    let map = json_stdout(&run(root, &["map", "--changed", &old, &new, "--json"]));
+    let nodes = map["nodes"].as_array().expect("nodes");
+    let tokenize = nodes
+        .iter()
+        .find(|node| node["name"] == "tokenize")
+        .expect("removed tokenize");
+    assert_eq!(tokenize["status"], "removed");
+    assert_eq!(tokenize["distance"], 0);
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node["name"] == "parse" && node["distance"] == 1)
+    );
+    assert!(
+        map["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .any(|edge| edge["kind"] == "call")
+    );
+}
+
+#[test]
+fn map_changed_marks_a_test_caller() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::create_dir(root.join("tests")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("tests/check.rs"),
+        b"use crate::tokenize;\n\n#[test]\nfn checks() {\n    let _ = tokenize(\"ab\");\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let old = head_oid(root);
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.chars().count()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let new = head_oid(root);
+
+    let map = json_stdout(&run(root, &["map", "--changed", &old, &new, "--json"]));
+    let checks = map["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["name"] == "checks")
+        .expect("test caller");
+    assert_eq!(checks["distance"], 1);
+    assert_eq!(checks["test"], true);
+    assert!(
+        map["edges"]
+            .as_array()
+            .expect("edges")
+            .iter()
+            .any(|edge| edge["kind"] == "test")
+    );
+}
+
+fn head_oid(root: &Path) -> String {
+    json_stdout(&run(root, &["log", "--json"]))["commits"][0]["oid"]
+        .as_str()
+        .expect("oid")
+        .to_string()
+}
+
+#[test]
 fn map_writes_a_self_contained_html_view() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

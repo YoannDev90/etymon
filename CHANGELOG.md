@@ -10,8 +10,9 @@ header keeps its own major format version.
 
 - `etymon map [REVISION]` and `etymon map --json`: one revision as a graph of
   crates, modules, files, symbols, imports and calls. `--around` keeps the
-  resolved call neighbourhood of one symbol, and `--html` writes a
-  self-contained 3D view. See `docs/CODE-MAP.md`.
+  resolved call neighbourhood of one symbol, `--changed OLD NEW` keeps changed
+  symbols and their direct callers, and `--html` writes a self-contained 3D
+  view. See `docs/CODE-MAP.md`.
 
 ## [0.1.0] - 2026-11-28
 
