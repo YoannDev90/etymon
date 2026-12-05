@@ -6,6 +6,32 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+### Added
+
+- `etymon tag [NAME] [-a] [-m MESSAGE] [-d] [TARGET] [--json]`: create
+  lightweight or annotated tags, list them with their target, and delete them
+  through the operation log.
+- `etymon clone`, `fetch`, `push` and `pull`: a canonical refs document on the
+  object plane, guarded by an ETag precondition, with object upload before the
+  refs move and fast-forward checks on push. `push --tags` sends local tags.
+- `etymon completion <shell>` for Bash, Zsh, Fish, Elvish and PowerShell.
+- Release packaging for Linux x86-64 and arm64: archives, Debian packages,
+  CycloneDX SBOMs, SHA-256 checksums, Sigstore keyless signatures and a
+  rendered Homebrew formula.
+
+### Changed
+
+- `push` refuses a remote branch whose commits are not in the local repository,
+  and points at `etymon fetch`, instead of failing inside the commit graph.
+- The Debian package and the Homebrew formula install the generated Bash, Zsh
+  and Fish completions.
+
+### Fixed
+
+- `HEAD /objects/{oid}` now reports the encoded object length rather than the
+  on-disk file length, so a range download of a compressed or chunked object
+  resumes at the right offset.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

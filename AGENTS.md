@@ -69,6 +69,26 @@ authorization, and `etymon gc` roots.
   compression, chunk reuse, the migration and repack memory/time.
   `docs/BENCHMARKS.md` has the numbers and the shape of each run.
 
+## Repository remotes
+
+- `etymon clone|fetch|push|pull` build on a canonical refs document at
+  `<store>/refs` (`etymon-refs 1`, one `<oid> <name>` line, sorted). The server
+  exposes it as `GET /refs` and `PUT /refs`; the ETag is the BLAKE3 of the
+  document and `PUT` requires a matching `If-Match` (`409` when stale). Objects
+  are uploaded before the refs move, and `push` refuses a remote tip it has not
+  fetched unless `--force` is given.
+- `.etymon/remotes` holds `<name> <address>` lines for the configured remotes;
+  `clone` writes `origin` there. `push --tags` sends local tags, and a moved
+  tag needs `--force` on either side.
+- `etymon tag` writes `refs/tags/<name>` through the operation log; annotated
+  tags are tag objects, lightweight tags point straight at the target.
+- `etymon completion <shell>` uses `clap_complete`; the Debian package and the
+  Homebrew formula install the generated scripts.
+- `packaging/` has the `.deb` builder and the Homebrew template. The release
+  workflow builds x86-64 and arm64, generates a CycloneDX SBOM per architecture,
+  signs every artifact with Sigstore keyless signing, and renders `etymon.rb`
+  from the two archive checksums.
+
 ## Conventions
 
 - Every non-trivial change starts as a GitHub issue and references it in the
