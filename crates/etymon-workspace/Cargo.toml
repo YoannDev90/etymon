@@ -9,9 +9,9 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-etymon-core = { path = "../etymon-core", version = "0.1.0" }
-etymon-repo = { path = "../etymon-repo", version = "0.1.0" }
-etymon-storage = { path = "../etymon-storage", version = "0.1.0" }
+etymon-core = { path = "../etymon-core", version = "0.2.0" }
+etymon-repo = { path = "../etymon-repo", version = "0.2.0" }
+etymon-storage = { path = "../etymon-storage", version = "0.2.0" }
 thiserror = { workspace = true }
 
 [dev-dependencies]

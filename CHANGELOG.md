@@ -6,6 +6,8 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
 ### Added
 
 - `etymon map [REVISION]` and `etymon map --json`: one revision as a graph of
