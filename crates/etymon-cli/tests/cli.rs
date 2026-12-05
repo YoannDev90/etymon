@@ -1651,6 +1651,10 @@ fn map_writes_a_self_contained_html_view() {
     let html = fs::read_to_string(&path).expect("html");
     assert!(html.starts_with("<!doctype html>"), "{html}");
     assert!(html.contains("<canvas id=\"map\">"), "{html}");
+    assert!(html.contains("id=\"q\""), "{html}");
+    assert!(html.contains("id=\"results\""), "{html}");
+    assert!(html.contains("id=\"details\""), "{html}");
+    assert!(html.contains("Search name, path or module"), "{html}");
     assert!(html.contains("\"focus\":\"tokenize\""), "{html}");
     assert!(!html.contains("https://"), "{html}");
     assert!(!html.contains("http://"), "{html}");

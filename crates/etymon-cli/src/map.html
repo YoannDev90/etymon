@@ -5,46 +5,134 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>etymon map</title>
 <style>
-:root { color-scheme: dark; }
+:root {
+  color-scheme: dark;
+  --bg: #0b0f14;
+  --panel: #101821;
+  --panel-2: #0d141c;
+  --line: #223041;
+  --line-2: #2c4054;
+  --text: #d8e1ea;
+  --muted: #8fa2b5;
+  --dim: #607488;
+  --accent: #7dd3fc;
+}
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f14; color: #d8e1ea;
-  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+#app { display: grid; grid-template-columns: minmax(300px, 370px) 1fr;
+  grid-template-rows: minmax(0, 1fr); height: 100vh; }
+#side { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
+  border-right: 1px solid var(--line);
+  background: linear-gradient(180deg, #101821, #0c1219); }
+header { padding: 14px 14px 10px; border-bottom: 1px solid var(--line); }
+h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: .02em; }
+#meta { margin-top: 3px; color: var(--muted); font-size: 12px; }
+.search { padding: 10px 12px 8px; border-bottom: 1px solid var(--line); }
+#q { width: 100%; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 6px;
+  background: #080d12; color: var(--text); font: inherit; outline: none; }
+#q:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(125, 211, 252, .12); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  padding: 8px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.filters label { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+.filters input[type="checkbox"] { accent-color: var(--accent); }
+select { max-width: 150px; padding: 3px 5px; border: 1px solid var(--line-2); border-radius: 5px;
+  background: #080d12; color: var(--text); font: inherit; font-size: 12px; }
+#results { flex: 1 1 auto; min-height: 120px; overflow: auto; padding: 6px; }
+.result { display: block; width: 100%; padding: 6px 8px; border: 1px solid transparent;
+  border-radius: 5px; background: transparent; color: inherit; text-align: left; font: inherit;
+  cursor: pointer; }
+.result:hover { background: #14202c; border-color: var(--line); }
+.result.selected { background: #162a3a; border-color: #2b5a78; }
+.result-name { display: block; color: #e6edf3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-path { display: block; color: var(--dim); font-size: 11px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.result-more { padding: 8px; color: var(--dim); font-size: 11px; }
+#details { flex: 0 0 auto; max-height: 42%; overflow: auto; padding: 10px 12px 14px;
+  border-top: 1px solid var(--line); background: var(--panel-2); }
+#details h2 { margin: 0 0 6px; font-size: 13px; color: #e6edf3; word-break: break-word; }
+.kv { display: grid; grid-template-columns: 72px 1fr; gap: 2px 8px; color: var(--muted); font-size: 12px; }
+.kv b { color: var(--text); font-weight: 500; word-break: break-word; }
+.section-title { margin: 10px 0 4px; color: var(--dim); font-size: 11px; text-transform: uppercase;
+  letter-spacing: .08em; }
+.neighbor { display: block; width: 100%; padding: 3px 5px; border: 0; border-radius: 4px;
+  background: transparent; color: #b9c9d8; text-align: left; font: inherit; font-size: 12px;
+  cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.neighbor:hover { background: #14202c; color: #fff; }
+.empty { color: var(--dim); font-size: 12px; }
+#stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+canvas { display: block; width: 100%; height: 100%; cursor: grab; }
 canvas:active { cursor: grabbing; }
-#hud { position: fixed; left: 16px; top: 14px; padding: 10px 12px; border: 1px solid #223041;
-  border-radius: 8px; background: rgba(8, 12, 16, .82); pointer-events: none; }
-h1 { margin: 0 0 4px; font-size: 14px; font-weight: 600; letter-spacing: .02em; }
-#meta { color: #9fb0c0; }
-#hint { margin-top: 6px; color: #6f8194; font-size: 12px; }
-#tip { position: fixed; display: none; padding: 5px 8px; border: 1px solid #2c4054;
-  border-radius: 6px; background: rgba(8, 12, 16, .94); color: #e6edf3; pointer-events: none; }
+#tip { position: fixed; display: none; max-width: 520px; padding: 5px 8px; border: 1px solid var(--line-2);
+  border-radius: 6px; background: rgba(8, 12, 16, .95); color: #e6edf3; pointer-events: none;
+  font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#legend { position: absolute; right: 14px; top: 14px; padding: 7px 10px; border: 1px solid var(--line);
+  border-radius: 7px; background: rgba(8, 12, 16, .78); color: var(--muted); font-size: 11px;
+  pointer-events: none; }
+#legend b { color: var(--text); font-weight: 500; }
+#hint { position: absolute; left: 14px; bottom: 12px; color: var(--dim); font-size: 11px;
+  pointer-events: none; }
+@media (max-width: 760px) {
+  #app { grid-template-columns: 250px 1fr; }
+  #legend { display: none; }
+}
 </style>
 </head>
 <body>
-<canvas id="map"></canvas>
-<div id="hud">
-  <h1>etymon map</h1>
-  <div id="meta"></div>
-  <div id="hint">drag to rotate &middot; wheel to zoom &middot; hover a symbol &middot; double-click to reset</div>
+<div id="app">
+  <aside id="side">
+    <header>
+      <h1>etymon map</h1>
+      <div id="meta"></div>
+    </header>
+    <div class="search">
+      <input id="q" type="search" autocomplete="off" spellcheck="false"
+        placeholder="Search name, path or module…  (/)">
+    </div>
+    <div class="filters">
+      <label><input id="tests" type="checkbox" checked> tests</label>
+      <label><input id="isolated" type="checkbox" checked> hide isolated</label>
+      <label><input id="rotate" type="checkbox"> rotate</label>
+      <select id="module" aria-label="Module filter"><option value="">all modules</option></select>
+    </div>
+    <div id="results"></div>
+    <section id="details"><div class="empty">Select a symbol to see its callers and callees.</div></section>
+  </aside>
+  <main id="stage">
+    <canvas id="map"></canvas>
+    <div id="tip"></div>
+    <div id="legend"><b>size</b> = calls &middot; <b>color</b> = module<br>click a node to inspect</div>
+    <div id="hint">drag to rotate &middot; wheel to zoom &middot; double-click to reset &middot; / to search</div>
+  </main>
 </div>
-<div id="tip"></div>
 <script id="graph" type="application/json">__GRAPH__</script>
 <script>
 (() => {
   const graph = JSON.parse(document.getElementById('graph').textContent);
   const canvas = document.getElementById('map');
+  const stage = document.getElementById('stage');
   const ctx = canvas.getContext('2d');
   const tip = document.getElementById('tip');
   const meta = document.getElementById('meta');
-  const symbols = graph.nodes.filter((node) => node.kind === 'symbol' || node.kind === 'test');
-  const ids = new Set(symbols.map((node) => node.id));
-  const edges = graph.edges.filter((edge) =>
-    (edge.kind === 'call' || edge.kind === 'test') && ids.has(edge.from) && ids.has(edge.to));
+  const results = document.getElementById('results');
+  const details = document.getElementById('details');
+  const queryInput = document.getElementById('q');
+  const testsInput = document.getElementById('tests');
+  const isolatedInput = document.getElementById('isolated');
+  const rotateInput = document.getElementById('rotate');
+  const moduleSelect = document.getElementById('module');
+
+  const allNodes = graph.nodes.filter((node) => node.kind === 'symbol' || node.kind === 'test');
+  const allById = new Map(allNodes.map((node) => [node.id, node]));
+  const allEdges = graph.edges.filter((edge) =>
+    (edge.kind === 'call' || edge.kind === 'test') &&
+    allById.has(edge.from) && allById.has(edge.to));
   const degree = new Map();
-  for (const edge of edges) {
+  for (const edge of allEdges) {
     degree.set(edge.from, (degree.get(edge.from) || 0) + 1);
     degree.set(edge.to, (degree.get(edge.to) || 0) + 1);
   }
+
   function noise(value) {
     const x = Math.sin(value * 12.9898 + 78.233) * 43758.5453;
     return x - Math.floor(x);
@@ -57,54 +145,244 @@ h1 { margin: 0 0 4px; font-size: 14px; font-weight: 600; letter-spacing: .02em; 
     }
     return (hash >>> 0) % 360;
   }
-  const modules = [...new Set(symbols.map((node) => node.module || 'crate'))].sort();
-  const centers = new Map();
-  modules.forEach((module, index) => {
-    if (modules.length === 1) {
-      centers.set(module, { x: 0, y: 0, z: 0 });
+  function moduleOf(node) { return node.module || 'crate'; }
+  function labelOf(node) {
+    return node.name + '  ' + (node.path || '') + (node.line ? ':' + node.line : '');
+  }
+  function matches(node, query) {
+    if (!query) return true;
+    const haystack = (node.name + ' ' + (node.path || '') + ' ' + moduleOf(node)).toLowerCase();
+    return haystack.includes(query);
+  }
+  function score(node, query) {
+    if (!query) return -node.degree;
+    const name = node.name.toLowerCase();
+    if (name === query) return 0;
+    if (name.startsWith(query)) return 1;
+    if (name.includes(query)) return 2;
+    if ((node.path || '').toLowerCase().includes(query)) return 3;
+    return 4;
+  }
+
+  const modules = [...new Set(allNodes.map(moduleOf))].sort();
+  for (const module of modules) {
+    const option = document.createElement('option');
+    option.value = module;
+    option.textContent = module;
+    moduleSelect.append(option);
+  }
+
+  let visible = [];
+  let visibleById = new Map();
+  let links = [];
+  let positions = [];
+  let selected = null;
+  let hover = null;
+  let query = '';
+  let yaw = 0.55;
+  let pitch = -0.26;
+  let zoom = 1;
+  let drag = null;
+  let moved = false;
+  let autoRotate = false;
+
+  function rebuild() {
+    const moduleFilter = moduleSelect.value;
+    const keepTests = testsInput.checked;
+    const hideIsolated = isolatedInput.checked;
+    visible = allNodes
+      .filter((node) => keepTests || !(node.test || node.kind === 'test'))
+      .filter((node) => !moduleFilter || moduleOf(node) === moduleFilter)
+      .filter((node) => !hideIsolated || (degree.get(node.id) || 0) > 0)
+      .map((node) => ({ ...node, moduleName: moduleOf(node), degree: degree.get(node.id) || 0 }));
+
+    const moduleNames = [...new Set(visible.map((node) => node.moduleName))].sort();
+    const centers = new Map();
+    moduleNames.forEach((module, index) => {
+      if (moduleNames.length === 1) {
+        centers.set(module, { x: 0, y: 0, z: 0 });
+        return;
+      }
+      const y = 1 - (index + 0.5) * 2 / moduleNames.length;
+      const radius = Math.sqrt(Math.max(0, 1 - y * y)) * 0.72;
+      const angle = index * 2.399963229728653;
+      centers.set(module, { x: Math.cos(angle) * radius, y: y * 0.72, z: Math.sin(angle) * radius });
+    });
+    const counts = new Map();
+    for (const node of visible) counts.set(node.moduleName, (counts.get(node.moduleName) || 0) + 1);
+    const seen = new Map();
+    for (const node of visible) {
+      const center = centers.get(node.moduleName) || { x: 0, y: 0, z: 0 };
+      const count = counts.get(node.moduleName) || 1;
+      const index = seen.get(node.moduleName) || 0;
+      seen.set(node.moduleName, index + 1);
+      const t = count === 1 ? 0 : (index + 0.5) / count;
+      const ring = Math.sqrt(Math.max(0, 1 - (1 - 2 * t) * (1 - 2 * t)));
+      const angle = index * 2.399963229728653;
+      const spread = moduleNames.length === 1 ? 0.52 : 0.22;
+      node.point = {
+        x: center.x + Math.cos(angle) * ring * spread + (noise(index * 2 + 1) - 0.5) * 0.035,
+        y: center.y + (1 - 2 * t) * spread + (noise(index * 2 + 2) - 0.5) * 0.035,
+        z: center.z + Math.sin(angle) * ring * spread + (noise(index * 2 + 3) - 0.5) * 0.035,
+      };
+      node.color = 'hsl(' + hue(node.moduleName) + ' 68% 66%)';
+    }
+    visibleById = new Map(visible.map((node) => [node.id, node]));
+    links = allEdges
+      .filter((edge) => visibleById.has(edge.from) && visibleById.has(edge.to))
+      .map((edge) => ({ ...edge, a: visibleById.get(edge.from), b: visibleById.get(edge.to) }));
+    if (selected !== null && !visibleById.has(selected)) selected = null;
+    if (hover !== null && !visibleById.has(hover)) hover = null;
+    renderResults();
+    renderDetails();
+    updateMeta();
+  }
+
+  function updateMeta() {
+    const revision = graph.revision ? ' \u00b7 ' + graph.revision.slice(0, 12) : '';
+    const focus = graph.focus ? ' \u00b7 around ' + graph.focus : '';
+    const changes = graph.changes !== undefined ? ' \u00b7 ' + graph.changes + ' changed' : '';
+    meta.textContent = visible.length + ' / ' + allNodes.length + ' symbols \u00b7 ' +
+      links.length + ' calls' + changes + focus + revision;
+  }
+
+  function resultList() {
+    const q = query.trim().toLowerCase();
+    return visible
+      .filter((node) => matches(node, q))
+      .sort((a, b) => score(a, q) - score(b, q) || b.degree - a.degree ||
+        a.name.localeCompare(b.name));
+  }
+
+  function renderResults() {
+    const nodes = resultList();
+    results.replaceChildren();
+    if (nodes.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'No symbol matches.';
+      results.append(empty);
       return;
     }
-    const y = 1 - (index + 0.5) * 2 / modules.length;
-    const radius = Math.sqrt(Math.max(0, 1 - y * y)) * 0.72;
-    const angle = index * 2.399963229728653;
-    centers.set(module, { x: Math.cos(angle) * radius, y: y * 0.72, z: Math.sin(angle) * radius });
-  });
-  const nodes = symbols.map((node, index) => {
-    const center = centers.get(node.module || 'crate');
-    const spread = modules.length === 1 ? 0.42 : 0.18;
-    const point = {
-      x: center.x + (noise(index * 2) - 0.5) * spread * 2,
-      y: center.y + (noise(index * 2 + 1) - 0.5) * spread * 2,
-      z: center.z + (noise(index * 2 + 2) - 0.5) * spread * 2,
-    };
-    return {
-      ...node,
-      point,
-      color: 'hsl(' + hue(node.module || 'crate') + ' 70% 65%)',
-      degree: degree.get(node.id) || 0,
-    };
-  });
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const links = edges
-    .map((edge) => ({ ...edge, a: byId.get(edge.from), b: byId.get(edge.to) }))
-    .filter((edge) => edge.a && edge.b);
-  meta.textContent = symbols.length + ' symbols \u00b7 ' + links.length + ' calls';
-  if (graph.focus) meta.textContent += ' \u00b7 around ' + graph.focus;
+    for (const node of nodes.slice(0, 300)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'result' + (node.id === selected ? ' selected' : '');
+      button.dataset.id = String(node.id);
+      const name = document.createElement('span');
+      name.className = 'result-name';
+      name.textContent = node.name + (node.test || node.kind === 'test' ? '  [test]' : '');
+      const path = document.createElement('span');
+      path.className = 'result-path';
+      path.textContent = (node.path || node.moduleName) + (node.line ? ':' + node.line : '') +
+        ' \u00b7 ' + node.degree + ' calls';
+      button.append(name, path);
+      button.addEventListener('click', () => select(node.id));
+      results.append(button);
+    }
+    if (nodes.length > 300) {
+      const more = document.createElement('div');
+      more.className = 'result-more';
+      more.textContent = (nodes.length - 300) + ' more; refine the search.';
+      results.append(more);
+    }
+  }
 
-  let yaw = 0.5;
-  let pitch = -0.25;
-  let zoom = 1;
-  let hover = null;
-  let drag = null;
-  let positions = [];
+  function neighborButton(node, direction) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'neighbor';
+    button.textContent = direction + ' ' + node.name + '  ' + (node.path || '') +
+      (node.line ? ':' + node.line : '');
+    button.addEventListener('click', () => select(node.id));
+    return button;
+  }
+
+  function renderDetails() {
+    details.replaceChildren();
+    const node = selected === null ? null : visibleById.get(selected);
+    if (!node) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'Select a symbol to see its callers and callees.';
+      details.append(empty);
+      return;
+    }
+    const title = document.createElement('h2');
+    title.textContent = node.name;
+    details.append(title);
+    const kv = document.createElement('div');
+    kv.className = 'kv';
+    const rows = [
+      ['kind', node.symbol_kind || node.kind],
+      ['module', node.moduleName],
+      ['path', (node.path || '') + (node.line ? ':' + node.line : '')],
+      ['calls', String(node.degree)],
+    ];
+    if (node.language) rows.push(['language', node.language]);
+    if (node.status) rows.push(['status', node.status]);
+    if (node.distance !== undefined) rows.push(['distance', String(node.distance)]);
+    if (node.similarity !== undefined) rows.push(['similarity', String(node.similarity)]);
+    for (const [key, value] of rows) {
+      const label = document.createElement('span');
+      label.textContent = key;
+      const strong = document.createElement('b');
+      strong.textContent = value;
+      kv.append(label, strong);
+    }
+    details.append(kv);
+
+    const incoming = [...new Map(links
+      .filter((edge) => edge.to === node.id)
+      .map((edge) => [edge.from, edge])).values()];
+    const outgoing = [...new Map(links
+      .filter((edge) => edge.from === node.id)
+      .map((edge) => [edge.to, edge])).values()];
+    const callers = document.createElement('div');
+    callers.className = 'section-title';
+    callers.textContent = 'callers (' + incoming.length + ')';
+    details.append(callers);
+    if (incoming.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'none in this view';
+      details.append(empty);
+    }
+    for (const edge of incoming.slice(0, 60)) {
+      details.append(neighborButton(visibleById.get(edge.from), '\u2190'));
+    }
+    const callees = document.createElement('div');
+    callees.className = 'section-title';
+    callees.textContent = 'callees (' + outgoing.length + ')';
+    details.append(callees);
+    if (outgoing.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'none in this view';
+      details.append(empty);
+    }
+    for (const edge of outgoing.slice(0, 60)) {
+      details.append(neighborButton(visibleById.get(edge.to), '\u2192'));
+    }
+  }
+
+  function select(id) {
+    selected = id;
+    autoRotate = false;
+    rotateInput.checked = false;
+    renderResults();
+    renderDetails();
+  }
+
   function resize() {
     const scale = devicePixelRatio || 1;
-    canvas.width = innerWidth * scale;
-    canvas.height = innerHeight * scale;
+    canvas.width = Math.max(1, Math.floor(canvas.clientWidth * scale));
+    canvas.height = Math.max(1, Math.floor(canvas.clientHeight * scale));
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
   }
-  addEventListener('resize', resize);
+  new ResizeObserver(resize).observe(stage);
   resize();
+
   function rotate(point) {
     const cy = Math.cos(yaw), sy = Math.sin(yaw);
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
@@ -115,75 +393,129 @@ h1 { margin: 0 0 4px; font-size: 14px; font-weight: 600; letter-spacing: .02em; 
   function project(point) {
     const rotated = rotate(point);
     const distance = 3.2;
-    const fit = nodes.length <= 30 ? 1.8 : (nodes.length <= 150 ? 1.1 : 0.75);
-    const scale = Math.min(innerWidth, innerHeight) * fit * zoom / (distance - rotated.z);
+    const fit = visible.length <= 30 ? 1.8 : (visible.length <= 150 ? 1.1 : 0.75);
+    const scale = Math.min(canvas.clientWidth, canvas.clientHeight) * fit * zoom /
+      (distance - rotated.z);
     return {
-      x: innerWidth / 2 + rotated.x * scale,
-      y: innerHeight / 2 + rotated.y * scale,
+      x: canvas.clientWidth / 2 + rotated.x * scale,
+      y: canvas.clientHeight / 2 + rotated.y * scale,
       z: rotated.z,
     };
   }
+  function selectedNeighbors() {
+    if (selected === null) return new Set();
+    const set = new Set([selected]);
+    for (const edge of links) {
+      if (edge.from === selected) set.add(edge.to);
+      if (edge.to === selected) set.add(edge.from);
+    }
+    return set;
+  }
+
   function draw() {
-    ctx.clearRect(0, 0, innerWidth, innerHeight);
-    positions = nodes.map((node) => ({ node, point: project(node.point) }));
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    ctx.clearRect(0, 0, width, height);
+    positions = visible.map((node) => ({ node, point: project(node.point) }));
+    const q = query.trim().toLowerCase();
+    const matched = q ? new Set(resultList().map((node) => node.id)) : null;
+    const near = selectedNeighbors();
+    const hasSelection = selected !== null;
     ctx.lineWidth = 1;
     for (const link of links) {
       const a = project(link.a.point);
       const b = project(link.b.point);
-      const alpha = 0.10 + 0.22 * ((a.z + b.z) / 2 + 1) / 2;
-      ctx.strokeStyle = 'rgba(120,170,210,' + alpha + ')';
+      const touches = hasSelection && (link.from === selected || link.to === selected);
+      let alpha = 0.08 + 0.20 * ((a.z + b.z) / 2 + 1) / 2;
+      if (hasSelection && !touches) alpha = 0.025;
+      if (touches) {
+        alpha = 0.78;
+        ctx.strokeStyle = link.from === selected ? 'rgba(125,211,252,' + alpha + ')' :
+          'rgba(251,191,36,' + alpha + ')';
+        ctx.lineWidth = 1.6;
+      } else {
+        ctx.strokeStyle = 'rgba(120,170,210,' + alpha + ')';
+        ctx.lineWidth = 1;
+      }
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
     }
+    ctx.lineWidth = 1;
+    let labels = 0;
     for (const { node, point } of positions) {
-      const radius = (5 + Math.min(7, node.degree * 0.4)) * (0.75 + 0.35 * (point.z + 1) / 2);
+      const isSelected = node.id === selected;
+      const isHover = node.id === hover;
+      const isMatched = matched && matched.has(node.id);
+      const isNear = near.has(node.id);
+      const dim = (hasSelection && !isNear) || (matched && !isMatched);
+      const radius = (3 + Math.min(8, Math.sqrt(node.degree) * 1.7)) *
+        (0.8 + 0.3 * (point.z + 1) / 2) + (isSelected ? 2 : 0);
       ctx.beginPath();
       ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
       ctx.fillStyle = node.color;
-      ctx.globalAlpha = 0.65 + 0.35 * (point.z + 1) / 2;
+      ctx.globalAlpha = dim ? 0.16 : (0.68 + 0.32 * (point.z + 1) / 2);
       ctx.fill();
       ctx.globalAlpha = 1;
-      if (hover === node.id) {
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 2;
+      if (isMatched && !isSelected) {
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 1.5;
         ctx.stroke();
-        ctx.lineWidth = 1;
       }
-      if (nodes.length <= 40 || hover === node.id || node.degree >= 8 ||
-          (graph.focus && node.name === graph.focus)) {
-        const label = node.name + '  ' + (node.path || '') + (node.line ? ':' + node.line : '');
+      if (isSelected || isHover) {
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = isSelected ? 2.5 : 1.8;
+        ctx.stroke();
+      }
+      const wantLabel = isSelected || isHover || (isMatched && labels < 8);
+      if (wantLabel && labels < 40) {
+        const label = labelOf(node);
         ctx.font = '12px ui-monospace, monospace';
         const width = ctx.measureText(label).width;
-        ctx.fillStyle = 'rgba(8,12,16,.82)';
+        ctx.fillStyle = 'rgba(8,12,16,.84)';
         ctx.fillRect(point.x + radius + 6, point.y - 9, width + 8, 18);
-        ctx.fillStyle = '#e6edf3';
+        ctx.fillStyle = dim ? '#8fa2b5' : '#e6edf3';
         ctx.fillText(label, point.x + radius + 10, point.y + 4);
+        labels += 1;
       }
     }
-    if (!drag) yaw += 0.0015;
+    if (autoRotate && !drag) yaw += 0.0015;
     requestAnimationFrame(draw);
   }
-  canvas.addEventListener('pointerdown', (event) => {
-    drag = { x: event.clientX, y: event.clientY };
-    canvas.setPointerCapture(event.pointerId);
-  });
-  canvas.addEventListener('pointermove', (event) => {
-    if (drag) {
-      yaw += (event.clientX - drag.x) * 0.006;
-      pitch += (event.clientY - drag.y) * 0.006;
-      drag = { x: event.clientX, y: event.clientY };
-    }
+
+  function localPoint(event) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }
+  function pick(point) {
     let best = null;
-    let bestDistance = 14;
-    for (const { node, point } of positions) {
-      const distance = Math.hypot(event.clientX - point.x, event.clientY - point.y);
+    let bestDistance = 16;
+    for (const { node, point: projected } of positions) {
+      const distance = Math.hypot(point.x - projected.x, point.y - projected.y);
       if (distance < bestDistance) {
         bestDistance = distance;
         best = node;
       }
     }
+    return best;
+  }
+
+  canvas.addEventListener('pointerdown', (event) => {
+    const point = localPoint(event);
+    drag = { x: point.x, y: point.y };
+    moved = false;
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    const point = localPoint(event);
+    if (drag) {
+      if (Math.hypot(point.x - drag.x, point.y - drag.y) > 3) moved = true;
+      yaw += (point.x - drag.x) * 0.006;
+      pitch += (point.y - drag.y) * 0.006;
+      drag = { x: point.x, y: point.y };
+    }
+    const best = pick(point);
     hover = best ? best.id : null;
     if (best) {
       tip.style.display = 'block';
@@ -195,7 +527,14 @@ h1 { margin: 0 0 4px; font-size: 14px; font-weight: 600; letter-spacing: .02em; 
       tip.style.display = 'none';
     }
   });
-  canvas.addEventListener('pointerup', () => { drag = null; });
+  canvas.addEventListener('pointerup', (event) => {
+    const point = localPoint(event);
+    if (!moved) {
+      const best = pick(point);
+      if (best) select(best.id);
+    }
+    drag = null;
+  });
   canvas.addEventListener('pointerleave', () => {
     drag = null;
     hover = null;
@@ -206,7 +545,43 @@ h1 { margin: 0 0 4px; font-size: 14px; font-weight: 600; letter-spacing: .02em; 
     zoom *= Math.exp(-event.deltaY * 0.001);
     zoom = Math.max(0.25, Math.min(8, zoom));
   }, { passive: false });
-  canvas.addEventListener('dblclick', () => { yaw = 0.5; pitch = -0.25; zoom = 1; });
+  canvas.addEventListener('dblclick', () => { yaw = 0.55; pitch = -0.26; zoom = 1; });
+
+  queryInput.addEventListener('input', () => {
+    query = queryInput.value;
+    renderResults();
+  });
+  queryInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      const first = resultList()[0];
+      if (first) select(first.id);
+    }
+    if (event.key === 'Escape') {
+      queryInput.value = '';
+      query = '';
+      selected = null;
+      renderResults();
+      renderDetails();
+    }
+  });
+  testsInput.addEventListener('change', rebuild);
+  isolatedInput.addEventListener('change', rebuild);
+  moduleSelect.addEventListener('change', rebuild);
+  rotateInput.addEventListener('change', () => { autoRotate = rotateInput.checked; });
+  addEventListener('keydown', (event) => {
+    if (event.key === '/' && document.activeElement !== queryInput) {
+      event.preventDefault();
+      queryInput.focus();
+      queryInput.select();
+    }
+    if (event.key === 'Escape' && document.activeElement !== queryInput) {
+      selected = null;
+      renderResults();
+      renderDetails();
+    }
+  });
+
+  rebuild();
   draw();
 })();
 </script>

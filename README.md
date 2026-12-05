@@ -39,6 +39,8 @@ sharing of derived intelligence.
 
 ## Documentation
 
+- [Documentation site](https://YoannDev90.github.io/etymon/) — install, guides,
+  command reference and examples.
 - [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
 - [docs/SEMANTIC.md](docs/SEMANTIC.md) — extraction, symbols, call graph and cache.
 - [docs/LANGUAGES.md](docs/LANGUAGES.md) — the tree-sitter language audit.

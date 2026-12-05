@@ -1,0 +1,422 @@
+---
+title: Command overview
+description: Every etymon command, its arguments, and a short example.
+---
+
+`etymon` is the command-line client. `--json` is parsed everywhere, but only
+some commands implement it; those emit the versioned envelope described in
+[JSON output](/etymon/reference/json/). `-h` and `--help` work everywhere.
+
+## Command map
+
+| Command | What it does |
+| --- | --- |
+| `init` | Create an empty repository |
+| `hash-object` | Hash a file as a blob |
+| `cat-file` | Inspect an object |
+| `write-tree` | Fold a directory into a tree |
+| `commit-tree` | Create a commit from a tree |
+| `commit` | Record the working directory as a commit |
+| `sync` | Send queued offline commits to the daemon |
+| `git` | Import or export a Git repository |
+| `cas` | Serve, fetch or publish content-addressed objects |
+| `token` | Issue a short-lived bearer token |
+| `branch` | Create a branch, or list them |
+| `snapshot` | Write a durable snapshot and compact the log |
+| `log` | Walk the commit graph |
+| `reflog` | Show how a ref moved |
+| `integrate` | Merge another branch into the current one |
+| `approve` | Mark a branch ready, or take the mark back |
+| `status` | Show what changed in this workspace |
+| `symbols` | List the symbols a source file declares |
+| `map` | Export modules, files, symbols and calls |
+| `semantic-diff` | Report what changed between two revisions, in symbols |
+| `conflicts` | Report what two branches did to the same symbols |
+| `review` | Review a change by symbol, in a terminal |
+| `callers` | List the symbols that call a name |
+| `impact` | List every symbol a change could reach |
+| `fsck` | Verify objects, refs and changes |
+| `backup` | Back up durable state into a verified directory |
+| `restore` | Restore a verified backup |
+| `gc` | Remove unreachable objects |
+| `dictionary` | Inspect, train, apply or prune the zstd dictionary |
+| `repack` | Recompress every object |
+| `daemon` | Serve this repository |
+| `lease` | Take, list or release a lease |
+| `claim` | Take, list or release an advisory path claim |
+| `workspace` | List, remove or execute in a workspace |
+| `checkout` | Write a commit into a directory |
+
+## Repository commands
+
+### `etymon init`
+
+```sh
+etymon init
+etymon init /path/to/repo
+```
+
+Creates `.etymon/` with a repository header, an object store and `HEAD`. It does
+not create a commit. `PATH` defaults to `.`.
+
+### `etymon status`
+
+```sh
+etymon status
+etymon status --json
+```
+
+Compares the working directory with the branch tip. Reports additions,
+modifications and deletions. Uses the daemon's stat cache when available and a
+full scan otherwise.
+
+### `etymon commit`
+
+```sh
+etymon commit -m "Add parser"
+etymon commit -m "Queue this" --offline
+etymon commit -m "Advance a branch" --branch feature
+```
+
+`-m/--message` is required. `-b/--branch` advances the named branch instead of
+the branch `HEAD` follows. `--offline` queues the entry in the outbox instead of
+appending it now.
+
+### `etymon sync`
+
+```sh
+etymon sync
+```
+
+Sends queued offline commits to the daemon.
+
+### `etymon branch`
+
+```sh
+etymon branch
+etymon branch feature
+etymon branch feature <oid>
+etymon branch --contains <oid>
+```
+
+Creates a branch at `START`, or lists branches. `--contains` lists branches that
+contain a revision.
+
+### `etymon log`
+
+```sh
+etymon log
+etymon log --limit 10
+etymon log <oid>
+etymon log --json
+```
+
+Walks parents from `HEAD` or the given commit. `--limit 0` means no limit.
+
+### `etymon reflog`
+
+```sh
+etymon reflog
+etymon reflog main
+```
+
+Shows how a ref moved, newest first.
+
+### `etymon snapshot`
+
+```sh
+etymon snapshot
+```
+
+Writes a durable snapshot and compacts the operation log.
+
+### `etymon fsck`
+
+```sh
+etymon fsck
+etymon fsck --limit 20
+etymon fsck --json
+```
+
+Verifies every object, ref and change, and reports unreachable objects. A
+dangling object is not corruption.
+
+## History commands
+
+### `etymon integrate`
+
+```sh
+etymon integrate feature
+etymon integrate --all
+etymon integrate feature --force
+```
+
+Merges a branch, tag or commit into the current branch. `--all` merges every
+branch in `.etymon/ready` in order. `--force` merges even when the branches
+disagree about a symbol.
+
+### `etymon approve`
+
+```sh
+etymon approve feature
+etymon approve --drop feature
+```
+
+Marks a branch ready, or takes the mark back.
+
+### `etymon checkout`
+
+```sh
+etymon checkout feature
+etymon checkout feature ../work
+etymon checkout <oid> ../work --backend btrfs
+```
+
+Writes a commit into an absent or empty directory and creates a workspace. The
+backend defaults to `ETYMON_WORKSPACE_BACKEND`; `copy`, `overlayfs`, `overlay`
+and `btrfs` are accepted.
+
+### `etymon workspace`
+
+```sh
+etymon workspace list
+etymon workspace remove <id>
+etymon workspace exec <id> -- cargo test
+```
+
+Lists workspaces, removes one, or runs a command inside one. `exec` accepts
+`--timeout`, `--memory-mb`, `--procs` and `--sandbox`.
+
+### `etymon lease`
+
+```sh
+etymon lease acquire main --ttl 60 --holder agent-7
+etymon lease list
+etymon lease release <token>
+```
+
+An exclusive, expiring promise on a name. A commit to a leased ref needs the
+token in `ETYMON_LEASE`.
+
+### `etymon claim`
+
+```sh
+etymon claim take src/parser --ttl 120 --holder agent-7
+etymon claim list
+etymon claim release <token>
+```
+
+An advisory path prefix. Claims never block a write; an overlap becomes a
+conflict at integration.
+
+## Semantic commands
+
+### `etymon symbols`
+
+```sh
+etymon symbols src/lib.rs
+```
+
+Lists the declarations of one source file.
+
+### `etymon map`
+
+```sh
+etymon map
+etymon map HEAD --json
+etymon map HEAD --html map.html
+etymon map HEAD --around parse --depth 3 --direction callers
+etymon map --changed <old> <new>
+```
+
+Exports the graph of one revision, a focused call neighbourhood, or the symbols
+changed between two revisions. See [Read the code map](/etymon/guides/code-map/).
+
+### `etymon semantic-diff`
+
+```sh
+etymon semantic-diff <old> <new>
+etymon semantic-diff <old> <new> --limit 20 --json
+```
+
+Pairs symbols by fingerprint, path and name, then similarity. Reports `moved`,
+`renamed`, `shifted`, `modified`, `added` and `removed`.
+
+### `etymon callers`
+
+```sh
+etymon callers parse
+etymon callers crate::parse::Parser::new HEAD --json
+```
+
+Lists direct callers of a name at a revision.
+
+### `etymon impact`
+
+```sh
+etymon impact parse
+etymon impact parse HEAD --json
+```
+
+Lists every symbol a change could reach, nearest first, marking tests.
+
+### `etymon conflicts`
+
+```sh
+etymon conflicts main feature
+etymon conflicts main feature --base <oid>
+```
+
+Reports what two branches did to the same symbols. `--base` supplies a common
+ancestor when the branches share none.
+
+### `etymon review`
+
+```sh
+etymon review
+etymon review <old> <new>
+etymon review --once --view changes <old> <new>
+etymon review --once --json <old> <new>
+```
+
+Opens the terminal review screen. `--view` is `impact`, `changes` or `queue`.
+`--once` prints one frame; `--json` requires it.
+
+## Storage commands
+
+### `etymon hash-object`
+
+```sh
+etymon hash-object file.txt
+etymon hash-object --stdin
+etymon hash-object file.txt --write
+```
+
+Hashes a blob, optionally storing it. `--stdin` reads standard input.
+
+### `etymon cat-file`
+
+```sh
+etymon cat-file <oid>
+etymon cat-file <oid> --type
+etymon cat-file <oid> --size
+etymon cat-file <oid> --pretty
+```
+
+Inspects an object. Without a mode, prints the payload.
+
+### `etymon write-tree`
+
+```sh
+etymon write-tree
+etymon write-tree src
+```
+
+Folds a directory into a tree object and prints its identifier.
+
+### `etymon commit-tree`
+
+```sh
+etymon commit-tree <tree> -m "Message"
+etymon commit-tree <tree> -p <parent> -m "Message"
+```
+
+Creates a commit from a tree. `-p` may repeat.
+
+### `etymon backup` and `etymon restore`
+
+```sh
+etymon backup /backups/repo
+etymon backup --stop-daemon /backups/repo
+etymon restore /backups/repo /restored
+etymon restore /backups/repo /restored --no-verify
+```
+
+See [Backup, restore and verify](/etymon/guides/backup-restore/).
+
+### `etymon gc`
+
+```sh
+etymon gc --dry-run
+etymon gc
+etymon gc epoch open
+etymon gc epoch list
+etymon gc epoch close <id>
+```
+
+Removes objects no root reaches. See
+[Garbage collection and repacking](/etymon/guides/gc-repack/).
+
+### `etymon repack`
+
+```sh
+etymon repack --dry-run
+etymon repack --progress
+etymon repack --prune
+```
+
+Recompresses every object with the current format and dictionary.
+
+### `etymon dictionary`
+
+```sh
+etymon dictionary --train
+etymon dictionary --train --size 32768 --apply
+etymon dictionary --apply
+etymon dictionary --prune
+```
+
+Trains, applies or prunes the zstd dictionary used for compression.
+
+## Network commands
+
+### `etymon git`
+
+```sh
+etymon git import ../source
+etymon git export ../exported
+etymon git import ../source --json
+```
+
+See [Import and export Git](/etymon/guides/git/).
+
+### `etymon cas`
+
+```sh
+etymon cas serve
+etymon cas serve --listen 127.0.0.1:8080
+etymon cas fetch <oid> --server host:8080
+etymon cas publish <oid> --server host:8080
+```
+
+See [Content-addressed storage](/etymon/guides/cas/).
+
+### `etymon daemon`
+
+```sh
+etymon daemon
+etymon daemon --stop
+etymon daemon --listen 0.0.0.0:7443 --tls-cert server.pem --tls-key server.key
+```
+
+See [Run the daemon](/etymon/guides/daemon/).
+
+### `etymon token`
+
+```sh
+etymon token --principal agent-7 --scope read --scope append --ttl 600
+```
+
+Issues a short-lived bearer token from `ETYMON_AUTH_SECRET`.
+
+## Common options
+
+| Option | Meaning |
+| --- | --- |
+| `--json` | Emit the versioned JSON result, where the command implements it |
+| `-h`, `--help` | Print help |
+| `-V`, `--version` | Print the version |
+
+`--json` requires `--once` on `review`. `--html` and `--json` cannot be combined
+on `map`. A command without a JSON form returns `unsupported_json`; see the
+support table in [JSON output](/etymon/reference/json/).

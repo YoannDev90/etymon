@@ -4,3 +4,6 @@
 /fuzz/target
 /fuzz/artifacts
 /fuzz/corpus
+/site/node_modules/
+/site/dist/
+/site/.astro/

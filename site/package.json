@@ -1,0 +1,23 @@
+{
+  "name": "etymon-docs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "astro check",
+    "wiki:export": "node scripts/wiki-export.mjs",
+    "wiki:import": "node scripts/wiki-import.mjs",
+    "wiki:publish": "bash scripts/publish-wiki.sh"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.2",
+    "astro": "^7.4.14"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "yaml": "^2.8.1"
+  }
+}

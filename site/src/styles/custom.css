@@ -1,0 +1,14 @@
+:root {
+  --sl-color-accent-low: #082f49;
+  --sl-color-accent: #0ea5e9;
+  --sl-color-accent-high: #bae6fd;
+  --sl-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.sl-markdown-content table {
+  font-size: 0.86rem;
+}
+
+.sl-markdown-content code:not(:where(.not-content *)) {
+  white-space: nowrap;
+}
