@@ -34,9 +34,9 @@ npm --prefix site run build
 5. 标记提交：
 
 ```sh
-git tag -a v0.2.0 -m "etymon 0.2.0"
+git tag -a v0.3.0 -m "etymon 0.3.0"
 git push origin main
-git push origin v0.2.0
+git push origin v0.3.0
 ```
 
 包含 `-rc.`、`-beta.` 或 `-alpha.` 的预发布标签会作为 GitHub 预发布发布。同样的工作流程也在构建它。
@@ -52,7 +52,7 @@ git push origin v0.2.0
 5. 准备每个归档：
 
 ```text
-etymon-v0.2.0-linux-x86_64/
+etymon-v0.3.0-linux-x86_64/
   etymon
   etyemond
   README.md
@@ -72,17 +72,17 @@ etymon-v0.2.0-linux-x86_64/
 
 ```sh
 # Verify the published asset
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-tar -tzf etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.3.0-linux-x86_64.tar.gz.sha256
+tar -tzf etymon-v0.3.0-linux-x86_64.tar.gz
 ```
 
 然后安装并进行烟雾测试：
 
 ```sh
-tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
-./etymon-v0.2.0-linux-x86_64/etymon --version
+tar -xzf etymon-v0.3.0-linux-x86_64.tar.gz
+./etymon-v0.3.0-linux-x86_64/etymon --version
 mkdir /tmp/etymon-release-smoke && cd /tmp/etymon-release-smoke
 /path/to/etymon init
 /path/to/etymon status
@@ -98,8 +98,8 @@ mkdir /tmp/etymon-release-smoke && cd /tmp/etymon-release-smoke
 - 再次标记固定提交。
 
 ```sh
-git tag -d v0.2.0
-git push origin :refs/tags/v0.2.0
+git tag -d v0.3.0
+git push origin :refs/tags/v0.3.0
 ```
 
 不要移动已发布版本的标签：消费者可能已经拥有该归档及其校验码。

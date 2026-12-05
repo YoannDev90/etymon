@@ -6,6 +6,8 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
 ### Added
 
 - `etymon tag [NAME] [-a] [-m MESSAGE] [-d] [TARGET] [--json]`: create

@@ -17,7 +17,7 @@ description: "获取 etymon 和 etyemond 的二进制文件，验证发布，并
 mkdir -p ~/bin
 cd /tmp
 arch="$(uname -m)"   # x86_64 或 aarch64
-version="0.2.0"
+version="0.3.0"
 stage="etymon-v${version}-linux-${arch}"
 curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz"
 curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz.sha256"
@@ -30,16 +30,16 @@ install -m 0755 "${stage}/etyemond" ~/bin/etyemond
 发布还提供用于 Homebrew tap 的 `etymon.rb` 和 `.deb` 包。在 Debian 或 Ubuntu 上：
 
 ```sh
-sudo apt install ./etymon-v0.2.0-linux-x86_64.deb
+sudo apt install ./etymon-v0.3.0-linux-x86_64.deb
 ```
 
 请查看两个二进制文件：
 
 ```console
 $ etymon --version
-etymon 0.2.0
+etymon 0.3.0
 $ etyemond --version
-etyemond 0.2.0
+etyemond 0.3.0
 ```
 
 归档还包含 `README.md`、`CHANGELOG.md` 和 `LICENSE`。每个归档、包和 SBOM 都有 `.sha256` 文件和 Sigstore `.bundle`。使用 `cosign verify-blob --bundle <文件>.bundle <文件>` 验证 bundle。

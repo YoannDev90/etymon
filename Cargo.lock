@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-auth"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "etymon-core",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-cas"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "etymon-auth",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "etymon-log",
@@ -572,14 +572,14 @@ dependencies = [
 
 [[package]]
 name = "etymon-codegraph"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-semantic",
 ]
 
 [[package]]
 name = "etymon-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "proptest",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-daemon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-auth",
  "etymon-core",
@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-diff"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "etymon-repo",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-gc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-client",
  "etymon-core",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-git"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "etymon-log",
@@ -647,14 +647,14 @@ dependencies = [
 
 [[package]]
 name = "etymon-graph"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
 ]
 
 [[package]]
 name = "etymon-lease"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "thiserror",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-log"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "etymon-core",
@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-odb"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "etymon-storage",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-refs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "etymon-log",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-repo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "etymon-graph",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-review"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-semantic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "etymon-core",
@@ -770,11 +770,11 @@ dependencies = [
 
 [[package]]
 name = "etymon-semantic-api"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "etymon-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-transport"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "thiserror",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "etymon-workspace"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "etymon-core",
  "etymon-repo",

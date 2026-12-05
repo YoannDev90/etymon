@@ -34,9 +34,9 @@ Entonces:
 5. Etiqueta el commit:
 
 ```sh
-git tag -a v0.2.0 -m "etymon 0.2.0"
+git tag -a v0.3.0 -m "etymon 0.3.0"
 git push origin main
-git push origin v0.2.0
+git push origin v0.3.0
 ```
 
 Una etiqueta de pre-lanzamiento que contiene `-rc.`, `-beta.` o `-alpha.` se publica como una versión previa de GitHub. El mismo flujo de trabajo lo construye.
@@ -52,7 +52,7 @@ Una etiqueta de pre-lanzamiento que contiene `-rc.`, `-beta.` o `-alpha.` se pub
 5. prepara cada archivo:
 
 ```text
-etymon-v0.2.0-linux-x86_64/
+etymon-v0.3.0-linux-x86_64/
   etymon
   etyemond
   README.md
@@ -72,17 +72,17 @@ Los jobs de compilación tienen `contents: read` e `id-token: write`; el job de 
 
 ```sh
 # Verify the published asset
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-tar -tzf etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.3.0-linux-x86_64.tar.gz.sha256
+tar -tzf etymon-v0.3.0-linux-x86_64.tar.gz
 ```
 
 Luego instálalo y haz una prueba de humo:
 
 ```sh
-tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
-./etymon-v0.2.0-linux-x86_64/etymon --version
+tar -xzf etymon-v0.3.0-linux-x86_64.tar.gz
+./etymon-v0.3.0-linux-x86_64/etymon --version
 mkdir /tmp/etymon-release-smoke && cd /tmp/etymon-release-smoke
 /path/to/etymon init
 /path/to/etymon status
@@ -98,8 +98,8 @@ La versión existe solo después de que el flujo de trabajo tenga éxito. Si fal
 - Etiqueta de nuevo el commit fijo.
 
 ```sh
-git tag -d v0.2.0
-git push origin :refs/tags/v0.2.0
+git tag -d v0.3.0
+git push origin :refs/tags/v0.3.0
 ```
 
 No muevas una etiqueta que tenga una versión publicada: los consumidores pueden ya tener el archivo y su suma de control.

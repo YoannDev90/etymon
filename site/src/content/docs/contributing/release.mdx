@@ -38,9 +38,9 @@ Then:
 5. Tag the commit:
 
 ```sh
-git tag -a v0.2.0 -m "etymon 0.2.0"
+git tag -a v0.3.0 -m "etymon 0.3.0"
 git push origin main
-git push origin v0.2.0
+git push origin v0.3.0
 ```
 
 A pre-release tag containing `-rc.`, `-beta.` or `-alpha.` is published as a
@@ -57,7 +57,7 @@ GitHub pre-release. The same workflow builds it.
 5. stages each archive:
 
 ```text
-etymon-v0.2.0-linux-x86_64/
+etymon-v0.3.0-linux-x86_64/
   etymon
   etyemond
   README.md
@@ -80,22 +80,22 @@ so no long-lived signing key is stored. The packaging scripts are in
 
 ```sh
 # Verify the published asset
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.bundle
-sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-cosign verify-blob --bundle etymon-v0.2.0-linux-x86_64.tar.gz.bundle \
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz.sha256
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz.bundle
+sha256sum -c etymon-v0.3.0-linux-x86_64.tar.gz.sha256
+cosign verify-blob --bundle etymon-v0.3.0-linux-x86_64.tar.gz.bundle \
   --certificate-identity-regexp '^https://github.com/YoannDev90/etymon/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  etymon-v0.2.0-linux-x86_64.tar.gz
-tar -tzf etymon-v0.2.0-linux-x86_64.tar.gz
+  etymon-v0.3.0-linux-x86_64.tar.gz
+tar -tzf etymon-v0.3.0-linux-x86_64.tar.gz
 ```
 
 Then install it and run a smoke test:
 
 ```sh
-tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
-./etymon-v0.2.0-linux-x86_64/etymon --version
+tar -xzf etymon-v0.3.0-linux-x86_64.tar.gz
+./etymon-v0.3.0-linux-x86_64/etymon --version
 mkdir /tmp/etymon-release-smoke && cd /tmp/etymon-release-smoke
 /path/to/etymon init
 /path/to/etymon status
@@ -111,8 +111,8 @@ The release exists only after the workflow succeeds. If it fails:
 - tag the fixed commit again.
 
 ```sh
-git tag -d v0.2.0
-git push origin :refs/tags/v0.2.0
+git tag -d v0.3.0
+git push origin :refs/tags/v0.3.0
 ```
 
 Do not move a tag that has a published release: consumers may already have the

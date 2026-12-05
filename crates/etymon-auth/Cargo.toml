@@ -10,7 +10,7 @@ authors.workspace = true
 
 [dependencies]
 blake3.workspace = true
-etymon-core = { path = "../etymon-core", version = "0.2.0" }
+etymon-core = { path = "../etymon-core", version = "0.3.0" }
 thiserror.workspace = true
 
 [lints]

@@ -34,9 +34,9 @@ Alors :
 5. Étiquetter le commit :
 
 ```sh
-git tag -a v0.2.0 -m "etymon 0.2.0"
+git tag -a v0.3.0 -m "etymon 0.3.0"
 git push origin main
-git push origin v0.2.0
+git push origin v0.3.0
 ```
 
 Une balise de pré-lancement contenant `-rc.`, `-beta.` ou `-alpha.` est publiée en pré-version GitHub. Le même workflow le construit.
@@ -52,7 +52,7 @@ Une balise de pré-lancement contenant `-rc.`, `-beta.` ou `-alpha.` est publié
 5. prépare chaque archive :
 
 ```text
-etymon-v0.2.0-linux-x86_64/
+etymon-v0.3.0-linux-x86_64/
   etymon
   etyemond
   README.md
@@ -72,17 +72,17 @@ Les jobs de construction ont `contents: read` et `id-token: write` ; le job de p
 
 ```sh
 # Verify the published asset
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-tar -tzf etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.3.0/etymon-v0.3.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.3.0-linux-x86_64.tar.gz.sha256
+tar -tzf etymon-v0.3.0-linux-x86_64.tar.gz
 ```
 
 Puis installez-le et faites un test de fumée :
 
 ```sh
-tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
-./etymon-v0.2.0-linux-x86_64/etymon --version
+tar -xzf etymon-v0.3.0-linux-x86_64.tar.gz
+./etymon-v0.3.0-linux-x86_64/etymon --version
 mkdir /tmp/etymon-release-smoke && cd /tmp/etymon-release-smoke
 /path/to/etymon init
 /path/to/etymon status
@@ -98,8 +98,8 @@ La version n’existe qu’après que le flux de travail ait réussi. Si cela é
 - Taguer à nouveau le commit fixe.
 
 ```sh
-git tag -d v0.2.0
-git push origin :refs/tags/v0.2.0
+git tag -d v0.3.0
+git push origin :refs/tags/v0.3.0
 ```
 
 Ne déplacez pas une étiquette ayant une version publiée : les consommateurs peuvent déjà avoir l’archive et son somme de contrôle.

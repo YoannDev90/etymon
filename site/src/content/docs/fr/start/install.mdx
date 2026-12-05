@@ -17,7 +17,7 @@ Choisissez `x86_64` ou `aarch64` selon votre machine :
 mkdir -p ~/bin
 cd /tmp
 arch="$(uname -m)"   # x86_64 ou aarch64
-version="0.2.0"
+version="0.3.0"
 stage="etymon-v${version}-linux-${arch}"
 curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz"
 curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz.sha256"
@@ -30,16 +30,16 @@ install -m 0755 "${stage}/etyemond" ~/bin/etyemond
 La version publie aussi `etymon.rb` pour un tap Homebrew et un paquet `.deb`. Sous Debian ou Ubuntu :
 
 ```sh
-sudo apt install ./etymon-v0.2.0-linux-x86_64.deb
+sudo apt install ./etymon-v0.3.0-linux-x86_64.deb
 ```
 
 Vérifiez les deux binaires :
 
 ```console
 $ etymon --version
-etymon 0.2.0
+etymon 0.3.0
 $ etyemond --version
-etyemond 0.2.0
+etyemond 0.3.0
 ```
 
 L'archive contient également `README.md`, `CHANGELOG.md` et `LICENSE`. Chaque archive, paquet et SBOM possède un fichier `.sha256` et un bundle Sigstore `.bundle`. Vérifiez un bundle avec `cosign verify-blob --bundle <fichier>.bundle <fichier>`.

@@ -23,7 +23,7 @@ Choose `x86_64` or `aarch64` for your machine:
 mkdir -p ~/bin
 cd /tmp
 arch="$(uname -m)"   # x86_64 or aarch64
-version="0.2.0"
+version="0.3.0"
 stage="etymon-v${version}-linux-${arch}"
 curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz"
 curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz.sha256"
@@ -37,16 +37,16 @@ The release also publishes `etymon.rb` for a Homebrew tap and a `.deb` package.
 On Debian or Ubuntu:
 
 ```sh
-sudo apt install ./etymon-v0.2.0-linux-x86_64.deb
+sudo apt install ./etymon-v0.3.0-linux-x86_64.deb
 ```
 
 Check the two binaries:
 
 ```console
 $ etymon --version
-etymon 0.2.0
+etymon 0.3.0
 $ etyemond --version
-etyemond 0.2.0
+etyemond 0.3.0
 ```
 
 The archive also contains `README.md`, `CHANGELOG.md` and `LICENSE`. Every

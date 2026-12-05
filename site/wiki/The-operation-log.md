@@ -77,7 +77,7 @@ from it. `fsck` verifies that the projection and the entries agree.
 
 ## Refs are a projection
 
-`refs/heads/main`, `refs/tags/v0.2.0` and `HEAD` are computed by replaying the
+`refs/heads/main`, `refs/tags/v0.3.0` and `HEAD` are computed by replaying the
 log. `etymon reflog` shows the same history newest first. Nothing writes a ref
 file independently of an entry.
 
