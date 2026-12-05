@@ -409,6 +409,9 @@ pub fn resolve(repo: &etymon_repo::Repo, reference: &str) -> Result<(Oid, String
     if let Some(oid) = state.refs.get(&branch) {
         return Ok((*oid, branch));
     }
+    if let Some(oid) = state.refs.get(reference) {
+        return Ok((*oid, reference.to_string()));
+    }
     let tag = format!("refs/tags/{reference}");
     if let Some(oid) = state.refs.get(&tag) {
         return Ok((*oid, String::new()));

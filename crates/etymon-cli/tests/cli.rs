@@ -4187,3 +4187,218 @@ fn a_native_etymon_history_can_be_exported_to_git() {
         "native commit"
     );
 }
+
+#[test]
+fn tags_are_created_listed_and_deleted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"tagged\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+
+    let lightweight = run(root, &["tag", "v1"]);
+    assert!(
+        lightweight.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lightweight.stderr)
+    );
+    let annotated = run(root, &["tag", "-a", "v2", "-m", "release two"]);
+    assert!(
+        annotated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&annotated.stderr)
+    );
+
+    let listed = stdout(&run(root, &["tag"]));
+    assert!(listed.contains("v1"));
+    assert!(listed.contains("v2"));
+    assert!(listed.contains("->"));
+
+    let json = json_stdout(&run(root, &["--json", "tag"]));
+    assert_eq!(json["command"], "tag");
+    let tags = json["tags"].as_array().expect("tags array");
+    assert_eq!(tags.len(), 2);
+    let v2 = tags.iter().find(|tag| tag["name"] == "v2").expect("v2");
+    assert_eq!(v2["annotated"], true);
+    assert_eq!(v2["message"], "release two");
+
+    let no_message = run(root, &["tag", "-a", "v3"]);
+    assert!(!no_message.status.success());
+    assert!(
+        String::from_utf8_lossy(&no_message.stderr).contains("needs a message"),
+        "{}",
+        String::from_utf8_lossy(&no_message.stderr)
+    );
+
+    let nameless = run(root, &["tag", "-d"]);
+    assert!(!nameless.status.success());
+    assert!(
+        String::from_utf8_lossy(&nameless.stderr).contains("a tag name is required"),
+        "{}",
+        String::from_utf8_lossy(&nameless.stderr)
+    );
+
+    let deleted = run(root, &["tag", "-d", "v1"]);
+    assert!(
+        deleted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&deleted.stderr)
+    );
+    assert!(!stdout(&run(root, &["tag"])).contains("v1"));
+}
+
+#[test]
+fn remote_push_clone_fetch_and_pull_round_trip() {
+    let source = tempfile::tempdir().expect("source");
+    let remote = tempfile::tempdir().expect("remote");
+    let target_root = tempfile::tempdir().expect("target root");
+    let target = target_root.path().join("clone");
+
+    assert!(run(source.path(), &["init"]).status.success());
+    fs::write(source.path().join("a.txt"), b"one\n").expect("write");
+    assert!(
+        run(source.path(), &["commit", "-m", "one"])
+            .status
+            .success()
+    );
+    assert!(
+        run(source.path(), &["tag", "-a", "v1", "-m", "release one"])
+            .status
+            .success()
+    );
+
+    let mut server = Server::bind(Store::open(remote.path()), "127.0.0.1:0").expect("bind");
+    let addr = server.addr().to_string();
+
+    let pushed = run(source.path(), &["push", "--server", &addr, "--tags"]);
+    assert!(
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
+
+    let cloned = run(
+        target_root.path(),
+        &["clone", &addr, target.to_str().expect("path")],
+    );
+    assert!(
+        cloned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("a.txt")).expect("read clone"),
+        "one\n"
+    );
+    let tags = stdout(&run(&target, &["tag"]));
+    assert!(tags.contains("v1"));
+    assert_eq!(stdout(&run(&target, &["status"])).trim(), "clean");
+
+    fs::write(source.path().join("a.txt"), b"one\ntwo\n").expect("write");
+    assert!(
+        run(source.path(), &["commit", "-m", "two"])
+            .status
+            .success()
+    );
+    let pushed = run(source.path(), &["push", "--server", &addr]);
+    assert!(
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
+
+    let fetched = run(&target, &["fetch", "--server", &addr]);
+    assert!(
+        fetched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    let pulled = run(&target, &["pull", "--server", &addr]);
+    assert!(
+        pulled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pulled.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("a.txt")).expect("read pulled"),
+        "one\ntwo\n"
+    );
+    server.shutdown();
+}
+
+#[test]
+fn completion_scripts_are_generated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = run(dir.path(), &["completion", "bash"]);
+    assert!(output.status.success());
+    let script = stdout(&output);
+    assert!(script.contains("etymon"));
+    assert!(script.contains("complete"));
+}
+
+#[test]
+fn push_refuses_history_it_has_not_fetched_and_then_accepts_it() {
+    let source = tempfile::tempdir().expect("source");
+    let remote = tempfile::tempdir().expect("remote");
+    let target_root = tempfile::tempdir().expect("target root");
+    let target = target_root.path().join("clone");
+
+    assert!(run(source.path(), &["init"]).status.success());
+    fs::write(source.path().join("a.txt"), b"one\n").expect("write");
+    assert!(
+        run(source.path(), &["commit", "-m", "one"])
+            .status
+            .success()
+    );
+
+    let mut server = Server::bind(Store::open(remote.path()), "127.0.0.1:0").expect("bind");
+    let addr = server.addr().to_string();
+    assert!(
+        run(source.path(), &["push", "--server", &addr])
+            .status
+            .success()
+    );
+    assert!(
+        run(
+            target_root.path(),
+            &["clone", &addr, target.to_str().expect("path")]
+        )
+        .status
+        .success()
+    );
+
+    fs::write(source.path().join("a.txt"), b"one\ntwo\n").expect("write");
+    assert!(
+        run(source.path(), &["commit", "-m", "two"])
+            .status
+            .success()
+    );
+    assert!(
+        run(source.path(), &["push", "--server", &addr])
+            .status
+            .success()
+    );
+
+    fs::write(target.join("b.txt"), b"local\n").expect("write");
+    assert!(run(&target, &["commit", "-m", "local"]).status.success());
+    let refused = run(&target, &["push"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("run `etymon fetch` first"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    assert!(run(&target, &["fetch"]).status.success());
+    let diverged = run(&target, &["push"]);
+    assert!(!diverged.status.success());
+    assert!(
+        String::from_utf8_lossy(&diverged.stderr).contains("not be a fast-forward"),
+        "{}",
+        String::from_utf8_lossy(&diverged.stderr)
+    );
+
+    assert!(run(&target, &["pull"]).status.success());
+    assert!(run(&target, &["push"]).status.success());
+    server.shutdown();
+}

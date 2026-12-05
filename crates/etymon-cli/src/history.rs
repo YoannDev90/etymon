@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use etymon_client::Outbox;
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
+use etymon_core::tag::Tag;
 use etymon_core::tree::EntryMode;
 use etymon_diff::{TextMerge, merge, merge_text};
 use etymon_log::{ChangeId, Entry, EntryId, Log, Operation, State, validate_ref_name};
@@ -305,6 +306,143 @@ pub fn branch(
         ))?;
     }
     Ok(())
+}
+
+pub fn tag(
+    name: Option<&str>,
+    target: Option<&str>,
+    message: Option<&str>,
+    annotate: bool,
+    delete: bool,
+    json_output: bool,
+) -> Result<()> {
+    let repo = discover()?;
+    let mut log = Log::open(repo.log_dir())?;
+
+    if name.is_none() && (target.is_some() || message.is_some() || annotate || delete) {
+        bail!("a tag name is required");
+    }
+    if name.is_none() {
+        let tags: Vec<Value> = log
+            .state()
+            .refs
+            .iter()
+            .filter_map(|(ref_name, oid)| {
+                let short = ref_name.strip_prefix("refs/tags/")?;
+                let object = repo.read_object(*oid).ok()?;
+                let (target, target_type, annotated, message) = match object {
+                    Object::Tag(tag) => (
+                        tag.object.to_hex(),
+                        tag.target_type.name().to_string(),
+                        true,
+                        Some(String::from_utf8_lossy(&tag.message).into_owned()),
+                    ),
+                    object => (oid.to_hex(), object.kind().name().to_string(), false, None),
+                };
+                Some(json!({
+                    "name": short,
+                    "ref": ref_name,
+                    "object": oid.to_hex(),
+                    "target": target,
+                    "type": target_type,
+                    "annotated": annotated,
+                    "message": message,
+                }))
+            })
+            .collect();
+        if json_output {
+            json::emit(&json::value("tag", json!({"tags": tags})))?;
+        } else {
+            for tag in &tags {
+                let name = tag["name"].as_str().unwrap_or("");
+                let object = tag["object"].as_str().unwrap_or("");
+                let target = tag["target"].as_str().unwrap_or("");
+                let kind = tag["type"].as_str().unwrap_or("");
+                if tag["annotated"].as_bool().unwrap_or(false) {
+                    println!("{name}\t{object}\t{kind} -> {target}");
+                } else {
+                    println!("{name}\t{object}\t{kind}");
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let name = name.expect("name checked above");
+    let ref_name = format!("refs/tags/{name}");
+    validate_ref_name(&ref_name)?;
+    let old = log.state().refs.get(&ref_name).copied();
+
+    if delete {
+        let Some(old) = old else {
+            bail!("tag {name} does not exist");
+        };
+        append_ref_update(&mut log, ref_name.clone(), old, Oid::ZERO)?;
+        if json_output {
+            json::emit(&json::value(
+                "tag",
+                json!({"name": name, "deleted": true, "object": old.to_hex()}),
+            ))?;
+        } else {
+            println!("deleted tag {name}");
+        }
+        return Ok(());
+    }
+
+    if old.is_some() {
+        bail!("tag {name} already exists");
+    }
+
+    if annotate && message.is_none() {
+        bail!("an annotated tag needs a message; pass -m");
+    }
+    let annotated = annotate || message.is_some();
+    let (target_oid, _) = crate::workspace::resolve(&repo, target.unwrap_or("HEAD"))?;
+    let target_object = repo.read_object(target_oid)?;
+    let new = if annotated {
+        let tag = Tag {
+            object: target_oid,
+            target_type: target_object.kind(),
+            name: name.to_string(),
+            tagger: Some(identity_from_env()?),
+            extra: Vec::new(),
+            message: message.unwrap_or("").as_bytes().to_vec(),
+        };
+        repo.write_object(&Object::Tag(tag))?
+    } else {
+        target_oid
+    };
+
+    append_ref_update(&mut log, ref_name.clone(), Oid::ZERO, new)?;
+    if json_output {
+        json::emit(&json::value(
+            "tag",
+            json!({
+                "name": name,
+                "ref": ref_name,
+                "object": new.to_hex(),
+                "target": target_oid.to_hex(),
+                "type": target_object.kind().name(),
+                "annotated": annotated,
+            }),
+        ))?;
+    } else {
+        println!("{name}\t{new}");
+    }
+    Ok(())
+}
+
+fn append_ref_update(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {
+    validate_ref_name(&name)?;
+    let entry = Entry {
+        id: EntryId::now(),
+        actor: actor(),
+        epoch: log.state().epoch.max(1),
+        sequence: log.state().sequence + 1,
+        time: now_seconds(),
+        operations: vec![Operation::RefUpdated { name, old, new }],
+    };
+    remote::append(log, entry)
 }
 
 pub fn log(raw: Option<&str>, limit: usize, json_output: bool) -> Result<()> {

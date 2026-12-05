@@ -10,6 +10,7 @@ mod json;
 mod objects;
 mod remote;
 mod semantic;
+mod sync;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use etymon_core::commit::Identity;
 use etymon_core::oid::Oid;
 
@@ -274,6 +275,91 @@ enum Command {
     },
     /// Send queued offline commits to the daemon.
     Sync,
+    /// Clone a remote repository into an empty directory.
+    Clone {
+        /// Remote object-plane address, as host:port.
+        server: String,
+        /// Directory to create.
+        directory: PathBuf,
+        /// Branch to check out; main when it exists, otherwise the first one.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Root certificate for a TLS remote.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Server name to verify for a TLS remote.
+        #[arg(long)]
+        tls_server_name: Option<String>,
+    },
+    /// Fetch remote branches and tags without merging.
+    Fetch {
+        /// Remote address; the configured remote is used when omitted.
+        #[arg(long)]
+        server: Option<String>,
+        /// Configured remote name.
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        /// Replace a tag that moved on the remote.
+        #[arg(long)]
+        force: bool,
+        /// Root certificate for a TLS remote.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Server name to verify for a TLS remote.
+        #[arg(long)]
+        tls_server_name: Option<String>,
+    },
+    /// Push the current branch to a remote.
+    Push {
+        /// Remote address; the configured remote is used when omitted.
+        #[arg(long)]
+        server: Option<String>,
+        /// Configured remote name.
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        /// Branch to push; the branch HEAD follows by default.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Replace a remote branch that is not a fast-forward.
+        #[arg(long)]
+        force: bool,
+        /// Push every local tag too.
+        #[arg(long)]
+        tags: bool,
+        /// Root certificate for a TLS remote.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Server name to verify for a TLS remote.
+        #[arg(long)]
+        tls_server_name: Option<String>,
+    },
+    /// Fetch, then merge the remote branch into the current one.
+    Pull {
+        /// Remote address; the configured remote is used when omitted.
+        #[arg(long)]
+        server: Option<String>,
+        /// Configured remote name.
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        /// Remote branch to merge; the current branch by default.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Merge even when the branches disagree about a symbol.
+        #[arg(long)]
+        force: bool,
+        /// Root certificate for a TLS remote.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Server name to verify for a TLS remote.
+        #[arg(long)]
+        tls_server_name: Option<String>,
+    },
+    /// Print a shell completion script.
+    Completion {
+        /// Shell to generate for.
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
     /// Import or export a Git repository.
     Git {
         /// Operation to perform.
@@ -307,6 +393,22 @@ enum Command {
         /// List branches that contain this revision.
         #[arg(long, conflicts_with_all = ["name", "start"])]
         contains: Option<String>,
+    },
+    /// Create, list or delete a tag.
+    Tag {
+        /// Tag name; omit to list tags.
+        name: Option<String>,
+        /// Commit, tag or object to point at; `HEAD` by default.
+        target: Option<String>,
+        /// Tag message; an annotated tag is created when this is given.
+        #[arg(short = 'm', long)]
+        message: Option<String>,
+        /// Create an annotated tag, which needs `-m`.
+        #[arg(short = 'a', long = "annotate")]
+        annotate: bool,
+        /// Delete the tag instead of creating it.
+        #[arg(short = 'd', long = "delete", conflicts_with_all = ["target", "message", "annotate"])]
+        delete: bool,
     },
     /// Write a durable snapshot and compact the operation log.
     Snapshot,
@@ -616,6 +718,20 @@ fn run_json(command: Command) -> Result<()> {
             start,
             contains,
         } => history::branch(name.as_deref(), start.as_deref(), contains.as_deref(), true),
+        Command::Tag {
+            name,
+            target,
+            message,
+            annotate,
+            delete,
+        } => history::tag(
+            name.as_deref(),
+            target.as_deref(),
+            message.as_deref(),
+            annotate,
+            delete,
+            true,
+        ),
         Command::Snapshot => remote::snapshot(true),
         Command::Log { oid, limit } => history::log(oid.as_deref(), limit, true),
         Command::Integrate {
@@ -681,6 +797,68 @@ fn run_json(command: Command) -> Result<()> {
             prune,
         } => objects::repack(dry_run, progress, prune, true),
         Command::Git { action } => git::run(action, true),
+        Command::Clone {
+            server,
+            directory,
+            branch,
+            tls_ca,
+            tls_server_name,
+        } => sync::clone(
+            &server,
+            &directory,
+            branch.as_deref(),
+            tls_ca,
+            tls_server_name,
+            true,
+        ),
+        Command::Fetch {
+            server,
+            remote,
+            force,
+            tls_ca,
+            tls_server_name,
+        } => sync::fetch(
+            server.as_deref(),
+            &remote,
+            force,
+            tls_ca,
+            tls_server_name,
+            true,
+        ),
+        Command::Push {
+            server,
+            remote,
+            branch,
+            force,
+            tags,
+            tls_ca,
+            tls_server_name,
+        } => sync::push(
+            server.as_deref(),
+            &remote,
+            branch.as_deref(),
+            force,
+            tags,
+            tls_ca,
+            tls_server_name,
+            true,
+        ),
+        Command::Pull {
+            server,
+            remote,
+            branch,
+            force,
+            tls_ca,
+            tls_server_name,
+        } => sync::pull(
+            server.as_deref(),
+            &remote,
+            branch.as_deref(),
+            force,
+            tls_ca,
+            tls_server_name,
+            true,
+        ),
         _ => Err(json::unsupported()),
     }
 }
@@ -713,6 +891,73 @@ fn run_human(command: Command) -> Result<()> {
             offline || std::env::var_os("ETYMON_OFFLINE").is_some(),
         ),
         Command::Sync => history::sync(),
+        Command::Clone {
+            server,
+            directory,
+            branch,
+            tls_ca,
+            tls_server_name,
+        } => sync::clone(
+            &server,
+            &directory,
+            branch.as_deref(),
+            tls_ca,
+            tls_server_name,
+            false,
+        ),
+        Command::Fetch {
+            server,
+            remote,
+            force,
+            tls_ca,
+            tls_server_name,
+        } => sync::fetch(
+            server.as_deref(),
+            &remote,
+            force,
+            tls_ca,
+            tls_server_name,
+            false,
+        ),
+        Command::Push {
+            server,
+            remote,
+            branch,
+            force,
+            tags,
+            tls_ca,
+            tls_server_name,
+        } => sync::push(
+            server.as_deref(),
+            &remote,
+            branch.as_deref(),
+            force,
+            tags,
+            tls_ca,
+            tls_server_name,
+            false,
+        ),
+        Command::Pull {
+            server,
+            remote,
+            branch,
+            force,
+            tls_ca,
+            tls_server_name,
+        } => sync::pull(
+            server.as_deref(),
+            &remote,
+            branch.as_deref(),
+            force,
+            tls_ca,
+            tls_server_name,
+            false,
+        ),
+        Command::Completion { shell } => {
+            let mut command = Cli::command();
+            clap_complete::generate(shell, &mut command, "etymon", &mut std::io::stdout());
+            Ok(())
+        }
         Command::Git { action } => git::run(action, false),
         Command::Cas { action } => cas::run(action),
         Command::Token {
@@ -728,6 +973,20 @@ fn run_human(command: Command) -> Result<()> {
             name.as_deref(),
             start.as_deref(),
             contains.as_deref(),
+            false,
+        ),
+        Command::Tag {
+            name,
+            target,
+            message,
+            annotate,
+            delete,
+        } => history::tag(
+            name.as_deref(),
+            target.as_deref(),
+            message.as_deref(),
+            annotate,
+            delete,
             false,
         ),
         Command::Snapshot => remote::snapshot(false),

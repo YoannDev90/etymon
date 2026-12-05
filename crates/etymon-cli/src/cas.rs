@@ -76,7 +76,7 @@ fn store_root(root: Option<PathBuf>) -> Result<PathBuf> {
     }
 }
 
-fn client(
+pub(crate) fn client(
     addr: SocketAddr,
     tls_ca: Option<PathBuf>,
     tls_server_name: Option<String>,
@@ -114,7 +114,7 @@ fn tls_pair(
     }
 }
 
-fn parse_server(value: &str) -> Result<SocketAddr> {
+pub(crate) fn parse_server(value: &str) -> Result<SocketAddr> {
     value
         .parse()
         .with_context(|| format!("{value} is not a host:port address"))
