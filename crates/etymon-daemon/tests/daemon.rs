@@ -22,9 +22,14 @@ fn start(dir: &Path) -> (PathBuf, JoinHandle<()>) {
         etymon_daemon::serve(&repo, &bound).expect("serve");
     });
 
+    wait_until_ready(&socket);
+    (socket, handle)
+}
+
+fn wait_until_ready(socket: &Path) {
     for _ in 0..200 {
-        if socket.exists() {
-            return (socket, handle);
+        if call(socket, &Request::Ping).is_ok() {
+            return;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -42,13 +47,8 @@ fn start_existing(dir: &Path) -> (PathBuf, JoinHandle<()>) {
         etymon_daemon::serve(&repo, &bound).expect("serve");
     });
 
-    for _ in 0..200 {
-        if socket.exists() {
-            return (socket, handle);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("the daemon did not restart");
+    wait_until_ready(&socket);
+    (socket, handle)
 }
 
 fn start_with_policy(dir: &Path, policy: Policy) -> (PathBuf, JoinHandle<()>) {
@@ -62,13 +62,8 @@ fn start_with_policy(dir: &Path, policy: Policy) -> (PathBuf, JoinHandle<()>) {
         etymon_daemon::serve_with_policy(&repo, &bound, policy).expect("serve");
     });
 
-    for _ in 0..200 {
-        if socket.exists() {
-            return (socket, handle);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("the daemon did not start");
+    wait_until_ready(&socket);
+    (socket, handle)
 }
 
 fn now() -> i64 {
