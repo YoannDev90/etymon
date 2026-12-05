@@ -50,6 +50,20 @@ The built-in grammars are:
 | Haskell | `hs`, `lhs` |
 | Dart | `dart` |
 | Kotlin | `kt`, `kts` |
+| Agda | `agda` |
+| Julia | `jl` |
+| OCaml | `ml`, `mli` |
+| Verilog | `v`, `vh`, `sv`, `svh` |
+| CSS | `css` |
+| ERB / EJS | `erb`, `ejs` |
+| HTML | `html`, `htm` |
+| JSDoc | `jsdoc` |
+| JSON | `json` |
+| Regex | `regex` |
+
+The last six are parsed and cached but produce no symbols: they have rules,
+elements or keys, not declarations. The full audit against the tree-sitter
+homepage is in [`LANGUAGES.md`](LANGUAGES.md).
 
 A grammar outside this list needs one [`Language`](https://docs.rs/etymon-semantic)
 value, not a new extractor: name, extensions, grammar function, and optionally its

@@ -128,6 +128,39 @@ fn dart() -> tree_sitter::Language {
 fn kotlin() -> tree_sitter::Language {
     tree_sitter_kotlin_ng::LANGUAGE.into()
 }
+fn agda() -> tree_sitter::Language {
+    tree_sitter_agda::LANGUAGE.into()
+}
+fn julia() -> tree_sitter::Language {
+    tree_sitter_julia::LANGUAGE.into()
+}
+fn ocaml() -> tree_sitter::Language {
+    tree_sitter_ocaml::LANGUAGE_OCAML.into()
+}
+fn ocaml_interface() -> tree_sitter::Language {
+    tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE.into()
+}
+fn verilog() -> tree_sitter::Language {
+    tree_sitter_verilog::LANGUAGE.into()
+}
+fn css() -> tree_sitter::Language {
+    tree_sitter_css::LANGUAGE.into()
+}
+fn embedded_template() -> tree_sitter::Language {
+    tree_sitter_embedded_template::LANGUAGE.into()
+}
+fn html() -> tree_sitter::Language {
+    tree_sitter_html::LANGUAGE.into()
+}
+fn jsdoc() -> tree_sitter::Language {
+    tree_sitter_jsdoc::LANGUAGE.into()
+}
+fn json() -> tree_sitter::Language {
+    tree_sitter_json::LANGUAGE.into()
+}
+fn regex() -> tree_sitter::Language {
+    tree_sitter_regex::LANGUAGE.into()
+}
 
 /// Python.
 pub const PYTHON: Language = Language::new(
@@ -340,10 +373,119 @@ pub const KOTLIN: Language = Language::new(
     ],
 );
 
+const AGDA_TAGS: &str = r#"
+(function (lhs (_ (qid) @name))) @definition.function
+(function (lhs (function_name (_ (qid) @name)))) @definition.function
+(function (lhs (function_name (id) @name))) @definition.function
+(data (data_name) @name) @definition.struct
+(data_signature (data_name) @name) @definition.struct
+(record (record_name) @name) @definition.struct
+(record_signature (record_name) @name) @definition.struct
+(module (module_name) @name) @definition.module
+"#;
+
+const JULIA_TAGS: &str = r#"
+(function_definition (signature (call_expression (identifier) @name))) @definition.function
+(function_definition (signature (identifier) @name)) @definition.function
+(assignment (call_expression (identifier) @name)) @definition.function
+(macro_definition (signature (call_expression (identifier) @name))) @definition.function
+(struct_definition (type_head (identifier) @name)) @definition.struct
+(abstract_definition (type_head (identifier) @name)) @definition.struct
+(primitive_definition (type_head (identifier) @name)) @definition.struct
+(module_definition name: (identifier) @name) @definition.module
+"#;
+
+const OCAML_TAGS: &str = r#"
+(value_definition (let_binding pattern: (value_name) @name)) @definition.function
+(value_definition (let_binding pattern: (parenthesized_operator) @name)) @definition.function
+(external (value_name) @name) @definition.function
+(module_definition (module_binding (module_name) @name)) @definition.module
+(type_definition (type_binding name: (type_constructor) @name)) @definition.type
+(class_definition (class_binding (class_name) @name)) @definition.class
+(method_definition (method_name) @name) @definition.method
+"#;
+
+const VERILOG_TAGS: &str = r#"
+(module_declaration (module_header (simple_identifier) @name)) @definition.module
+(function_declaration (function_body_declaration (function_identifier (simple_identifier) @name))) @definition.function
+(function_declaration (function_body_declaration (function_identifier (function_identifier (simple_identifier) @name)))) @definition.function
+(task_declaration (task_body_declaration (task_identifier (simple_identifier) @name))) @definition.function
+(class_declaration (class_identifier (simple_identifier) @name)) @definition.class
+(package_declaration (package_identifier (simple_identifier) @name)) @definition.module
+"#;
+
+/// Agda.
+pub const AGDA: Language = Language::new("agda", &["agda"], agda, AGDA_TAGS, &[], &[]);
+/// Julia.
+pub const JULIA: Language = Language::new("julia", &["jl"], julia, JULIA_TAGS, &[], &[]);
+/// OCaml.
+pub const OCAML: Language = Language::new("ocaml", &["ml"], ocaml, OCAML_TAGS, &[], &[]);
+/// OCaml interfaces.
+pub const OCAML_INTERFACE: Language = Language::new(
+    "ocaml-interface",
+    &["mli"],
+    ocaml_interface,
+    OCAML_TAGS,
+    &[],
+    &[],
+);
+/// Verilog and SystemVerilog.
+pub const VERILOG: Language = Language::new(
+    "verilog",
+    &["v", "vh", "sv", "svh"],
+    verilog,
+    VERILOG_TAGS,
+    &[],
+    &[],
+);
+
+/// CSS. It has rules, not declarations; the file is indexed without symbols.
+pub const CSS: Language = Language::new("css", &["css"], css, "", &[], &[]);
+/// ERB and EJS templates. The template language has no declarations.
+pub const EMBEDDED_TEMPLATE: Language =
+    Language::new("erb", &["erb", "ejs"], embedded_template, "", &[], &[]);
+/// HTML. Elements are not declarations, so the file is indexed without symbols.
+pub const HTML: Language = Language::new("html", &["html", "htm"], html, "", &[], &[]);
+/// JSDoc comments. The comments are not declarations.
+pub const JSDOC: Language = Language::new("jsdoc", &["jsdoc"], jsdoc, "", &[], &[]);
+/// JSON. Keys are data, not declarations.
+pub const JSON: Language = Language::new("json", &["json"], json, "", &[], &[]);
+/// Regular expressions. The grammar has no declarations.
+pub const REGEX: Language = Language::new("regex", &["regex"], regex, "", &[], &[]);
+
 /// Every built-in grammar.
 pub static LANGUAGES: &[Language] = &[
-    PYTHON, JAVASCRIPT, TYPESCRIPT, TSX, GO, JAVA, C, CPP, C_SHARP, RUBY, PHP, BASH, LUA, SWIFT,
-    SCALA, ZIG, ELIXIR, HASKELL, DART, KOTLIN,
+    PYTHON,
+    JAVASCRIPT,
+    TYPESCRIPT,
+    TSX,
+    GO,
+    JAVA,
+    C,
+    CPP,
+    C_SHARP,
+    RUBY,
+    PHP,
+    BASH,
+    LUA,
+    SWIFT,
+    SCALA,
+    ZIG,
+    ELIXIR,
+    HASKELL,
+    DART,
+    KOTLIN,
+    AGDA,
+    JULIA,
+    OCAML,
+    OCAML_INTERFACE,
+    VERILOG,
+    CSS,
+    EMBEDDED_TEMPLATE,
+    HTML,
+    JSDOC,
+    JSON,
+    REGEX,
 ];
 
 /// A generic extractor over one grammar.
@@ -806,6 +948,7 @@ fn collect_calls(
             | "member_call_expression"
             | "function_call"
             | "apply"
+            | "application_expression"
             | "command"
     );
     if call_kind

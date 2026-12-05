@@ -187,10 +187,13 @@ authorization, and `etymon gc` roots.
   an answer that depends on a file it has not read.
 - Semantic extraction is generic: `etymon-semantic::tree::Language` is data (name,
   extensions, grammar function, `tags.scm`, wrappers, fallbacks) and `for_path`
-  picks it; Rust keeps its own extractor for `impl` scopes. Built-ins cover Rust,
-  Python, JavaScript, TypeScript/TSX, Go, Java, C, C++, C#, Ruby, PHP, Bash, Lua,
-  Swift, Scala, Zig, Elixir, Haskell, Dart and Kotlin. `tags.scm` defines
-  declarations, the generic walk finds calls and imports; a grammar without tags can use fallbacks.
+  picks it; Rust keeps its own extractor for `impl` scopes. Built-ins cover every
+  parser on the tree-sitter homepage, plus Dart, Elixir, Kotlin, Lua, Swift and
+  Zig; OCaml has a separate interface variant, so 31 values are registered. CSS,
+  ERB/EJS, HTML, JSDoc, JSON and Regex are parsed and cached but have no symbols.
+  `tags.scm` defines declarations, the generic walk finds calls and imports; a
+  grammar without tags can use fallbacks. `docs/LANGUAGES.md` maps the homepage
+  list to the registered values.
   Imports are parsed for Python, JS/TS, Java, C/C++, C#, Ruby, PHP, Go, Swift,
   Scala, Haskell, Dart, Kotlin and Elixir; elsewhere symbols and same-file links
   still work. The cache is

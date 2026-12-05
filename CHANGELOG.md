@@ -13,6 +13,9 @@ header keeps its own major format version.
   resolved call neighbourhood of one symbol, `--changed OLD NEW` keeps changed
   symbols and their direct callers, and `--html` writes a self-contained 3D
   view. See `docs/CODE-MAP.md`.
+- Semantic extraction for the remaining tree-sitter parsers: Agda, Julia, OCaml,
+  Verilog and SystemVerilog. CSS, ERB/EJS, HTML, JSDoc, JSON and Regex are
+  parsed and cached without symbols. `docs/LANGUAGES.md` records the audit.
 
 ## [0.1.0] - 2026-11-28
 

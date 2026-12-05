@@ -1,0 +1,65 @@
+# Languages
+
+The tree-sitter homepage has two lists: language bindings, which are host
+libraries for embedding tree-sitter, and parsers, which are grammars for source
+files. Etymon extracts source, so the parser list is the relevant one. This page
+records the audit against <https://tree-sitter.github.io/tree-sitter/>, checked
+2026-11-26.
+
+## Parsers listed by tree-sitter
+
+Every entry in the homepage parser list is registered in
+`etymon_semantic::tree::LANGUAGES`. Code languages extract declarations and
+same-file calls; CSS, ERB/EJS, HTML, JSDoc, JSON and Regex are parsed and cached
+but produce no symbols, because they have no declarations in the sense the map
+uses.
+
+| Homepage entry | Etymon name | Extensions | Extraction |
+| --- | --- | --- | --- |
+| Agda | `agda` | `agda` | modules, data, records, functions |
+| Bash | `bash` | `sh`, `bash` | functions |
+| C | `c` | `c`, `h` | functions |
+| C++ | `cpp` | `cc`, `cpp`, `cxx`, `hh`, `hpp`, `hxx` | namespaces, classes, functions, methods |
+| C# | `csharp` | `cs` | namespaces, classes, methods |
+| CSS | `css` | `css` | parsed, no symbols |
+| ERB / EJS | `erb` | `erb`, `ejs` | parsed, no symbols |
+| Go | `go` | `go` | functions, methods, calls |
+| Haskell | `haskell` | `hs`, `lhs` | functions, data, classes |
+| HTML | `html` | `html`, `htm` | parsed, no symbols |
+| Java | `java` | `java` | classes, methods, calls |
+| JavaScript | `javascript` | `js`, `jsx`, `mjs`, `cjs` | classes, functions, methods |
+| JSDoc | `jsdoc` | `jsdoc` | parsed, no symbols |
+| JSON | `json` | `json` | parsed, no symbols |
+| Julia | `julia` | `jl` | modules, structs, functions, calls |
+| OCaml | `ocaml`, `ocaml-interface` | `ml`, `mli` | modules, types, functions, calls |
+| PHP | `php` | `php` | classes, functions, methods |
+| Python | `python` | `py`, `pyi` | classes, functions, methods |
+| Regex | `regex` | `regex` | parsed, no symbols |
+| Ruby | `ruby` | `rb` | classes, methods, calls |
+| Rust | `rust` | `rs` | modules, types, impls, functions, methods |
+| Scala | `scala` | `scala`, `sc` | classes, traits, objects, functions |
+| TypeScript | `typescript`, `tsx` | `ts`, `mts`, `cts`, `tsx` | classes, interfaces, functions, methods |
+| Verilog | `verilog` | `v`, `vh`, `sv`, `svh` | modules, functions, tasks, classes |
+
+Etymon also registers Dart, Elixir, Kotlin, Lua, Swift and Zig, which are not in
+the homepage parser list but have upstream grammars. They are code languages and
+extract declarations like the rest.
+
+## Languages that appear only as bindings
+
+The homepage also lists bindings. A binding is a library for one host language,
+not a grammar for one source language. C#, Go, Haskell, Java, JavaScript,
+Kotlin, Python, Rust, Swift, Zig, C++, Julia, Lua, OCaml, PHP and Ruby appear in
+both lists and are supported through their grammars.
+
+These appear only as bindings, so there is no parser to register from the
+homepage list: Crystal, D, Delphi, ELisp, Guile, Janet, Odin, Perl, Pharo and R.
+Adding one would mean choosing and maintaining a separate grammar; it is not
+part of the parser-list audit.
+
+## Tests
+
+`crates/etymon-semantic/tests/multilang.rs` has a smoke test per code language,
+a test that every registered grammar has an extension, and a test that the six
+parse-only grammars accept a file and return no symbols. The test names are the
+contract: a grammar that stops extracting a declaration fails there.

@@ -468,6 +468,83 @@ fn kotlin_reads_classes_methods_and_calls() {
 }
 
 #[test]
+fn agda_reads_modules_data_records_and_functions() {
+    let extract = extract(
+        "x.agda",
+        "module Demo where\n\ndata Nat : Set where\n  zero : Nat\n\nrecord Pair : Set where\n  field fst : Nat\n\ndouble : Nat -> Nat\ndouble n = n\n",
+    );
+    assert_eq!(named(&extract, "Demo").kind, Kind::Module);
+    assert_eq!(named(&extract, "Nat").kind, Kind::Struct);
+    assert_eq!(named(&extract, "Pair").kind, Kind::Struct);
+    assert_eq!(named(&extract, "double").kind, Kind::Function);
+}
+
+#[test]
+fn julia_reads_modules_structs_functions_and_calls() {
+    let extract = extract(
+        "x.jl",
+        "module Demo\n\nstruct Parser end\n\nfunction tokenize(text)\n    text\nend\n\nfunction parse(text)\n    tokenize(text)\nend\n\nend\n",
+    );
+    assert_eq!(named(&extract, "Demo").kind, Kind::Module);
+    assert_eq!(named(&extract, "Demo::Parser").kind, Kind::Struct);
+    assert_eq!(named(&extract, "Demo::tokenize").kind, Kind::Function);
+    assert_eq!(named(&extract, "Demo::parse").kind, Kind::Function);
+    assert!(
+        extract
+            .links
+            .iter()
+            .any(|link| link.from == "Demo::parse" && link.to == "Demo::tokenize")
+    );
+}
+
+#[test]
+fn ocaml_reads_modules_types_and_functions() {
+    let extract = extract(
+        "x.ml",
+        "let tokenize text = text\nlet parse text = tokenize text\n\nmodule Demo = struct\n  let inner = 1\nend\n\ntype parser = Parser\n",
+    );
+    assert_eq!(named(&extract, "tokenize").kind, Kind::Function);
+    assert_eq!(named(&extract, "parse").kind, Kind::Function);
+    assert_eq!(named(&extract, "Demo").kind, Kind::Module);
+    assert_eq!(named(&extract, "Demo::inner").kind, Kind::Function);
+    assert_eq!(named(&extract, "parser").kind, Kind::Type);
+    assert!(
+        extract
+            .links
+            .iter()
+            .any(|link| link.from == "parse" && link.to == "tokenize")
+    );
+}
+
+#[test]
+fn verilog_reads_modules_functions_and_classes() {
+    let extract = extract(
+        "x.sv",
+        "module Adder(input a, input b, output sum);\n  assign sum = a + b;\nendmodule\n\nfunction automatic int add(input int a, input int b);\n  add = a + b;\nendfunction\n\nclass Parser;\nendclass\n",
+    );
+    assert_eq!(named(&extract, "Adder").kind, Kind::Module);
+    assert_eq!(named(&extract, "add").kind, Kind::Function);
+    assert_eq!(named(&extract, "Parser").kind, Kind::Struct);
+}
+
+#[test]
+fn markup_and_data_grammars_are_parsed_without_symbols() {
+    for (path, language, source) in [
+        ("x.css", "css", "body { color: red; }\n"),
+        ("x.html", "html", "<p>hello</p>\n"),
+        ("x.json", "json", "{\"name\": \"etymon\"}\n"),
+        ("x.jsdoc", "jsdoc", "/** @param {string} name */\n"),
+        ("x.regex", "regex", "^[a-z]+$\n"),
+        ("x.erb", "erb", "<%= name %>\n"),
+    ] {
+        let extractor = for_path(Path::new(path)).expect(path);
+        assert_eq!(extractor.language(), language);
+        let extract = extractor.extract(source.as_bytes()).expect(path);
+        assert!(extract.symbols.is_empty(), "{path}");
+    }
+}
+
+#[test]
 fn imports_are_read_for_more_grammars() {
     let go = extract("x.go", "package main\n\nimport \"fmt\"\n");
     assert!(

@@ -309,9 +309,9 @@ are all closed; what remains is design detail to settle as the code lands.
 ## 6. Semantic layer
 
 - [x] Language order and extractor: tree-sitter, with a data-driven grammar
-      registry. Built-in coverage is Rust, Python, JavaScript, TypeScript/TSX, Go,
-      Java, C, C++, C#, Ruby, PHP, Bash, Lua, Swift, Scala, Zig, Elixir, Haskell,
-      Dart and Kotlin; another grammar is one `Language` value.
+      registry. Built-in coverage is every parser on the tree-sitter homepage,
+      plus Dart, Elixir, Kotlin, Lua, Swift and Zig; another grammar is one
+      `Language` value. `docs/LANGUAGES.md` records the mapping.
 - [x] Certainty is the extract split, not a numeric score. Same-file calls are
       `links` (certain); names that need an import are `calls` (probable) and are
       joined to `links` only when an import resolves. Unresolved calls are dropped

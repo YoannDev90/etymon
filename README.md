@@ -41,6 +41,7 @@ sharing of derived intelligence.
 
 - [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
 - [docs/SEMANTIC.md](docs/SEMANTIC.md) — extraction, symbols, call graph and cache.
+- [docs/LANGUAGES.md](docs/LANGUAGES.md) — the tree-sitter language audit.
 - [docs/GIT.md](docs/GIT.md) — Git import/export bridge, fidelity report and limits.
 - [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.
 - [docs/RELEASE.md](docs/RELEASE.md) — format-3 compatibility, migration and limits.
@@ -48,7 +49,7 @@ sharing of derived intelligence.
 ## Status
 
 Early, and working: object store, atomic log, daemon, workspaces, semantic diff and
-call graph across 20 languages, a review screen, and a first Git import/export
+call graph across 31 tree-sitter grammars, a review screen, and a first Git import/export
 bridge for loose and packed SHA-1 and SHA-256 objects, with incremental and
 resumable import.
 

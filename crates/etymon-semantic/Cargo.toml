@@ -32,6 +32,16 @@ tree-sitter-scala = "0.26"
 tree-sitter-swift = "0.7"
 tree-sitter-typescript = "0.23"
 tree-sitter-zig = "1.1"
+tree-sitter-regex = "0.25"
+tree-sitter-json = "0.24"
+tree-sitter-jsdoc = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-embedded-template = "0.25"
+tree-sitter-css = "0.25"
+tree-sitter-verilog = "1.0"
+tree-sitter-ocaml = "0.26"
+tree-sitter-julia = "0.23"
+tree-sitter-agda = "1.3"
 
 thiserror = { workspace = true }
 
