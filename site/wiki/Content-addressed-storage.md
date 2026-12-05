@@ -48,6 +48,24 @@ etymon cas publish <oid> --server 127.0.0.1:8080
 The object must already exist in the local store. The server verifies the object
 before accepting it.
 
+## Refs document
+
+The object plane stores immutable objects; a repository also needs a mutable
+list of refs. The server keeps that list in a small canonical file at
+`<root>/refs`:
+
+```text
+etymon-refs 1
+<oid> refs/heads/main
+<oid> refs/tags/v1
+```
+
+Lines are sorted by ref name and every target must already exist in the store.
+The ETag is the BLAKE3 digest of the document bytes. A client reads it with
+`GET /refs` and replaces it with `PUT /refs` and `If-Match: <etag>`. A stale
+precondition answers `409`, and the client retries after reading the new list.
+This is the primitive behind `etymon clone`, `fetch`, `push` and `pull`.
+
 ## Protocol
 
 | Method | Meaning |
@@ -57,6 +75,8 @@ before accepting it.
 | `PUT /objects/{oid}` | publish one complete object |
 | `PATCH /objects/{oid}` | append a chunk, with `Content-Range: bytes start-end/total` |
 | `POST /objects/{oid}` | finalize a fully received partial, with `X-Total` |
+| `GET /refs` | read the refs document and its ETag |
+| `PUT /refs` | replace the refs document, guarded by `If-Match` |
 
 The `ETag` is the quoted object identifier. A range answer is `206` with
 `Content-Range`; a range past the end is `416`. A complete upload is `201`; a

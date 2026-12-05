@@ -50,10 +50,10 @@ GitHub pre-release. The same workflow builds it.
 `.github/workflows/release.yml` runs on `push` of a tag matching `v*`:
 
 1. checks out the tag;
-2. installs the stable Rust toolchain;
+2. installs the stable Rust toolchain on Linux x86-64 and arm64;
 3. runs `cargo test --workspace --locked`;
 4. builds `etymon-cli` and `etymon-daemon` in release mode;
-5. stages:
+5. stages each archive:
 
 ```text
 etymon-v0.2.0-linux-x86_64/
@@ -64,11 +64,16 @@ etymon-v0.2.0-linux-x86_64/
   CHANGELOG.md
 ```
 
-6. creates `etymon-v0.2.0-linux-x86_64.tar.gz` and its `.sha256`;
-7. creates the GitHub release with generated notes.
+6. creates a `.tar.gz`, a `.deb` and their `.sha256` files;
+7. generates a CycloneDX SBOM for the CLI dependency graph;
+8. signs the archive, the package and the SBOM with Sigstore keyless signing;
+9. renders the Homebrew formula from the two archive checksums;
+10. creates the GitHub release with generated notes.
 
-The workflow has `contents: write` and uses the repository token. No external
-secret is required.
+The build jobs have `contents: read` and `id-token: write`; the publish job has
+`contents: write`. Sigstore keyless signing uses the workflow's OIDC identity,
+so no long-lived signing key is stored. The packaging scripts are in
+`packaging/`.
 
 ## After the tag
 
@@ -76,7 +81,12 @@ secret is required.
 # Verify the published asset
 curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
 curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.bundle
 sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+cosign verify-blob --bundle etymon-v0.2.0-linux-x86_64.tar.gz.bundle \
+  --certificate-identity-regexp '^https://github.com/YoannDev90/etymon/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  etymon-v0.2.0-linux-x86_64.tar.gz
 tar -tzf etymon-v0.2.0-linux-x86_64.tar.gz
 ```
 

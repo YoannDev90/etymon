@@ -45,11 +45,11 @@ git push origin v0.2.0
 
 `.github/workflows/release.yml`运行在匹配`v*`标签的`push`上：
 
-1. 勾销标签;
-2. 安装稳定的 Rust 工具链;
-3. 运行`cargo test --workspace --locked`;
-4. 版本`etymon-cli`和`etymon-daemon`发布模式;
-5. 阶段：
+1. 检出标签；
+2. 在 Linux x86-64 和 arm64 上安装稳定的 Rust 工具链；
+3. 运行 `cargo test --workspace --locked`；
+4. 以 release 模式构建 `etymon-cli` 和 `etymon-daemon`；
+5. 准备每个归档：
 
 ```text
 etymon-v0.2.0-linux-x86_64/
@@ -60,10 +60,13 @@ etymon-v0.2.0-linux-x86_64/
   CHANGELOG.md
 ```
 
-6. 创造`etymon-v0.2.0-linux-x86_64.tar.gz`及其`.sha256`;
-7. 创建带有生成备注的 GitHub 版本。
+6. 创建 `.tar.gz`、`.deb` 包及其 `.sha256` 文件；
+7. 为 CLI 依赖图生成 CycloneDX SBOM；
+8. 使用 Sigstore 无密钥签名归档、包和 SBOM；
+9. 根据两个归档的校验和渲染 Homebrew 公式；
+10. 创建带有生成备注的 GitHub 版本。
 
-该工作流有`contents: write`并使用仓库令牌。不需要外部密钥。
+构建作业有 `contents: read` 和 `id-token: write`；发布作业有 `contents: write`。Sigstore 无密钥签名使用 workflow 的 OIDC 身份，因此不存储长期签名密钥。打包脚本位于 `packaging/`。
 
 ## 标签之后
 

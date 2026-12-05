@@ -16,10 +16,15 @@ description: "Chaque commande etymon, ses arguments et un bref exemple."
 | `commit-tree` | Créer un commit à partir d'un arbre |
 | `commit` | Enregistrer le répertoire de travail en tant que commit |
 | `sync` | Envoyer les commits hors ligne en file d'attente au daemon |
+| `clone` | Cloner un dépôt distant dans un répertoire vide |
+| `fetch` | Récupérer les branches et étiquettes distantes sans fusionner |
+| `push` | Pousser la branche courante, et éventuellement les étiquettes |
+| `pull` | Récupérer puis fusionner la branche distante dans la branche courante |
 | `git` | Importer ou exporter un dépôt Git |
 | `cas` | Servir, récupérer ou publier des objets adressés par contenu |
 | `token` | Émettre un jeton au porteur à durée de vie limitée |
 | `branch` | Créer une branche ou les répertorier |
+| `tag` | Créer, répertorier ou supprimer une étiquette |
 | `snapshot` | Écrire un instantané durable et compacter le journal |
 | `log` | Parcourir le graphe des commits |
 | `reflog` | Montrer comment une référence a été déplacée |
@@ -44,6 +49,7 @@ description: "Chaque commande etymon, ses arguments et un bref exemple."
 | `claim` | Prendre, lister ou libérer une réclamation de chemin consultatif |
 | `workspace` | Répertorier, supprimer ou exécuter dans un espace de travail |
 | `checkout` | Écrire un commit dans un répertoire |
+| `completion` | Imprimer un script de complétion pour un shell |
 
 ## Commandes du dépôt
 
@@ -93,6 +99,59 @@ etymon branch --contains <oid>
 ```
 
 Crée une branche à `START` ou répertorie les branches. `--contains` répertorie les branches qui contiennent une révision.
+
+### `etymon tag`
+
+```sh
+etymon tag
+etymon tag v1
+etymon tag -a v1 -m "Version un"
+etymon tag -d v1
+etymon tag --json
+```
+
+Crée une étiquette légère par défaut, ou annotée quand `-m` est fourni. `TARGET` vaut `HEAD` par défaut ; toute révision acceptée par `checkout` convient. Le listage affiche l'objet de l'étiquette, son type et, pour une étiquette annotée, le commit visé. La suppression retire la référence par le journal, comme toute autre modification de référence.
+
+### `etymon clone`
+
+```sh
+etymon clone host:8080 ./copie
+etymon clone host:8080 ./copie --branch topic
+etymon clone host:8080 ./copie --tls-ca ca.pem --tls-server-name host
+```
+
+Crée un dépôt dans un répertoire vide, télécharge tous les objets accessibles depuis les références distantes, écrit les références et extrait `main` quand elle existe, sinon la première branche. L'adresse distante est enregistrée comme `origin` dans `.etymon/remotes`.
+
+### `etymon fetch`
+
+```sh
+etymon fetch
+etymon fetch --server host:8080
+etymon fetch --remote upstream --force
+```
+
+Télécharge les objets annoncés par le distant et met à jour `refs/remotes/<remote>/<branch>` ainsi que les étiquettes distantes. Le répertoire de travail et la branche courante ne changent pas. `--force` remplace une étiquette déplacée.
+
+### `etymon push`
+
+```sh
+etymon push
+etymon push --server host:8080
+etymon push --branch topic --tags
+etymon push --force
+```
+
+Téléverse les objets accessibles depuis la branche, puis remplace le document de références distant avec une précondition `If-Match`. Une branche qui n'avance pas en avant est refusée sans `--force`. `--tags` pousse toutes les étiquettes locales. La référence de suivi locale est mise à jour après l'acceptation du distant.
+
+### `etymon pull`
+
+```sh
+etymon pull
+etymon pull --server host:8080
+etymon pull --branch topic
+```
+
+Récupère la branche distante, puis l'intègre dans la branche courante. Une avance rapide est utilisée quand c'est possible ; sinon les règles de fusion d'`etymon integrate` s'appliquent. `--force` fusionne même quand les branches ne sont pas d'accord sur un symbole.
 
 ### `etymon log`
 
@@ -397,3 +456,13 @@ etymon token --principal agent-7 --scope read --scope append --ttl 600
 | `-V`, `--version` | Limite la taille de la fenêtre. |
 
 `--json` nécessite `--once` sur `review`. `--html` et `--json` ne peuvent pas être combinés sur `map`. Une commande sans formulaire JSON renvoie `unsupported_json` ; voir le tableau de prise en charge dans [Sortie JSON](/etymon/fr/reference/json/).
+
+### `etymon completion`
+
+```sh
+etymon completion bash > ~/.local/share/bash-completion/completions/etymon
+etymon completion zsh > ~/.zfunc/_etymon
+etymon completion fish > ~/.config/fish/completions/etymon.fish
+```
+
+Imprime un script de complétion pour le shell nommé. `bash`, `zsh`, `fish`, `elvish` et `powershell` sont acceptés.

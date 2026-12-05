@@ -2,9 +2,9 @@
 
 This note is the compatibility and migration reference for the format-3
 release. It is deliberately about the on-disk format, not about a semantic
-version number: the workspace version is `0.1.0`, while the repository header is
-the contract a tool must satisfy. A format change moves the header, not
-necessarily the package version.
+version number: the workspace version comes from `Cargo.toml`, while the
+repository header is the contract a tool must satisfy. A format change moves the
+header, not necessarily the package version.
 
 ## Compatibility
 
@@ -94,10 +94,13 @@ The command-line tools use semantic versioning (`MAJOR.MINOR.PATCH`), with
 and is not bumped by a package release. A package release never silently changes
 the format; a format migration is still `etymon repack`.
 
-A tag `v*` runs `.github/workflows/release.yml`, which tests the workspace, builds
-`etymon` and `etyemond` for Linux x86_64, and publishes a release with a tarball
-and its SHA-256. A tag containing `-rc.`, `-beta.` or `-alpha.` is marked as a
-prerelease. There is no signed binary, macOS package or Windows package in v1.
+A tag `v*` runs `.github/workflows/release.yml`, which tests the workspace and
+builds `etymon` and `etyemond` on Linux x86-64 and arm64. Each architecture gets
+a tarball, a Debian package and a CycloneDX SBOM, with SHA-256 checksums and
+Sigstore keyless signature bundles. The publish job renders `etymon.rb` from the
+two archive checksums. A tag containing `-rc.`, `-beta.` or `-alpha.` is marked
+as a prerelease. There is no macOS or Windows package in v1; the packaging
+scripts are in `packaging/`.
 
 ## Verification for a release
 
@@ -123,8 +126,8 @@ one item is unchecked.
 1. **Version.** Every `Cargo.toml` has the same package version, every internal
    dependency names that version, `Cargo.lock` agrees, and `CHANGELOG.md` has a
    section for it.
-2. **Local gates.** Run the four commands above, plus `cargo build --release
-   --locked`.
+2. **Local gates.** Run the five commands above, plus `cargo build --release
+   --locked` and `npm --prefix site run build`.
 3. **Remote gates.** CI is green on `main` for `Format`, `Clippy`, `Test`,
    `MSRV 1.89`, `Dependencies` and `btrfs backend`. Branch protection should
    require those six contexts.
@@ -164,9 +167,11 @@ one item is unchecked.
    cargo test -p etymon-daemon --features chaos --test chaos -- --nocapture
    ```
 
-8. **Artifact.** After the Release workflow, download the tarball and its
-   checksum from the release page, verify `sha256sum -c`, extract it and run
-   `./etymon --version`. The version must match the tag.
+8. **Artifact.** After the Release workflow, download the tarball, its checksum
+   and its Sigstore bundle from the release page. Verify `sha256sum -c` and
+   `cosign verify-blob --bundle <file>.bundle <file>`, extract the tarball and run
+   `./etymon --version`. The version must match the tag. The Debian package
+   installs both binaries and the Bash, Zsh and Fish completion scripts.
 
 Publish the tag only after items 1–7 pass. A tag containing `-rc.`, `-beta.` or
 `-alpha.` is a prerelease; a stable tag such as `v0.1.0` is the public release.

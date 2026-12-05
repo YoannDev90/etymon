@@ -41,6 +41,18 @@ etymon cas publish <oid> --server 127.0.0.1:8080
 
 L'objet doit déjà exister dans le magasin local. Le serveur vérifie l'objet avant de l'accepter.
 
+## Document de références
+
+Le plan d’objets stocke des objets immuables ; un dépôt a aussi besoin d’une liste de références mutable. Le serveur la garde dans un petit fichier canonique à `<root>/refs` :
+
+```text
+etymon-refs 1
+<oid> refs/heads/main
+<oid> refs/tags/v1
+```
+
+Les lignes sont triées par nom de référence et chaque cible doit déjà exister dans le magasin. L’ETag est l’empreinte BLAKE3 des octets du document. Un client le lit avec `GET /refs` et le remplace avec `PUT /refs` et `If-Match: <etag>`. Une précondition périmée répond `409` ; le client relit alors la nouvelle liste et réessaie. C’est la primitive derrière `etymon clone`, `fetch`, `push` et `pull`.
+
 ## Protocole
 
 | Méthode | Motif |
@@ -50,6 +62,8 @@ L'objet doit déjà exister dans le magasin local. Le serveur vérifie l'objet a
 | `PUT /objects/{oid}` | publier un objet complet |
 | `PATCH /objects/{oid}` | ajouter un bloc, avec `Content-Range: bytes start-end/total` |
 | `POST /objects/{oid}` | finaliser un partiel entièrement reçu, avec `X-Total` |
+| `GET /refs` | lire le document de références et son ETag |
+| `PUT /refs` | remplacer le document de références, protégé par `If-Match` |
 
 Le `ETag` est l'identifiant de l'objet cité. Une réponse de plage est `206` avec `Content-Range` ; une plage au-delà de la fin est `416`. Un téléchargement complet est `201` ; un téléchargement partiel est `202` avec `X-Received`. Un bloc au mauvais décalage est `409` avec `X-Expected-Offset`, ce qui correspond à la façon dont un client répare une réponse perdue.
 

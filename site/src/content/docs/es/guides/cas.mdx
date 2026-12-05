@@ -41,6 +41,18 @@ etymon cas publish <oid> --server 127.0.0.1:8080
 
 El objeto debe existir ya en la tienda local. El servidor verifica el objeto antes de aceptarlo.
 
+## Documento de referencias
+
+El plano de objetos guarda objetos inmutables; un repositorio también necesita una lista mutable de referencias. El servidor la mantiene en un pequeño archivo canónico en `<root>/refs`:
+
+```text
+etymon-refs 1
+<oid> refs/heads/main
+<oid> refs/tags/v1
+```
+
+Las líneas están ordenadas por nombre de referencia y cada destino debe existir ya en el almacén. El ETag es el digest BLAKE3 de los bytes del documento. Un cliente lo lee con `GET /refs` y lo reemplaza con `PUT /refs` e `If-Match: <etag>`. Una precondición obsoleta responde `409`; el cliente relee la lista nueva y reintenta. Es la primitiva detrás de `etymon clone`, `fetch`, `push` y `pull`.
+
 ## Protocolo
 
 | Método | Significado |
@@ -50,6 +62,8 @@ El objeto debe existir ya en la tienda local. El servidor verifica el objeto ant
 | `PUT /objects/{oid}` | publicar un objeto completo |
 | `PATCH /objects/{oid}` | añade un trozo, con `Content-Range: bytes start-end/total` |
 | `POST /objects/{oid}` | finalizar una parcial totalmente recibida, con `X-Total` |
+| `GET /refs` | leer el documento de referencias y su ETag |
+| `PUT /refs` | reemplazar el documento de referencias, protegido por `If-Match` |
 
 La `ETag` es el identificador del objeto entre comillas. Una respuesta por rango es `206` con `Content-Range`; Un rango más allá del final es `416`. Una carga completa es `201`; Una carga parcial `202` con `X-Received`. Un fragmento con el desplazamiento incorrecto `409` con `X-Expected-Offset`, que es como un cliente repara una respuesta perdida.
 

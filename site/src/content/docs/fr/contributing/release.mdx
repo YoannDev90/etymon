@@ -46,10 +46,10 @@ Une balise de pré-lancement contenant `-rc.`, `-beta.` ou `-alpha.` est publié
 `.github/workflows/release.yml` fonctionne sur `push` d’un tag correspondant `v*` :
 
 1. vérifie l’étiquette ;
-2. installe la chaîne d’outils stable Rust ;
-3. se déroule `cargo test --workspace --locked` ;
-4. construit `etymon-cli` et `etymon-daemon` en mode sortie ;
-5. Étapes :
+2. installe la chaîne d’outils stable Rust sur Linux x86-64 et arm64 ;
+3. exécute `cargo test --workspace --locked` ;
+4. construit `etymon-cli` et `etymon-daemon` en mode release ;
+5. prépare chaque archive :
 
 ```text
 etymon-v0.2.0-linux-x86_64/
@@ -60,10 +60,13 @@ etymon-v0.2.0-linux-x86_64/
   CHANGELOG.md
 ```
 
-6. crée `etymon-v0.2.0-linux-x86_64.tar.gz` et son `.sha256` ;
-7. crée la version GitHub avec des notes générées.
+6. crée une archive `.tar.gz`, un paquet `.deb` et leurs fichiers `.sha256` ;
+7. génère un SBOM CycloneDX pour le graphe de dépendances de la CLI ;
+8. signe l’archive, le paquet et le SBOM avec Sigstore en mode sans clé ;
+9. rend la formule Homebrew à partir des sommes de contrôle des deux archives ;
+10. crée la version GitHub avec des notes générées.
 
-Le flux de travail a `contents: write` et utilise le jeton du dépôt. Aucun secret externe n’est nécessaire.
+Les jobs de construction ont `contents: read` et `id-token: write` ; le job de publication a `contents: write`. La signature Sigstore sans clé utilise l’identité OIDC du workflow : aucune clé de signature durable n’est stockée. Les scripts d’empaquetage sont dans `packaging/`.
 
 ## Après l’étiquette
 

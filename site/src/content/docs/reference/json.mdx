@@ -49,6 +49,8 @@ status still reports failure, even when a JSON error object was printed.
 | --- | --- | --- |
 | `status` | yes | |
 | `branch` | yes | list, create, `--contains` |
+| `tag` | yes | list, create, delete |
+| `clone`, `fetch`, `push`, `pull` | yes | remote refs workflow |
 | `log` | yes | |
 | `fsck` | yes | |
 | `approve` | yes | |
@@ -68,6 +70,7 @@ status still reports failure, even when a JSON error object was printed.
 | `workspace`, `lease`, `claim` | no | |
 | `hash-object`, `cat-file`, `write-tree`, `commit-tree` | no | print one identifier or payload |
 | `daemon`, `token`, `cas` | no | |
+| `completion` | no | prints a shell script |
 | `snapshot` | internal | prints a bare `{"sequence": N}`, not an envelope |
 
 ## Repository
@@ -102,6 +105,62 @@ Creating a branch:
 ```
 
 `changed` is false when the branch already pointed at that commit.
+
+### `tag`
+
+Listing returns every tag and its type:
+
+```json
+{"tags": [{"name": "v1", "ref": "refs/tags/v1", "object": "...",
+           "target": "...", "type": "commit", "annotated": true,
+           "message": "Release one"}]}
+```
+
+Creating returns the new ref and the object it names:
+
+```json
+{"name": "v1", "ref": "refs/tags/v1", "object": "...",
+ "target": "...", "type": "commit", "annotated": false}
+```
+
+Deleting returns:
+
+```json
+{"name": "v1", "deleted": true, "object": "..."}
+```
+
+### `clone`
+
+```json
+{"remote": "host:8080", "path": "/tmp/copy", "branch": "main",
+ "refs": 3, "objects": 42}
+```
+
+### `fetch`
+
+```json
+{"remote": "origin", "server": "host:8080",
+ "updated": ["refs/remotes/origin/main"]}
+```
+
+`updated` is empty when the remote had nothing new.
+
+### `push`
+
+```json
+{"remote": "origin", "server": "host:8080", "branch": "main",
+ "old": "...", "new": "...", "objects": 7, "tags": 1}
+```
+
+`old` is the zero id when the remote branch did not exist. `objects` counts the
+objects uploaded by this push, and `tags` counts local tags sent because
+`--tags` was given.
+
+### `pull`
+
+```json
+{"remote": "origin", "server": "host:8080", "branch": "main", "merged": true}
+```
 
 ### `log`
 

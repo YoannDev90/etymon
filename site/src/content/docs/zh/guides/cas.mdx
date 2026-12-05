@@ -41,6 +41,18 @@ etymon cas publish <oid> --server 127.0.0.1:8080
 
 该对象必须已经存在于本地存储中。服务器在接受对象之前会对该对象进行验证。
 
+## 引用文档
+
+对象平面存储不可变对象；仓库还需要一份可变的引用列表。服务器将其保存在 `<root>/refs` 的小型规范文件中：
+
+```text
+etymon-refs 1
+<oid> refs/heads/main
+<oid> refs/tags/v1
+```
+
+各行按引用名排序，每个目标都必须已存在于存储中。ETag 是文档字节的 BLAKE3 摘要。客户端用 `GET /refs` 读取，并用 `PUT /refs` 和 `If-Match: <etag>` 替换。过期前置条件返回 `409`；客户端重新读取新列表后重试。这是 `etymon clone`、`fetch`、`push` 和 `pull` 背后的原语。
+
 ## 协议
 
 |方法 |含义 |
@@ -50,6 +62,8 @@ etymon cas publish <oid> --server 127.0.0.1:8080
 |`PUT /objects/{oid}` |发布一个完整对象 |
 |`PATCH /objects/{oid}` |添加一个块，并附`Content-Range: bytes start-end/total` |
 |`POST /objects/{oid}` |完成一份完全收到的部分申请，`X-Total` |
+|`GET /refs` |读取引用文档及其 ETag |
+|`PUT /refs` |在 `If-Match` 保护下替换引用文档 |
 
 `ETag`是引号中的对象标识符。范围的答案是`206` `Content-Range`;超出终点的范围为`416`。完整上传`201`;部分上传`202` `X-Received`。错误偏移的块会用`X-Expected-Offset` `409`，这也是客户端修复丢失响应的方式。
 

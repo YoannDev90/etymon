@@ -16,10 +16,15 @@ description: "每个 etymon 命令、它的参数和一个简短的示例。"
 | `commit-tree` |从树创建提交 |
 | `commit` |将工作目录记录为提交 |
 | `sync` |将排队的离线提交发送到守护进程 |
+| `clone` |将远程仓库克隆到空目录 |
+| `fetch` |获取远程分支和标签，但不合并 |
+| `push` |将当前分支（以及可选的标签）推送到远程 |
+| `pull` |获取远程分支并将其合并到当前分支 |
 | `git` |导入或导出 Git 仓库 |
 | `cas` |服务、获取或发布内容寻址对象 |
 | `token` |签发短期持有者令牌 |
 | `branch` |创建一个分支，或列出它们 |
+| `tag` |创建、列出或删除标签 |
 | `snapshot` |写入持久快照并压缩日志 |
 | `log` |遍历提交图 |
 | `reflog` |显示引用如何移动 |
@@ -44,6 +49,7 @@ description: "每个 etymon 命令、它的参数和一个简短的示例。"
 | `claim` |获取、列出或释放咨询路径声明 |
 | `workspace` |在工作区中列出、删除或执行 |
 | `checkout` |将提交写入目录 |
+| `completion` |为 shell 打印补全脚本 |
 
 ## 仓库命令
 
@@ -93,6 +99,59 @@ etymon branch --contains <oid>
 ```
 
 在 `START` 创建分支，或列出分支。`--contains` 列出包含修订的分支。
+
+### `etymon tag`
+
+```sh
+etymon tag
+etymon tag v1
+etymon tag -a v1 -m "版本一"
+etymon tag -d v1
+etymon tag --json
+```
+
+默认创建轻量标签；提供 `-m` 时创建附注标签。`TARGET` 默认为 `HEAD`，`checkout` 接受的任何修订都可以使用。列表显示标签对象、类型，以及附注标签指向的提交。删除通过操作日志移除引用，与其他引用变更相同。
+
+### `etymon clone`
+
+```sh
+etymon clone host:8080 ./copy
+etymon clone host:8080 ./copy --branch topic
+etymon clone host:8080 ./copy --tls-ca ca.pem --tls-server-name host
+```
+
+在空目录中创建仓库，下载远程引用可达的所有对象，写入引用，并在 `main` 存在时检出它，否则检出第一个分支。远程地址保存在 `.etymon/remotes` 中，名称为 `origin`。
+
+### `etymon fetch`
+
+```sh
+etymon fetch
+etymon fetch --server host:8080
+etymon fetch --remote upstream --force
+```
+
+下载远程公布的对象，并更新 `refs/remotes/<remote>/<branch>` 和远程标签。它不会改动工作目录或当前分支。`--force` 替换已移动的标签。
+
+### `etymon push`
+
+```sh
+etymon push
+etymon push --server host:8080
+etymon push --branch topic --tags
+etymon push --force
+```
+
+上传分支可达的对象，然后用 `If-Match` 前置条件替换远程引用文档。不能快进的分支在没有 `--force` 时会被拒绝。`--tags` 推送所有本地标签。远程接受更改后，本地跟踪引用会更新。
+
+### `etymon pull`
+
+```sh
+etymon pull
+etymon pull --server host:8080
+etymon pull --branch topic
+```
+
+获取远程分支，然后将其合并到当前分支。可能时使用快进；否则适用与 `etymon integrate` 相同的合并规则。`--force` 即使分支在某个符号上不一致也会合并。
 
 ### `etymon log`
 
@@ -397,3 +456,13 @@ etymon token --principal agent-7 --scope read --scope append --ttl 600
 | `-V`、`--version` |打印版本 |
 
 `--json` 需要 `review` 上的 `--once`。`--html` 和 `--json` 不能在 `map` 上组合。没有 JSON 形式的命令返回 `unsupported_json`；请参阅[JSON 输出](/etymon/zh/reference/json/) 中的支持表。
+
+### `etymon completion`
+
+```sh
+etymon completion bash > ~/.local/share/bash-completion/completions/etymon
+etymon completion zsh > ~/.zfunc/_etymon
+etymon completion fish > ~/.config/fish/completions/etymon.fish
+```
+
+为指定的 shell 打印补全脚本。接受 `bash`、`zsh`、`fish`、`elvish` 和 `powershell`。

@@ -18,10 +18,15 @@ some commands implement it; those emit the versioned envelope described in
 | `commit-tree` | Create a commit from a tree |
 | `commit` | Record the working directory as a commit |
 | `sync` | Send queued offline commits to the daemon |
+| `clone` | Clone a remote repository into an empty directory |
+| `fetch` | Fetch remote branches and tags without merging |
+| `push` | Push the current branch, and optionally tags, to a remote |
+| `pull` | Fetch, then merge the remote branch into the current one |
 | `git` | Import or export a Git repository |
 | `cas` | Serve, fetch or publish content-addressed objects |
 | `token` | Issue a short-lived bearer token |
 | `branch` | Create a branch, or list them |
+| `tag` | Create, list or delete a tag |
 | `snapshot` | Write a durable snapshot and compact the log |
 | `log` | Walk the commit graph |
 | `reflog` | Show how a ref moved |
@@ -46,6 +51,7 @@ some commands implement it; those emit the versioned envelope described in
 | `claim` | Take, list or release an advisory path claim |
 | `workspace` | List, remove or execute in a workspace |
 | `checkout` | Write a commit into a directory |
+| `completion` | Print a shell completion script |
 
 ## Repository commands
 
@@ -101,6 +107,73 @@ etymon branch --contains <oid>
 
 Creates a branch at `START`, or lists branches. `--contains` lists branches that
 contain a revision.
+
+### `etymon tag`
+
+```sh
+etymon tag
+etymon tag v1
+etymon tag -a v1 -m "Release one"
+etymon tag -d v1
+etymon tag --json
+```
+
+Creates a lightweight tag by default, or an annotated tag when `-m` is given.
+`TARGET` defaults to `HEAD`; any revision accepted by `checkout` works. Listing
+prints the tag object, its type and, for an annotated tag, the commit it points
+at. Deleting removes the ref through the log, like every other ref change.
+
+### `etymon clone`
+
+```sh
+etymon clone host:8080 ./copy
+etymon clone host:8080 ./copy --branch topic
+etymon clone host:8080 ./copy --tls-ca ca.pem --tls-server-name host
+```
+
+Creates a repository in an empty directory, downloads every object reachable
+from the remote refs, writes the refs, and checks out `main` when it exists or
+the first branch otherwise. The remote address is saved as `origin` in
+`.etymon/remotes`.
+
+### `etymon fetch`
+
+```sh
+etymon fetch
+etymon fetch --server host:8080
+etymon fetch --remote upstream --force
+```
+
+Downloads the objects the remote advertises and updates
+`refs/remotes/<remote>/<branch>` plus remote tags. It does not touch the working
+directory or the current branch. `--force` replaces a tag that moved.
+
+### `etymon push`
+
+```sh
+etymon push
+etymon push --server host:8080
+etymon push --branch topic --tags
+etymon push --force
+```
+
+Uploads the objects reachable from the branch, then replaces the remote refs
+document with an `If-Match` precondition. A branch that would not fast-forward is
+refused unless `--force` is given. `--tags` pushes every local tag. The local
+tracking ref is updated after the remote accepts the change.
+
+### `etymon pull`
+
+```sh
+etymon pull
+etymon pull --server host:8080
+etymon pull --branch topic
+```
+
+Fetches the remote branch, then integrates it into the current branch. A
+fast-forward is used when possible; otherwise the same merge rules as
+`etymon integrate` apply. `--force` merges even when the branches disagree about
+a symbol.
 
 ### `etymon log`
 
@@ -420,3 +493,14 @@ Issues a short-lived bearer token from `ETYMON_AUTH_SECRET`.
 `--json` requires `--once` on `review`. `--html` and `--json` cannot be combined
 on `map`. A command without a JSON form returns `unsupported_json`; see the
 support table in [JSON output](/etymon/reference/json/).
+
+### `etymon completion`
+
+```sh
+etymon completion bash > ~/.local/share/bash-completion/completions/etymon
+etymon completion zsh > ~/.zfunc/_etymon
+etymon completion fish > ~/.config/fish/completions/etymon.fish
+```
+
+Prints a completion script for the named shell. `bash`, `zsh`, `fish`,
+`elvish` and `powershell` are accepted.

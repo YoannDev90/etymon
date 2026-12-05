@@ -5,21 +5,32 @@ description: "获取 etymon 和 etyemond 的二进制文件，验证发布，并
 
 ## 支持的平台
 
-当前发布流程构建的是 Linux x86-64 的归档。守护进程和工作区后端使用 Linux 功能：Unix 套接字、`inotify`、`btrfs`子卷和 `overlayfs`。其他 Unix 系统可以构建客户端，但守护进程和写时复制后端并未被保证。
+发布流程构建 Linux x86-64 和 arm64 归档、Debian 包和 Homebrew 公式。守护进程和工作区后端使用 Linux 功能：Unix 套接字、`inotify`、`btrfs` 子卷和 `overlayfs`。其他 Unix 系统可以构建客户端，但守护进程和写时复制后端并未被保证。
 
 最低支持的 Rust 版本是 **1.89****。这是 MSRV CI 作业所使用的版本，也是最早提供文件锁 API 和仓库所用链链的版本。
 
 ## 下载发布版本
 
+根据机器选择 `x86_64` 或 `aarch64`：
+
 ```sh
 mkdir -p ~/bin
 cd /tmp
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
-install -m 0755 etymon-v0.2.0-linux-x86_64/etymon ~/bin/etymon
-install -m 0755 etymon-v0.2.0-linux-x86_64/etyemond ~/bin/etyemond
+arch="$(uname -m)"   # x86_64 或 aarch64
+version="0.2.0"
+stage="etymon-v${version}-linux-${arch}"
+curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz"
+curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz.sha256"
+sha256sum -c "${stage}.tar.gz.sha256"
+tar -xzf "${stage}.tar.gz"
+install -m 0755 "${stage}/etymon" ~/bin/etymon
+install -m 0755 "${stage}/etyemond" ~/bin/etyemond
+```
+
+发布还提供用于 Homebrew tap 的 `etymon.rb` 和 `.deb` 包。在 Debian 或 Ubuntu 上：
+
+```sh
+sudo apt install ./etymon-v0.2.0-linux-x86_64.deb
 ```
 
 请查看两个二进制文件：
@@ -31,7 +42,7 @@ $ etyemond --version
 etyemond 0.2.0
 ```
 
-该档案还包含`README.md`、`CHANGELOG.md`、`LICENSE`以及发行说明。如果你在共享的地方安装了二进制文件，请保留校验和文件;它是唯一将档案与该版本绑定的东西。
+归档还包含 `README.md`、`CHANGELOG.md` 和 `LICENSE`。每个归档、包和 SBOM 都有 `.sha256` 文件和 Sigstore `.bundle`。使用 `cosign verify-blob --bundle <文件>.bundle <文件>` 验证 bundle。
 
 ## 从源头构建
 
@@ -61,14 +72,15 @@ cargo +1.89 build --release --locked
 <repo>/.etymon/etyemond.sock
 ```
 
-## 壳完备
+## Shell 补全
 
-CLI 目前还不会发布完成脚本。`etymon <command> --help`和`etymon help`是引用。学习时的实用shell别名：
+`etymon completion <shell>` 打印补全脚本。Bash 用法：
 
 ```sh
-alias em='etymon'
-alias ems='etymon status'
+etymon completion bash > ~/.local/share/bash-completion/completions/etymon
 ```
+
+也接受 Zsh、Fish、Elvish 和 PowerShell。`etymon <command> --help` 和 `etymon help` 仍是参考。
 
 ## 初步检查
 

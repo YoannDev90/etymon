@@ -16,10 +16,15 @@ description: "Cada comando de etymon, sus argumentos y un breve ejemplo."
 | `commit-tree` | Crear un commit a partir de un árbol |
 | `commit` | Registrar el directorio de trabajo como commit |
 | `sync` | Enviar commits offline en cola al daemon |
+| `clone` | Clonar un repositorio remoto en un directorio vacío |
+| `fetch` | Obtener ramas y etiquetas remotas sin fusionar |
+| `push` | Enviar la rama actual, y opcionalmente las etiquetas, a un remoto |
+| `pull` | Obtener y luego fusionar la rama remota en la actual |
 | `git` | Importar o exportar un repositorio Git |
 | `cas` | Servir, recuperar o publicar objetos direccionados por contenido |
 | `token` | Emitir un token de portador de corta duración |
 | `branch` | Crear una rama o listarlas |
+| `tag` | Crear, listar o eliminar una etiqueta |
 | `snapshot` | Escribir una instantánea duradera y compacta el registro |
 | `log` | Recorrer el grafo de commits |
 | `reflog` | Mostrar cómo se movió una referencia |
@@ -44,6 +49,7 @@ description: "Cada comando de etymon, sus argumentos y un breve ejemplo."
 | `claim` | Tomar, listar o liberar una reclamación de ruta consultiva |
 | `workspace` | Listar, eliminar o ejecutar en un espacio de trabajo |
 | `checkout` | Escribir un commit en un directorio |
+| `completion` | Imprimir un script de autocompletado para un shell |
 
 ## Comandos del repositorio
 
@@ -93,6 +99,59 @@ etymon branch --contains <oid>
 ```
 
 Crea una rama en `START` o lista ramas. `--contains` lista las ramas que contienen una revisión.
+
+### `etymon tag`
+
+```sh
+etymon tag
+etymon tag v1
+etymon tag -a v1 -m "Versión uno"
+etymon tag -d v1
+etymon tag --json
+```
+
+Crea una etiqueta ligera por defecto, o anotada cuando se da `-m`. `TARGET` vale `HEAD` por defecto; sirve cualquier revisión aceptada por `checkout`. El listado muestra el objeto de la etiqueta, su tipo y, para una etiqueta anotada, el commit al que apunta. Borrar elimina la referencia por el registro, como cualquier otro cambio de referencia.
+
+### `etymon clone`
+
+```sh
+etymon clone host:8080 ./copia
+etymon clone host:8080 ./copia --branch topic
+etymon clone host:8080 ./copia --tls-ca ca.pem --tls-server-name host
+```
+
+Crea un repositorio en un directorio vacío, descarga todos los objetos alcanzables desde las referencias remotas, escribe las referencias y extrae `main` si existe, o la primera rama en caso contrario. La dirección remota se guarda como `origin` en `.etymon/remotes`.
+
+### `etymon fetch`
+
+```sh
+etymon fetch
+etymon fetch --server host:8080
+etymon fetch --remote upstream --force
+```
+
+Descarga los objetos anunciados por el remoto y actualiza `refs/remotes/<remote>/<branch>` y las etiquetas remotas. No toca el directorio de trabajo ni la rama actual. `--force` reemplaza una etiqueta que se movió.
+
+### `etymon push`
+
+```sh
+etymon push
+etymon push --server host:8080
+etymon push --branch topic --tags
+etymon push --force
+```
+
+Sube los objetos alcanzables desde la rama y luego reemplaza el documento de referencias remoto con una precondición `If-Match`. Una rama que no avanza en línea recta se rechaza sin `--force`. `--tags` envía todas las etiquetas locales. La referencia de seguimiento local se actualiza después de que el remoto acepta el cambio.
+
+### `etymon pull`
+
+```sh
+etymon pull
+etymon pull --server host:8080
+etymon pull --branch topic
+```
+
+Obtiene la rama remota y luego la integra en la rama actual. Se usa avance rápido cuando es posible; si no, se aplican las mismas reglas de fusión que `etymon integrate`. `--force` fusiona aunque las ramas no coincidan en un símbolo.
 
 ### `etymon log`
 
@@ -397,3 +456,13 @@ Emite una ficha portadora de corta duración de `ETYMON_AUTH_SECRET`.
 | `-V`, `--version` | Imprimir la versión |
 
 `--json` requiere `--once` en `review`. `--html` y `--json` no pueden combinarse en `map`. Un comando sin formulario JSON devuelve `unsupported_json`; consulta la tabla de soporte en [salida JSON](/etymon/es/reference/json/).
+
+### `etymon completion`
+
+```sh
+etymon completion bash > ~/.local/share/bash-completion/completions/etymon
+etymon completion zsh > ~/.zfunc/_etymon
+etymon completion fish > ~/.config/fish/completions/etymon.fish
+```
+
+Imprime un script de autocompletado para el shell indicado. Se aceptan `bash`, `zsh`, `fish`, `elvish` y `powershell`.

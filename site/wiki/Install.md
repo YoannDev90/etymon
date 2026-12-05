@@ -4,10 +4,11 @@
 
 ## Supported platforms
 
-The release workflow currently builds a Linux x86-64 archive. The daemon and the
-workspace backends use Linux facilities: Unix sockets, `inotify`, `btrfs`
-subvolumes and `overlayfs`. Other Unix systems can build the client, but the
-daemon and the copy-on-write backends are not promised there.
+The release workflow builds Linux x86-64 and arm64 archives, a Debian package
+and a Homebrew formula. The daemon and the workspace backends use Linux
+facilities: Unix sockets, `inotify`, `btrfs` subvolumes and `overlayfs`. Other
+Unix systems can build the client, but the daemon and the copy-on-write
+backends are not promised there.
 
 The minimum supported Rust version is **1.89**. That is the version used by the
 MSRV CI job, and it is the version that first provided the file-locking API and
@@ -15,15 +16,27 @@ let-chains the repository uses.
 
 ## Download a release
 
+Choose `x86_64` or `aarch64` for your machine:
+
 ```sh
 mkdir -p ~/bin
 cd /tmp
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
-curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
-tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
-install -m 0755 etymon-v0.2.0-linux-x86_64/etymon ~/bin/etymon
-install -m 0755 etymon-v0.2.0-linux-x86_64/etyemond ~/bin/etyemond
+arch="$(uname -m)"   # x86_64 or aarch64
+version="0.2.0"
+stage="etymon-v${version}-linux-${arch}"
+curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz"
+curl -LO "https://github.com/YoannDev90/etymon/releases/download/v${version}/${stage}.tar.gz.sha256"
+sha256sum -c "${stage}.tar.gz.sha256"
+tar -xzf "${stage}.tar.gz"
+install -m 0755 "${stage}/etymon" ~/bin/etymon
+install -m 0755 "${stage}/etyemond" ~/bin/etyemond
+```
+
+The release also publishes `etymon.rb` for a Homebrew tap and a `.deb` package.
+On Debian or Ubuntu:
+
+```sh
+sudo apt install ./etymon-v0.2.0-linux-x86_64.deb
 ```
 
 Check the two binaries:
@@ -35,9 +48,9 @@ $ etyemond --version
 etyemond 0.2.0
 ```
 
-The archive also contains `README.md`, `CHANGELOG.md`, `LICENSE`, and the
-release notes. Keep the checksum file if you install the binaries somewhere
-shared; it is the only thing that ties the archive to the release.
+The archive also contains `README.md`, `CHANGELOG.md` and `LICENSE`. Every
+archive, package and SBOM has a `.sha256` file and a Sigstore `.bundle`. Verify a
+bundle with `cosign verify-blob --bundle <file>.bundle <file>`.
 
 ## Build from source
 
@@ -74,13 +87,14 @@ The daemon socket is:
 
 ## Shell completion
 
-The CLI does not ship completion scripts yet. `etymon <command> --help` and
-`etymon help` are the reference. A useful shell alias while learning:
+`etymon completion <shell>` prints a completion script. For Bash:
 
 ```sh
-alias em='etymon'
-alias ems='etymon status'
+etymon completion bash > ~/.local/share/bash-completion/completions/etymon
 ```
+
+Zsh, Fish, Elvish and PowerShell are accepted too. `etymon <command> --help`
+and `etymon help` remain the reference.
 
 ## First checks
 

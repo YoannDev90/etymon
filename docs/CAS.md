@@ -19,6 +19,22 @@ still open in `docs/OPEN-QUESTIONS.md`.
 A repository uses `.etymon` as its store root. `etymon cas serve` serves it;
 `etymon cas fetch` and `etymon cas publish` move objects in and out.
 
+## Refs document
+
+A store that serves a repository keeps its refs in `<root>/refs`. The document is
+canonical and tiny:
+
+```text
+etymon-refs 1
+<oid> refs/heads/main
+<oid> refs/tags/v1
+```
+
+Lines are sorted by full ref name and every target must exist in the store. The
+ETag is the BLAKE3 digest of the document bytes. `GET /refs` reads it; `PUT
+/refs` replaces it only when `If-Match` names the current ETag, and a stale
+precondition answers `409`. The repository commands build on that primitive.
+
 ## Requests
 
 | method | meaning |
@@ -28,6 +44,8 @@ A repository uses `.etymon` as its store root. `etymon cas serve` serves it;
 | `PUT /objects/{oid}` | publish one complete object |
 | `PATCH /objects/{oid}` | append a chunk, with `Content-Range: bytes start-end/total` |
 | `POST /objects/{oid}` | finalize a fully received partial, with `X-Total` |
+| `GET /refs` | read the refs document and its ETag |
+| `PUT /refs` | replace the refs document, guarded by `If-Match` |
 
 The `ETag` is the object id, quoted. A range answer is `206` with
 `Content-Range`; a range past the end is `416`. A complete upload is `201`; a
