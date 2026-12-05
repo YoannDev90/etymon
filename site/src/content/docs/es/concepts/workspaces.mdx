@@ -1,6 +1,6 @@
 ---
 title: "Espacios de trabajo"
-description: "Un directorio, una commit base y una superposición, por lo que muchos agentes pueden trabajar sin copiar el repositorio."
+description: "Un directorio, un commit base y una superposición, para que muchos agentes puedan trabajar sin copiar el repositorio."
 ---
 
 Un espacio de trabajo es un valor, no una copia del repositorio:
@@ -9,27 +9,20 @@ Un espacio de trabajo es un valor, no una copia del repositorio:
 workspace = (base commit, overlay, leases, sandbox spec)
 ```
 
-La superposición registra sólo las rutas que difieren de la base. un espacio de trabajo
-por lo tanto cuesta un pequeño archivo de estado en lugar de un pago completo, y varios
-los espacios de trabajo pueden compartir un repositorio sin la contabilidad `git worktree`
-necesidades.
+La superposición registra únicamente las rutas que difieren de la base. Por tanto, un espacio de trabajo cuesta un pequeño archivo de estado en lugar de un préstamo completo, y varios espacios de trabajo pueden compartir un mismo repositorio sin las necesidades de `git worktree` de la contabilidad.
 
-# # Crea uno
+## Crea uno
 
 ```sh
 mkdir ../feature
 etymon checkout feature ../feature
 ```
 
-`checkout` escribe la commit en el directorio, crea un marcador y registra
-el espacio de trabajo bajo `.etymon/workspaces/<id>/`. El objetivo debe estar ausente o
-vacío; pagar nunca destruye el trabajo.
+`checkout` escribe el commit en el directorio, crea un marcador y registra el espacio de trabajo bajo `.etymon/workspaces/<id>/`. El objetivo debe estar ausente o vacío; El pago nunca destruye el trabajo.
 
-El marcador le dice a `etymon` que este directorio es un espacio de trabajo y cuál
-repositorio al que pertenece. Un espacio de trabajo puede vivir fuera del repositorio; el marcador
-Entonces es la única manera de encontrarlo.
+El marcador `etymon` indica que este directorio es un espacio de trabajo y a qué repositorio pertenece. Un espacio de trabajo puede estar fuera del repositorio; El marcador es entonces la única forma de encontrarlo.
 
-# # Comprometerse de uno
+## Commit desde uno
 
 ```sh
 cd ../feature
@@ -37,45 +30,31 @@ etymon status
 etymon commit -m "Add the feature"
 ```
 
-`commit` registra la superposición, la dobla sobre la base, sella el compromiso y
-avanza la rama. El espacio de trabajo queda limpio después. Si la sucursal se mudó
-mientras estabas editando, el commit es rechazado: la base ya no es la punta, y
-doblar sobre la nueva punta sobrescribiría el trabajo de otra persona.
+`commit` registra la superposición, la pliega sobre la base, sella el commit y avanza la rama. El espacio de trabajo queda limpio después. Si la rama se movió mientras estabas editando, el commit se rechaza: la base ya no es la punta, y si se plegaba sobre la nueva tip, sobrescribiría el trabajo de otra persona.
 
-# # Superposición y lápidas
+## Capa y lápidas
 
-La superposición es un mapa de rutas modificadas hacia los blobs, con lápidas para los eliminados.
-caminos. Se persiste atómicamente. El árbol se pliega sólo en el momento del sellado, y
-Los marcadores de conflicto se representan sólo en el momento de la materialización. Un conflicto nunca llega
-el almacén de objetos.
+La superposición es un mapa de rutas cambiadas a masas, con lápidas para las rutas eliminadas. Se mantiene atómicamente. El árbol se pliega solo en el momento del sello, y los marcadores de conflicto solo se renderizan al materializarse. Un conflicto nunca llega al almacén de objetos.
 
-# # Caché de estadísticas
+## Caché de estadísticas
 
-Cada espacio de trabajo mantiene un archivo `stats` junto a su superposición. Registra tamaño, mtime
-e inodo para cada archivo materializado, incluido el caso "racily clean" donde un
-El mtime del archivo coincide con el de la instantánea. Sin él, `status` sería un refrito de todo
-árbol de trabajo en cada ejecución.
+Cada espacio de trabajo mantiene un archivo `stats` junto a su superposición. Registra tamaño, mtime e inode para cada archivo materializado, incluido el caso "racly clean" en el que el mtime de un archivo coincide con el de la instantánea. Sin él, `status` repetiría todo el árbol de trabajo en cada ejecución.
 
-Se confía en un sello sólo si los números del sistema de archivos aún coinciden y el archivo es
-más antiguo que el escaneo. El caché se escribe sin `fsync`, se lee con indulgencia y
-Nunca es un error perder.
+Un sello solo es de confianza si los números del sistema de archivos siguen coincidiendo y el archivo es más antiguo que el escaneo. La caché se escribe sin `fsync`, se lee con permisividad y nunca hay un error que perder.
 
-# # Servidores
+## Backends
 
 `checkout --backend` selecciona cómo se materializa el árbol base:
 
-| Servidor | Qué hace | Requisitos |
+| Backend | Qué hace | Requisitos |
 | --- | --- | --- |
-| `copy` | Copia o vincula cada archivo | Por defecto; funciona en todas partes |
-| `overlayfs` | Un árbol inferior por commit, un árbol superior vacío por espacio de trabajo | `CAP_SYS_ADMIN`; nunca implícito |
-| `btrfs` | Un subvolumen base por commit, una instantánea por espacio de trabajo | btrfs y la herramienta `btrfs`; nunca implícito |
+| `copy` | Copia o reenlaza cada archivo | Default; funciona en todas partes |
+| `overlayfs` | Un árbol inferior por cada commit, un árbol superior vacío por espacio de trabajo | `CAP_SYS_ADMIN`; nunca implícito |
+| `btrfs` | Un subvolumen base por commit, una instantánea por espacio de trabajo | BTRFS y la herramienta `btrfs`; nunca implícito |
 
-`ETYMON_WORKSPACE_BACKEND` establece el valor predeterminado. El backend de copia utiliza
-`copy_file_range` o reflinks cuando el sistema de archivos los admita. los dos
-Los backends de montaje de copia en escritura son opcionales porque necesitan privilegios de host o un
-sistema de archivos específico.
+`ETYMON_WORKSPACE_BACKEND` establece el valor predeterminado. El backend de copia utiliza `copy_file_range` o reflinks cuando el sistema de archivos los admite. Los dos backends de montaje con copia al escribir son opt-in porque necesitan privilegios de host o un sistema de archivos específico.
 
-# # Listar, eliminar, ejecutar
+## Listar, eliminar, ejecutar
 
 ```sh
 etymon workspace list
@@ -84,29 +63,18 @@ etymon workspace exec <id> -- cargo test
 etymon workspace exec <id> --timeout 60 --memory-mb 512 --procs 128 -- cargo test
 ```
 
-`workspace list` muestra cada espacio de trabajo con su base, sucursal, agente, último uso y
-ya sea activo o obsoleto. Un espacio de trabajo está obsoleto cuando su proceso o marcador está
-ido. `workspace remove` elimina sólo el marcador y el estado, nunca los archivos ni el
-objetos y rechaza un espacio de trabajo activo a menos que se proporcione `--force`.
+`workspace list` muestra cada espacio de trabajo con su base, rama, agente, último uso y si está activo o obsoleto. Un espacio de trabajo queda obsoleto cuando su proceso o marcador ha desaparecido. `workspace remove` elimina solo el marcador y el estado, nunca los archivos ni los objetos, y rechaza un espacio de trabajo activo a menos que se indique `--force`.
 
-`workspace exec` ejecuta un comando con la raíz del espacio de trabajo como directorio de trabajo
-y establece `ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE` y `ETYMON_BRANCH`.
-Propaga el estado de salida del niño. Es un corredor, no un sandbox: `--sandbox`
-delega a `bwrap`, y los indicadores de recursos requieren las instalaciones del host.
+`workspace exec` ejecuta un comando con la raíz del espacio de trabajo como directorio de trabajo y establece `ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE` y `ETYMON_BRANCH`. Propaga el estado de salida del hijo. Es un corredor, no un sandbox: `--sandbox` delegados para `bwrap`, y las banderas de recursos requieren las instalaciones anfitrionas.
 
-# # Límites
+## Límites
 
-`ETYMON_WORKSPACE_MAX` limita los espacios de trabajo activos por `ETYMON_AGENT` (64 por
-predeterminado). La cuota del espacio de trabajo por agente es independiente de la cuota del almacén de objetos.
-y el límite de entrada de registro.
+`ETYMON_WORKSPACE_MAX` limita los espacios de trabajo activos por `ETYMON_AGENT` (64 por defecto). La cuota del espacio de trabajo por agente es independiente de la cuota del almacén de objetos y del límite de entrada de registro.
 
-# # Espacios de trabajo anidadosEl escaneo de su padre omite un directorio que lleva un marcador. anidado
-Por lo tanto, los espacios de trabajo nunca se filtran en una commit principal, y el archivo de marcador en sí
-son metadatos en lugar de contenido.
+## Espacios de trabajo anidados
 
-# # Limpieza
+Un directorio que contiene un marcador es omitido por el escaneo de su padre. Por tanto, los espacios de trabajo anidados nunca se filtran en un commit padre, y el archivo marcador en sí es metadatos en lugar de contenido.
 
-`workspace remove` desmonta una superposición y luego elimina el estado. `etymon gc`
-mantiene la base de los árboles inferiores y los subvolúmenes base de btrfs en los que aún se encuentra un estado de espacio de trabajo
-hace referencia y recopila aquellos a los que no hace referencia nada. Los objetos mismos son
-conservados o recopilados según las reglas ordinarias de accesibilidad.
+## Limpieza
+
+`workspace remove` desmonta una superposición y luego elimina el estado. `etymon gc` mantiene los árboles base inferiores y los subvolúmenes base btrfs que un estado de espacio de trabajo sigue referenciando, y recopila los que nada hace referencia. Los objetos en sí se conservan o recogen según las reglas ordinarias de alcanzabilidad.

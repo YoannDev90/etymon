@@ -3,26 +3,22 @@ title: "Le journal des opérations"
 description: "L'enregistrement durable et ordonné des changements, des références et des époques de collection."
 ---
 
-Le journal des opérations est le seul état mutable partagé dans un dépôt. Les objets sont
-immuables et adressés par le contenu, donc n'importe quel processus peut les écrire. Les références ne sont pas un
-base de données séparée : il s’agit d’une projection du journal.
+Le journal des opérations est le seul état mutable partagé dans un dépôt. Les objets sont immuables et adressés par contenu, donc n'importe quel processus peut les écrire. Les références ne sont pas une base de données distincte : elles sont une projection du journal.
 
-# # Ce qui se passe dans le journal
+## Ce qui se passe dans le journal
 
-Le journal ne contient que ce qui doit survivre à un crash et être convenu :
+Le journal ne contient que ce qui doit survivre à un crash et être convenu :
 
 - `change.created`
 - `change.sealed`
 - `ref.updated`
-- les époques de collecte
+- époques de collecte
 
-Les baux, les espaces de travail et les écritures d’objets restent à l’écart. Un bail est éphémère et clôturé par
-l'époque du leader. Un espace de travail est une valeur locale. Un objet est déjà adressé par
-son contenu.
+Les baux, les espaces de travail et les écritures d’objets restent à l’écart. Un bail est éphémère et clôturé par l'époque leader. Un espace de travail est une valeur locale. Un objet est déjà adressé par son contenu.
 
-# # Entrées
+## Entrées
 
-Une entrée est un bloc d’en-tête suivi d’un corps :
+Une entrée est un bloc d’en-tête suivi d’un corps :
 
 ```text
 version: 3
@@ -36,53 +32,39 @@ ref.updated: refs/heads/main <old-oid> <new-oid>
 <optional body>
 ```
 
-Les opérations inconnues sont rejetées et non ignorées. Un lecteur n’ignore jamais en silence
-déclare qu'il ne comprend pas.
+Les opérations inconnues sont rejetées et non ignorées. Un lecteur n’ignore jamais silencieusement un état qu’il ne comprend pas.
 
-# # Lots atomiques
+## Lots atomiques
 
-Un commit est une entrée contenant `change.created`, `change.sealed` et
-`ref.updated` ensemble. Soit chaque opération prend effet, soit l’État est laissé
-intact. C'est ce qui fait un commit et le mouvement de référence qui le publie
-impossible d'être en désaccord.
+Un commit est une entrée regroupant `change.created`, `change.sealed` et `ref.updated`. Soit chaque opération prend effet, soit l’État reste intact. C'est ce qui rend impossible un commit et le mouvement de la référence qui le publie.
 
-Les mouvements de référence sont des comparaisons et des échanges : une mise à jour dont l'ancienne valeur ne correspond pas à la
-celui actuel est rejeté. L'intégration simultanée est sécurisée sans verrou.
+Les mouvements de référence sont des comparaisons et des échanges : une mise à jour dont l'ancienne valeur ne correspond pas à la valeur actuelle est rejetée. L'intégration simultanée est sécurisée sans verrou.
 
-# # Segments et sécurité en cas d'accident
+## Segments et sécurité en cas de collision
 
-Les segments sont des images de :
+Les segments sont des images de :
 
 ```text
 varint length || payload || 8-byte BLAKE3 checksum
 ```
 
-En ouvert, une queue déchirée est tronquée à la dernière bonne image. Un crash coûte tout au plus
-l'entrée en cours d'écriture. Un lecteur ne tronque que lorsqu'il peut prendre le segment
-se verrouille.
+En ouvert, une queue déchirée est tronquée à la dernière bonne image. Un crash coûte au maximum l'entrée en cours d'écriture. Un lecteur ne tronque que lorsqu'il peut prendre lui-même le verrou de segment.
 
-# # Un écrivain
+## Un écrivain
 
-`etyemond` conserve le verrou de segment pendant toute sa durée de vie. Clients qui ne trouvent aucun daemon
-prenez le verrou par ajout (`append_exclusive`). Cela donne le cas commun
-Writer et le cas sans daemon constituent une solution de repli sûre.
+`etyemond` conserve le verrou de segment pendant toute sa durée de vie. Les clients qui ne trouvent aucun daemon prennent le verrou par ajout (`append_exclusive`). Cela donne au cas courant un seul écrivain et au cas sans daemon une solution de repli sûre.
 
-`etymon commit --offline` écrit dans la boîte d'envoi au lieu d'ajouter. `etymon sync`
-envoie les entrées en file d'attente via un daemon.
+`etymon commit --offline` écrit dans la boîte d'envoi au lieu d'ajouter. `etymon sync` envoie les entrées en file d'attente via un daemon.
 
-# # Instantanés
+## Instantanés
 
-`etymon snapshot` écrit un instantané durable de l'état du journal et compacte le
-journal des opérations. Un instantané est lui-même adressé au contenu ; le journal peut être relu
-de là. `fsck` vérifie que la projection et les entrées concordent.
+`etymon snapshot` écrit un instantané durable de l'état du journal et compacte le journal des opérations. Un instantané est lui-même adressé au contenu ; le journal peut être relu à partir de celui-ci. `fsck` vérifie que la projection et les entrées concordent.
 
-# # Les références sont une projection
+## Les références sont une projection
 
-`refs/heads/main`, `refs/tags/v0.2.0` et `HEAD` sont calculés en rejouant le
-journal. `etymon reflog` affiche le même historique le plus récent en premier. Rien n'écrit une référence
-fichier indépendamment d’une entrée.
+`refs/heads/main`, `refs/tags/v0.2.0` et `HEAD` sont calculés en rejouant le journal. `etymon reflog` affiche le même historique le plus récent en premier. Rien n'écrit un fichier ref indépendamment d'une entrée.
 
-# # Inspection du journal
+## Inspection du journal
 
 ```sh
 etymon log --limit 20
@@ -91,5 +73,4 @@ etymon reflog main
 etymon snapshot
 ```
 
-`log` parcourt les validations de `HEAD` ; `reflog` marche les mouvements de référence. Ils répondent différemment
-questions : "quelle est l'histoire ?" et "Comment ce nom est-il arrivé ici ?".
+`log` parcourt les commits de `HEAD` ; `reflog` marche les mouvements de référence. Ils répondent à différentes questions : « quelle est l'histoire ? et "Comment ce nom est-il arrivé ici ?".

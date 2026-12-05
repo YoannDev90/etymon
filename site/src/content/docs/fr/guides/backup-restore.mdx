@@ -3,33 +3,27 @@ title: "Sauvegarder, restaurer et vérifier"
 description: "Copiez l'état durable d'un dépôt avec un manifeste vérifié, puis restaurez-le dans un répertoire vide."
 ---
 
-Une sauvegarde est une copie vérifiée de l'état durable d'un dépôt :
+Une sauvegarde est une copie vérifiée de l'état durable d'un dépôt :
 
 - `repo`, `HEAD`, `ready` et le side-car du pont Git ;
 - `objects/`, `dicts/`, `log/` et `outbox/`.
 
-Les espaces de travail, caches, sockets et fichiers de verrouillage sont exclus : ils sont reconstructibles,
-processus local ou transitoire. La sauvegarde contient un dépôt, pas une collection.
+Les espaces de travail, les caches, les sockets et les fichiers de verrouillage sont exclus : ils sont reconstruisibles, locaux au processus ou temporaires. La sauvegarde contient un seul dépôt, et non une collection.
 
-# # Sauvegarde
+## Retour en arrière
 
 ```sh
 etymon backup /backups/etymon-2026-12-05
 etymon backup --stop-daemon /backups/etymon-point-in-time
 ```
 
-`backup` refuse une cible non vide. Il faut la garde de collection partagée, donc un
-Le `etymon gc` simultané ne peut pas supprimer un objet pendant sa copie. Chaque fichier va
-via un hachage BLAKE3 et le `manifest` est écrit en dernier.
+`backup` refuse une cible non vide. Il prend la protection de la collection partagée, de sorte qu’un `etymon gc` concurrent ne peut pas supprimer un objet pendant qu’il est copié. Chaque fichier passe par une fonction de hachage BLAKE3 et le `manifest` est écrit en dernier.
 
-L'ordre est les références, la boîte d'envoi, le journal, les objets, les dictionnaires. Un écrivain en direct peut ajouter
-entrées que la sauvegarde ne voit pas, mais ne peut pas faire d'un nom d'entrée copié un nom manquant
-objet. Une sauvegarde en direct est donc un préfixe valide, pas un instantané d'un instant.
+L’ordre est le suivant : références, boîte d’envoi, journal, objets, dictionnaires. Un écrivain actif peut ajouter des entrées que la sauvegarde ne voit pas, mais il ne peut pas faire d’un nom d’entrée copié un objet manquant. Une sauvegarde en direct est donc un préfixe valide, et non un instantané d’un moment donné.
 
-`--stop-daemon` arrête d'aarête le daemon local, ce qui donne un instant précis
-sauvegarde. Le daemon reste arrêté ; redémarrez-le une fois la sauvegarde terminée.
+`--stop-daemon` arrête d'abord le daemon local, ce qui permet d'obtenir une sauvegarde ponctuelle stricte. Le daemon reste arrêté ; redémarrez-le une fois la sauvegarde terminée.
 
-# # Manifeste
+## manifeste
 
 ```text
 etymon-backup: 1
@@ -42,36 +36,29 @@ digest: <BLAKE3 of the body>
 ...
 ```
 
-Le `digest` couvre le corps, pas l'en-tête. Une restauration vérifie le résumé du manifeste,
-chaque résumé et longueur de fichier, le nombre d'entrées et le nombre d'octets.
+`digest` couvre le corps, et non l’en-tête. Une restauration vérifie le condensé du manifeste, le condensé et la longueur de chaque fichier, le nombre d’entrées et le nombre d’octets.
 
-# # Restaurer
+## Restaurer
 
 ```sh
 mkdir /restored
 etymon restore /backups/etymon-2026-12-05 /restored
 ```
 
-Le `.etymon` de la cible doit être absent ou vide. La restauration vérifie tout avant
-il crée `.etymon` ; une sauvegarde falsifiée échoue sans laisser de fichier restauré
-dépôt.
+Le `.etymon` de la cible doit être absent ou vide. La restauration vérifie tout avant de créer `.etymon` ; une sauvegarde altérée échoue sans laisser de dépôt restauré.
 
-Une fois les fichiers en place, la restauration exécute `fsck` et génère des rapports `fsck clean`. Utiliser
-`--no-verify` uniquement lorsque l'appelant vérifiera plus tard ; un fsck échoué est signalé comme
-une restauration échouée, bien que le `.etymon` restauré soit conservé pour inspection.
+Une fois les fichiers en place, la restauration exécute `fsck` et génère les rapports `fsck clean`. N’utilisez `--no-verify` que si l’appelant doit effectuer une vérification ultérieure ; un échec de fsck est signalé comme un échec de restauration, bien que le `.etymon` restauré soit conservé pour inspection.
 
-# # Ce qui n'est pas dans la sauvegarde
+## Ce qui n'est pas inclus dans la sauvegarde
 
-- les espaces de travail et leurs superpositions ;
+- les espaces de travail et leurs superpositions ;
 - `.etymon/index` et `stats` par espace de travail ;
-- les sockets et les fichiers de verrouillage ;
-- le compteur `store-bytes` et sa serrure.
+- sockets et fichiers de verrouillage ;
+- le compteur `store-bytes` et son verrou.
 
-Le compteur et la serrure sont des caches, non durables : ils sont reconstruits au prochain
-écrire en cas d'absence. Une restauration est un moment précis et non un remplacement du
-journal des opérations. Un agent doit recréer ses espaces de travail à partir du dépôt restauré.
+Le compteur et le verrou sont des caches, et non un état durable : ils sont reconstruits lors de l’écriture suivante lorsqu’ils sont absents. Une restauration est un point dans le temps, et non un remplacement du journal des opérations. Un agent doit recréer ses espaces de travail à partir du dépôt restauré.
 
-# # Une routine sécuritaire
+## Une routine sûre
 
 ```sh
 # Nightly, with a quiescent daemon
@@ -84,27 +71,21 @@ cd /tmp/etymon-restore
 etymon fsck
 ```
 
-# # Sauvegarde en direct ou sauvegarde arrêtée
+## Sauvegarde en direct ou sauvegarde arrêtée
 
-| Mode | Cohérence | Daemon |
+| Mode | Constance | Démon |
 | --- | --- | --- |
-| `backup TARGET` | préfixe valide ; un rédacteur simultané peut ajouter des entrées manquantes à la sauvegarde | reste en marche |
-| `backup --stop-daemon TARGET` | moment précis | arrêté avant la copie ; recommencez ensuite |
+| `backup TARGET` | préfixe valide ; un auteur simultané peut ajouter des entrées que la sauvegarde omet | continue de fonctionner |
+| `backup --stop-daemon TARGET` | POINT DANS LE TEMPS | arrêtée avant la copie ; redémarrez-la ensuite |
 
-Utilisez le mode direct lorsque la fenêtre de sauvegarde compte plus que le moment précis
-cohérence. Utiliser `--stop-daemon` avant une release, une migration ou toute opération
-où "l'état à cet instant" est l'exigence.
+Utilisez le mode live lorsque la fenêtre de sauvegarde est plus importante que la cohérence exacte à un instant donné. Utilisez `--stop-daemon` avant une mise en production, une migration ou toute opération pour laquelle « l’état à cet instant » est requis.
 
-# # Modes de défaillance
+## Modes de défaillance
 
-* *La cible n'est pas vide.** `backup` et `restore` refusent plutôt que fusionnent.
+**La cible n’est pas vide.** `backup` et `restore` refusent plutôt que de fusionner.
 
-* *Le manifeste n'est pas vérifié.** La sauvegarde est corrompue ou a été modifiée. Restaurer
-ne crée rien.
+**Le manifeste n’est pas vérifié.** La sauvegarde est corrompue ou a été modifiée. La restauration ne crée rien.
 
-* *`fsck` échoue après la restauration.** Les fichiers sont en place et conservés pour inspection.
-La sauvegarde a été vérifiée, donc l'échec est un bug du dépôt ; garder le restauré
-répertoire et le manifeste.
+**`fsck` échoue après la restauration.** Les fichiers sont en place et conservés pour inspection. La sauvegarde a été vérifiée, l’échec est donc dû à un bug du dépôt ; conservez le répertoire restauré et le manifeste.
 
-* *Un espace de travail est manquant.** Les espaces de travail ne sont intentionnellement pas sauvegardés. Recréer
-eux avec `etymon checkout` des références restaurées.
+**Un espace de travail est manquant.** Les espaces de travail ne sont intentionnellement pas sauvegardés. Recréez-les avec `etymon checkout` à partir des références restaurées.

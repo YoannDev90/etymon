@@ -1,20 +1,15 @@
 ---
 title: "安装"
-description: "获取 etymon 和 etyemon 二进制文件，验证版本，并检查工具链。"
+description: "获取 etymon 和 etyemond 的二进制文件，验证发布，并检查工具链。"
 ---
 
-# # 支持的平台
+## 支持的平台
 
-发布工作流程当前构建 Linux x86-64 存档。守护进程和 
- 工作区后端使用 Linux 设施：Unix 套接字、`inotify`、`btrfs`
- 子卷和 `overlayfs`。其他 Unix 系统可以构建客户端，但不承诺 
- 守护进程和写时复制后端。
+当前发布流程构建的是 Linux x86-64 的归档。守护进程和工作区后端使用 Linux 功能：Unix 套接字、`inotify`、`btrfs`子卷和 `overlayfs`。其他 Unix 系统可以构建客户端，但守护进程和写时复制后端并未被保证。
 
-支持的最低 Rust 版本是 **1.89**。这是 
-MSRV CI 作业使用的版本，也是首先提供文件锁定 API 和 
-let-chains 仓库使用的版本。
+最低支持的 Rust 版本是 **1.89****。这是 MSRV CI 作业所使用的版本，也是最早提供文件锁 API 和仓库所用链链的版本。
 
-# # 下载版本
+## 下载发布版本
 
 ```sh
 mkdir -p ~/bin
@@ -27,7 +22,7 @@ install -m 0755 etymon-v0.2.0-linux-x86_64/etymon ~/bin/etymon
 install -m 0755 etymon-v0.2.0-linux-x86_64/etyemond ~/bin/etyemond
 ```
 
-检查这两个二进制文件：
+请查看两个二进制文件：
 
 ```console
 $ etymon --version
@@ -36,11 +31,9 @@ $ etyemond --version
 etyemond 0.2.0
 ```
 
-该存档还包含 `README.md`、`CHANGELOG.md`、`LICENSE` 和 
- 发行说明。如果您将二进制文件安装在 
-shared 的某个地方，请保留校验和文件；这是将存档与版本联系起来的唯一东西。
+该档案还包含`README.md`、`CHANGELOG.md`、`LICENSE`以及发行说明。如果你在共享的地方安装了二进制文件，请保留校验和文件;它是唯一将档案与该版本绑定的东西。
 
-# # 从源代码构建
+## 从源头构建
 
 ```sh
 git clone https://github.com/YoannDev90/etymon
@@ -49,41 +42,35 @@ cargo build --release --locked
 ./target/release/etymon --version
 ```
 
-工作区使用 Rust 版本 2024 和 `rust-version = "1.89"`。如果使用
-`rustup`:
+工作区使用 Rust 2024 版和 `rust-version = "1.89"`。如果你使用`rustup`：
 
 ```sh
 rustup toolchain install 1.89
 cargo +1.89 build --release --locked
 ```
 
-`mise.toml`列出了维护者使用的工具，但是一个简单的`rustup`
-工具链就足够了。`unsafe` 在工作区范围内被拒绝；唯一的例外是 
- CLI 的 `SIGPIPE` 恢复，标有 `allow` 和注释。
+`mise.toml`列出了维护者使用的工具，但一个简单的`rustup`工具链就足够了。`unsafe`在整个工作区范围内被拒绝;唯一的例外是 CLI 的 `SIGPIPE` 恢复，标注为 `allow` 和注释。
 
-# # 二进制文件查找的位置 
+## 二进制的视角
 
-`etymon` 通过从当前目录向上查找仓库并 
- 查找 `.etymon/repo`。工作区可以存在于其仓库之外；
- 工作区标记是找到它的唯一方法。
+`etymon`通过从当前目录向上移动并查找`.etymon/repo`来找到该仓库。工作区可以存在于其仓库之外;此时，工作区标记是找到它的唯一途径。
 
-守护进程套接字是：
+守护进程插槽为：
 
 ```text
 <repo>/.etymon/etyemond.sock
 ```
 
-# # Shell 完成
+## 壳完备
 
-CLI 尚未提供完成脚本。`etymon <command> --help` 和
-`etymon help` 为参考。学习时有用的 shell 别名：
+CLI 目前还不会发布完成脚本。`etymon <command> --help`和`etymon help`是引用。学习时的实用shell别名：
 
 ```sh
 alias em='etymon'
 alias ems='etymon status'
 ```
 
-# # 首先检查新仓库上的 
+## 初步检查
 
 ```sh
 etymon --help
@@ -93,15 +80,11 @@ etymon status
 etymon fsck
 ```
 
-`fsck` 应该不会报告任何错误。如果是，则保留 
- 仓库和输出；这是一个错误报告，其中包含 
- 重现它所需的一切。
+`fsck`新仓库时应不会报告任何错误。如果有，保留仓库和输出;这是一份包含重现该错误所需的所有内容的错误报告。
 
-# # 升级
+## 升级
 
-将两个二进制文件一起替换。`etymon` 和 `etyemond` 使用相同的控制 
- 协议，并且版本相同。升级前应停止从旧版本运行的守护进程 
-：
+将两个二进制文件一起替换。`etymon`和`etyemond`使用相同的控制协议，并同步进行版本管理。在升级之前，应停止运行旧版本的守护进程：
 
 ```sh
 etymon daemon --stop
@@ -113,6 +96,4 @@ etymon daemon --stop
 etymon fsck
 ```
 
-磁盘格式的版本独立于软件包版本。
-当前标头是格式 3。用兼容的解码器打开由旧格式编写的仓库
-；`repack` 用当前格式重写对象。
+磁盘上格式的版本与包版本独立。当前的头部格式为3。使用兼容的解码器打开由较旧格式编写的仓库;`repack` 会用当前格式重写对象。

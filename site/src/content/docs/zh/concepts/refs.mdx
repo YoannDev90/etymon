@@ -1,12 +1,11 @@
 ---
 title: "分支和引用"
-description: "如何表示分支、标签、HEAD、reflog 和就绪列表。"
+description: "分支、标签、HEAD、reflog 和 ready 列表的表示方式。"
 ---
 
-A ref 是对象的名称。分支和标签位于 `refs/` 下；`HEAD` 是命名当前分支或分离提交的 
- 符号引用。
+ref 是对象的名称。枝条和标签都位于`refs/`下;`HEAD` 是一个符号引用，用于命名当前分支或分离提交。
 
-# # 分支
+## 分行
 
 ```sh
 etymon branch                  # list
@@ -15,62 +14,48 @@ etymon branch feature <oid>    # create at a commit
 etymon branch --contains <oid> # list branches that contain a commit
 ```
 
-`branch NAME START` 对于同一目标是幂等的。请求不同的 
- 目标会被拒绝，而不是默默地移动参考。要移动分支，请进行 
- 提交；日志记录比较和交换。
+`branch NAME START`对同一目标都是幂等的。请求换个目标会被拒绝，而不是默默地移动引用。要移动分支，请提交;日志记录了比较与交换。
 
-# # HEAD
+## 头部
 
-`HEAD` 存储为符号引用，例如 `ref: refs/heads/main`。A
-detached `HEAD` 存储对象标识符。`etymon checkout` 将 
- 提交具体化到目录中并创建工作区；它不会移动 
- 仓库中的 `HEAD`。
+`HEAD` 作为符号引用存储，例如 `ref: refs/heads/main`。分离`HEAD`存储对象标识符。`etymon checkout` 将提交实体化到目录中并创建一个工作区;它不会在仓库中移动`HEAD`。
 
-# # 标签
+## 标签
 
-A 轻量级标签是 `refs/tags/` 下的引用。带注释的标签是指向另一个对象的标签对象
-。Git 桥保留了两者。
+轻量级标签指引用低于`refs/tags/`。带注释的标签是一个指向另一个对象的标签对象。吉特桥保存了这两者。
 
-# # Reflog
+## Reflog
 
 ```sh
 etymon reflog
 etymon reflog main
 ```
 
-Reflog 是 `ref.updated` 条目的投影，​​最新的在前。即使在分支移动后，它也可以保持 a
-commit 可以用于收集目的。它不是一个可以从日志中漂移的 
- 单独的仅附加文件。
+relog是`ref.updated`条目的预测，最新排在前。即使分支迁移后，它仍保持提交可达以便收集。它并不是一个单独的只追加文件，不会从日志中漂移。
 
-# # 就绪分支
+## 现成的分支
 
-`.etymon/ready` 持有审阅者标记为就绪的分支：
+`.etymon/ready`显示了评审标记为“准备好”的分支：
 
 ```text
 <commit-hex> <branch> [blocked]
 ```
 
-提交被记录，而不仅仅是名称，因为批准是关于变更。
-A 标记后移动的分支不再被批准。`blocked` 记录 
- 合并已停止。
+提交内容被记录，而不仅仅是名称，因为审批涉及变更。标记后再移动的分支将不再获批。`blocked`记录到合并在该处停止。
 
-`etymon approve <branch>` 添加一个条目。`etymon approve --drop <branch>` 删除 
-it。`etymon integrate --all` 按顺序消耗列表，在每次 
- 合并后重写它，并标记它停止的条目。不解析的行将被跳过：
-该文件是审阅者留给自己的注释。
+`etymon approve <branch>`会添加一条条目。`etymon approve --drop <branch>`把它拿掉了。`etymon integrate --all`按顺序读取列表，每次合并后重写列表，并标记该列表停在的条目。不解析的一行会被跳过：该文件是审阅者为自己留下的备注。
 
 ## 内部引用
 
-`refs/etymon/*`是收集器使用的集合引用。它们不会导出到 Git。`fsck` 将它们视为根；`gc` 保留其到达的内容。
+`refs/etymon/*`是收集器使用的收集引用。它们不会导出到 Git。`fsck`把它们当作根来对待;`gc`会保留他们到达的一切。
 
-# # 查找修订版
+## 寻找版本
 
 大多数命令接受：
 
 - `HEAD`;
-- 分支名称，解析为 `refs/heads/<name>`;
+- 分支名称，解析为`refs/heads/<name>`;
 - 标签名称，解析为`refs/tags/<name>`;
-- 完整的 64 字符对象标识符。
+- 完整的 64 个字符对象标识符。
 
-Ancestry 语法（例如 `HEAD~1`）未实现。使用 `etymon log` 查找 
- 父标识符，然后显式传递它。
+诸如 `HEAD~1` 这样的 Ancestry 语法未被实现。使用 `etymon log` 查找父标识符，然后显式传递它。

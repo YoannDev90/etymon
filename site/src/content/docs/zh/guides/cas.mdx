@@ -1,13 +1,11 @@
 ---
 title: "内容寻址存储"
-description: "通过 HTTP 提供、获取和发布不可变对象。"
+description: "通过 HTTP 服务、获取和发布不可变对象。"
 ---
 
-对象平面在存储之间移动不可变对象。它故意
-小：基于 TCP 的 HTTP/1.1，每个 URL 一个对象，没有会话。每个对象在写入之前都会根据 URL 中的标识符进行 
- 验证。
+对象平面用于在存储之间移动不可变的对象。它刻意设计得很小：通过 TCP 使用 HTTP/1.1，每个 URL 一个对象，没有会话。每个对象在写入之前都会与 URL 中的标识符进行核对。
 
-# # 为商店提供服务
+## 服务仓库
 
 ```sh
 etymon cas serve
@@ -15,78 +13,61 @@ etymon cas serve --listen 127.0.0.1:8080
 etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080
 ```
 
-`--listen` 默认为 `127.0.0.1:0`，它选择临时端口。`--root`
-默认为仓库的`.etymon`目录。服务器打印地址它
-bound。
+`--listen`默认为`127.0.0.1:0`，选择一个临时端口。`--root`默认仓库的`.etymon`目录。服务器会打印它绑定的地址。
 
-A 存储根有两个目录：
+存储根目录有两个目录：
 
 ```text
 objects/    the object database, two-hex fanout
 partials/   interrupted uploads, keyed by object id
 ```
 
-A 部分文件仅暂存：在正确散列
-之前，它永远不会作为对象可见。部分上传尚未进行垃圾回收。
+部分文件仅处于暂存状态：在正确哈希之前，它永远不会作为对象显示。部分上传目前还不会被垃圾回收。
 
-# # 获取对象
+## 获取对象
 
 ```sh
 etymon cas fetch <oid> --server 127.0.0.1:8080
 etymon cas fetch <oid> --server host:443 --tls-ca ca.pem --tls-server-name host
 ```
 
-`--root` 选择本地存储。`--tls-ca` 固定服务器证书，
- 需要 `--tls-server-name`。在将 
- 写入本地存储之前，将根据其标识符验证该对象。
+`--root`选择本地商店。`--tls-ca`对服务器证书进行固定，并要求`--tls-server-name`。对象在写入本地存储之前，会先与其标识符进行验证。
 
-# # 发布对象
+## 发布对象
 
 ```sh
 etymon cas publish <oid> --server 127.0.0.1:8080
 ```
 
-该对象必须已存在于本地存储中。服务器在接受对象之前验证
-。
+该对象必须已经存在于本地存储中。服务器在接受对象之前会对该对象进行验证。
 
-# # 协议
+## 协议
 
-|方法|含义|
-| ---| ---|
-| `GET /objects/{oid}` |使用 `Range: bytes=start-end` |
-| 获取对象或字节范围`HEAD /objects/{oid}` |长度为 200，或 `X-Partial-Length` |
-| 为 404 `PUT /objects/{oid}` |发布一个完整的对象 |
-| `PATCH /objects/{oid}` |附加一个块，带有 `Content-Range: bytes start-end/total` |
-| `POST /objects/{oid}` |最终确定完全接收的部分，其中 `X-Total` |
+|方法 |含义 |
+|--- |--- |
+|`GET /objects/{oid}` |获取对象，或带有 `Range: bytes=start-end` | 的字节范围
+|`HEAD /objects/{oid}` |200 是长度，404 是 `X-Partial-Length` |
+|`PUT /objects/{oid}` |发布一个完整对象 |
+|`PATCH /objects/{oid}` |添加一个块，并附`Content-Range: bytes start-end/total` |
+|`POST /objects/{oid}` |完成一份完全收到的部分申请，`X-Total` |
 
-`ETag` 是引用的对象标识符。范围答案是 `206` 和 
-`Content-Range`；超出末尾的范围是 `416`。完整上传的是`201`；a
-部分上传为`202`和`X-Received`。错误偏移处的块是 `409`
- 和 `X-Expected-Offset`，这是客户端修复丢失响应的方式。
+`ETag`是引号中的对象标识符。范围的答案是`206` `Content-Range`;超出终点的范围为`416`。完整上传`201`;部分上传`202` `X-Received`。错误偏移的块会用`X-Expected-Offset` `409`，这也是客户端修复丢失响应的方式。
 
-# # Integrity
+## 完整性
 
-A put 解码对象、散列类型、长度和有效负载，并重新编码 
- 有效负载以检查规范形式。在创建对象文件之前，不匹配、格式错误的对象和 
- 非规范对象将被拒绝。最后一个 chunk
-经过同样的方式验证后，被重命名为`objects/`；失败的
-验证会删除部分文件，而不是留下有毒的上传。
+一个 put 对对象进行解码，对类型、长度和负载进行哈希，然后重新编码负载以检查规范形式。在创建对象文件之前，不匹配、格式错误的对象和非规范对象都会被拒绝。最后一个区块在重命名为`objects/`之前也要以同样的方式进行验证;验证失败会删除部分文件，而不是留下中毒上传。
 
-仅在对象目录同步后才会发送答案。部分 
-chunk 在其 `202` 之前同步，因此重试可以信任服务器 
- 报告的偏移量。客户最多等待五分钟才能得到答复；写入有 
- 两分钟套接字超时。
+只有在对象目录同步后才会发送该回答。部分块在`202`之前会同步，因此重试时可以信任服务器报告的偏移量。客户等待答案最多五分钟;写入有两分钟的套接字超时。
 
-限制为每个对象 1 GiB 和每个请求正文 64 MiB。较大的对象必须使用 `PATCH` 块发布。
+每个对象的限制为 1 GiB，每个请求体 64 MiB。必须发布一个更大的对象，包含`PATCH`块。
 
-# # 身份验证
+## 认证
 
-`etymon cas serve` 在设置 `ETYMON_AUTH_SECRET` 时接受不记名令牌。来自 `etymon token` 的代币 
- 携带 `read` 或 `append`：
+`etymon cas serve`在设置`ETYMON_AUTH_SECRET`时接受持有者令牌。`etymon token`的标记可携带`read`或`append`：
 
-- `GET` 和 `HEAD` 需要 `read`；
-- `PUT`、`PATCH` 和 `POST` 需要`append`（或`admin`）；
-- 客户端读取`ETYMON_TOKEN`.
+- `GET`和`HEAD`需要`read`;
+- `PUT`、`PATCH`和`POST`需要 `append`（或`admin`）;
+- 客户读`ETYMON_TOKEN`。
 
 ```sh
 export ETYMON_AUTH_SECRET='...'
@@ -94,18 +75,13 @@ export ETYMON_TOKEN="$(etymon token --principal agent-7 --scope read --scope app
 etymon cas serve --listen 127.0.0.1:8080
 ```
 
-没有秘密，服务器是开放的，这就是环回开发和测试
-使用的。对象平面使用普通 HTTP；在
-将其暴露在可信网络之外之前，将其放在 TLS 终止符后面。
+没有密钥时，服务器是开放的，这正是环回开发和测试所使用的。对象平面直接输出 HTTP;先把它放在 TLS 终端后面，再把它暴露在可信网络之外。
 
 ## 速率限制
 
-`ETYMON_CAS_RATE_LIMIT`限制每个主体每秒的对象平面请求，在
-固定的一秒窗口中。归零或未设置无限制；无效值会停止 
- 服务器。密钥是不记名令牌的主体，或者当服务器
-没有权限时为`anonymous`。超出限制的请求在不触及存储的情况下获取 `429`。
+`ETYMON_CAS_RATE_LIMIT`在固定的一秒窗口内，限制每个主体每秒的对象平面请求次数。零或未定值是无限的;无效值会停止服务器。密钥是持有方令牌的主体，或者当服务器没有权限时`anonymous`密钥。超额请求在不涉及商店的情况下被`429`。
 
-# # 示例：移动一个对象
+## 示例：移动一个对象
 
 ```sh
 # On the source repository
@@ -120,7 +96,7 @@ etymon cas fetch <oid> --server 127.0.0.1:8080
 etymon cat-file <oid> --pretty
 ```
 
-# # 示例：共享只读缓存
+## 示例：共享只读缓存
 
 ```sh
 # A server with a large store
@@ -130,4 +106,4 @@ etymon cas serve --root /srv/etymon-cache --listen 0.0.0.0:8080
 etymon cas fetch <oid> --server cache.internal:8080
 ```
 
-平面没有会话，也没有协商：对象要么存在且正确，要么不存在。这就是缓存可以安全共享的原因。
+这个位面没有会话，也没有协商：一个对象要么存在且正确，要么不存在。这正是让宝藏安全分享的原因。

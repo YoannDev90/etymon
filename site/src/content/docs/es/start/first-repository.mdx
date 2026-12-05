@@ -1,12 +1,11 @@
 ---
 title: "Tu primer repositorio"
-description: "Cree un repositorio, confirme un archivo, inspeccione el registro y abra un espacio de trabajo."
+description: "Crea un repositorio, crea un commit de un archivo, inspecciona el registro y abre un espacio de trabajo."
 ---
 
-Esta página es una primera sesión completa. Cada comando se ejecuta desde el directorio.
-que contiene los archivos que desea rastrear.
+Esta página es una sesión inicial completa. Cada comando se ejecuta desde el directorio que contiene los archivos que desea rastrear.
 
-# # Crea el repositorio
+## Crear el repositorio
 
 ```sh
 mkdir hello-etymon
@@ -14,8 +13,7 @@ cd hello-etymon
 etymon init
 ```
 
-`init` escribe `.etymon/` con un encabezado de repositorio, un almacén de objetos vacío y un
-inicial `HEAD`. No crea un compromiso.
+`init` escribe `.etymon/` con un encabezado de repositorio, un almacén de objetos vacío y una `HEAD` inicial. No crea un commit.
 
 ```console
 $ ls -la .etymon
@@ -24,10 +22,9 @@ objects/
 repo
 ```
 
-`HEAD` es una referencia simbólica. Hasta el primer compromiso apunta a la rama.
-nombre `main`, que aún no tiene objeto.
+`HEAD` es una referencia simbólica. Hasta el primer commit, apunta al nombre de la rama `main`, que aún no tiene objeto.
 
-# # Escribe algo
+## Escribe algo
 
 ```sh
 cat > lib.rs <<'RS'
@@ -41,22 +38,20 @@ pub fn double(value: u64) -> u64 {
 RS
 ```
 
-`status` compara el directorio de trabajo con la sugerencia de rama. En un nuevo repositorio
-la sugerencia está vacía, por lo que cada archivo es nuevo:
+`status` compara el directorio de trabajo con la punta de la rama. En un repositorio nuevo la punta está vacía, así que cada archivo es nuevo:
 
 ```console
 $ etymon status
 A lib.rs
 ```
 
-# # Comprometerse
+## Crear un commit
 
 ```sh
 etymon commit -m "Add add and double"
 ```
 
-Una commit es una entrada de registro que contiene `change.created`, `change.sealed` y
-`ref.updated`. El compromiso y el movimiento del árbitro que lo publica no pueden estar en desacuerdo.
+Un commit es una entrada de registro que contiene `change.created`, `change.sealed` y `ref.updated`. El commit y el movimiento de la referencia que lo publica no pueden estar en desacuerdo.
 
 ```console
 $ etymon log --limit 1
@@ -66,11 +61,9 @@ Author: you <you@example.com> 1760000000 +0000
     Add add and double
 ```
 
-El identificador es BLAKE3 sobre los bytes de commit canónicos. No es un SHA-1 o
-Identificador Git SHA-256. El puente Git mantiene el identificador Git original cuando
-Historial de imports.
+El identificador es BLAKE3 sobre los bytes de commit canónicos. No es un identificador Git SHA-1 ni SHA-256. El puente Git conserva el identificador Git original cuando importa el historial.
 
-# # Cambiar un archivo
+## Cambiar un archivo
 
 ```sh
 cat >> lib.rs <<'RS'
@@ -83,10 +76,9 @@ etymon status
 etymon commit -m "Add triple"
 ```
 
-`status` muestra la ruta modificada. Una segunda commit que toca un archivo.
-reescribe un archivo y reutiliza cada subárbol sin cambios por identificador.
+`status` muestra la ruta como modificada. Un segundo commit que toca un archivo reescribe un archivo y reutiliza cada subárbol por identificador sin cambios.
 
-# # Leer el registro
+## Lee el registro
 
 ```sh
 etymon log
@@ -94,24 +86,20 @@ etymon log --limit 2
 etymon log --json
 ```
 
-`log` aleja a los padres de `HEAD` de forma predeterminada. `--limit 0` significa sin límite, lo cual es
-también el predeterminado. `--json` emite la envolvente versionada descrita en
-[Salida JSON](/etymon/es/reference/json/).
+`log` saca a los padres de `HEAD` por defecto. `--limit 0` significa sin límite, que también es el valor por defecto. `--json` emite la envolvente versionada descrita en [salida JSON](/etymon/es/reference/json/).
 
-# # Crea una rama
+## Crear una rama
 
 ```sh
 etymon branch feature
 etymon branch
 ```
 
-`branch feature` comienza en el compromiso que sigue a `HEAD`. Es idempotente: preguntar
-nuevamente para el mismo objetivo tiene éxito, se rechaza pedir un objetivo diferente
-en lugar de mover silenciosamente al árbitro.
+`branch feature` comienza en el commit `HEAD` sigue. Es idempotente: pedir de nuevo el mismo objetivo tiene éxito, pedir otro objetivo diferente se rechaza en lugar de mover silenciosamente al referencia.
 
-# # Abrir un espacio de trabajo
+## Abrir un espacio de trabajo
 
-`checkout` escribe una commit en un directorio. El objetivo debe estar ausente o vacío.
+`checkout` escribe un commit en un directorio. El objetivo debe estar ausente o vacío.
 
 ```sh
 mkdir ../hello-feature
@@ -120,9 +108,7 @@ cd ../hello-feature
 etymon status
 ```
 
-El nuevo directorio lleva un marcador de espacio de trabajo. `commit` desde su interior registra un
-superposición, lo dobla sobre la base, sella el compromiso y avanza la rama. el
-El espacio de trabajo vuelve a estar limpio después de la commit.
+El nuevo directorio lleva un marcador de espacio de trabajo. `commit` desde dentro graba una superposición, la pliega sobre la base, sella el commit y avanza la rama. El espacio de trabajo vuelve a quedar limpio tras el commit.
 
 ```sh
 cat > notes.md <<'MD'
@@ -132,7 +118,7 @@ etymon commit -m "Add notes"
 etymon log --limit 1
 ```
 
-# # Pregunta al código qué contiene
+## Pregunta al código qué contiene
 
 ```sh
 etymon symbols lib.rs
@@ -143,25 +129,18 @@ etymon map HEAD --html map.html
 xdg-open map.html
 ```
 
-`symbols` lee un archivo. `callers` y `impact` leen el grafo en una revisión.
-`map` exporta el grafo completo; `--html` escribe una página independiente con búsqueda,
-filtros y un panel de detalles.
+`symbols` lee un archivo. `callers` y `impact` leen el grafo en una revisión. `map` exporta el grafo completo; `--html` escribe una página autónoma con búsqueda, filtros y un panel de detalles.
 
-# # Verificar el repositorio
+## Verifique el repositorio
 
 ```sh
 etymon fsck
 ```
 
-`fsck` verifica cada objeto, referencia y cambio, e informa sobre objetos inalcanzables.
-Un objeto inalcanzable no es corrupción: es un objeto que no puede ref, reflog,
-rama lista, cambio, espacio de trabajo o alcances de época. Muestra `etymon gc --dry-run`
-lo que una colección eliminaría.
+`fsck` verifica cada objeto, referencia y cambio, y reporta objetos inaccesibles. Un objeto inalcanzable no es corrupción: es un objeto al que ninguna referencia, reflog, rama lista, cambio, espacio de trabajo o época alcance. `etymon gc --dry-run` muestra lo que una colección eliminaría.
 
-# # Adónde ir a continuación
+## ¿A dónde ir ahora?
 
-- [Flujo de trabajo diario](/etymon/es/start/everyday-workflow/) para ramas, revisión y
-integración.
-- [Objetos e identidad](/etymon/es/concepts/objects/) para el modelo detrás del
-identificadores.
-- [Lea el mapa del código](/etymon/es/guides/code-map/) para conocer el formato del grafo.
+- [Flujo de trabajo diario](/etymon/es/start/everyday-workflow/) para ramas, revisión e integración.
+- [Objetos e identidad](/etymon/es/concepts/objects/) para el modelo detrás de los identificadores.
+- [Leer el mapa de código](/etymon/es/guides/code-map/) para el formato del grafo.

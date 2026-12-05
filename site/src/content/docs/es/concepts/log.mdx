@@ -1,26 +1,22 @@
 ---
 title: "El registro de operaciones"
-description: "El registro duradero y ordenado de cambios, referencias y épocas de recopilación."
+description: "El registro duradero y ordenado de cambios, referencias y épocas de colección."
 ---
 
-El registro de operaciones es el único estado mutable compartido en un repositorio. Los objetos son
-inmutables y direccionados por contenido, por lo que cualquier proceso puede escribirlos. Los referencias no son un
-base de datos separada: son una proyección del registro.
+El registro de operaciones es el único estado mutable compartido en un repositorio. Los objetos son inmutables y están dirigidos a contenido, por lo que cualquier proceso puede escribirlos. Las referencias no son una base de datos separada: son una proyección del registro.
 
-# # ¿Qué va en el registro?
+## Qué va en el registro
 
-El registro lleva sólo lo que debe sobrevivir a un accidente y ser acordado:
+El registro solo contiene lo que debe sobrevivir a un accidente y estar acordado:
 
 - `change.created`
 - `change.sealed`
 - `ref.updated`
-- épocas de colección
+- Épocas de colecciones
 
-Los arrendamientos, los espacios de trabajo y las escrituras de objetos quedan fuera. Un contrato de arrendamiento es efímero y está vallado por
-la época del líder. Un espacio de trabajo es un valor local. Un objeto ya está direccionado por
-su contenido.
+Los alquileres, los espacios de trabajo y las escrituras de objetos permanecen fuera. Un arrendamiento es efímero y está limitado por la época líder. Un espacio de trabajo es un valor local. Un objeto ya está dirigido por su contenido.
 
-# # Entradas
+## Entradas
 
 Una entrada es un bloque de encabezado seguido de un cuerpo:
 
@@ -36,53 +32,39 @@ ref.updated: refs/heads/main <old-oid> <new-oid>
 <optional body>
 ```
 
-Las operaciones desconocidas se rechazan, no se omiten. Un lector nunca ignora en silencio
-decir que no entiende.
+Las operaciones desconocidas se rechazan, no se omiten. Un lector nunca ignora silenciosamente un estado que no entiende.
 
-# # Lotes atómicos
+## Lotes atómicos
 
-Una commit es una entrada que contiene `change.created`, `change.sealed` y
-`ref.updated` juntos. O todas las operaciones entran en vigor o el Estado queda
-intacto. Eso es lo que hace un commit y el movimiento del árbitro que lo publica.
-imposible estar en desacuerdo.
+Un commit es una entrada que lleva `change.created`, `change.sealed` y `ref.updated` juntos. O bien todas las operaciones surten efecto o el estado queda intacto. Eso es lo que impide que un commit y el movimiento de la referencia que lo publica estén en desacuerdo.
 
-Los movimientos de referencia son de comparación e intercambio: una actualización cuyo valor anterior no coincide con el
-Se rechaza el actual. La integración concurrente es segura sin bloqueo.
+Los movimientos de referencia son comparar y intercambiar: una actualización cuyo valor antiguo no coincide con el actual se rechaza. La integración concurrente es segura sin bloqueo.
 
-# # Segmentos y seguridad en caso de colisión
+## Segmentos y seguridad en accidentes
 
-Los segmentos son marcos de:
+Los segmentos son fotogramas de:
 
 ```text
 varint length || payload || 8-byte BLAKE3 checksum
 ```
 
-En abierto, una cola rota se trunca en el último fotograma bueno. Un accidente cuesta como máximo
-la entrada que se está escribiendo. Un lector sólo trunca cuando puede tomar el segmento
-bloquearse.
+En abierto, una cola rotura se recorta en el último buen fotograma. Un crash cuesta como mucho la entrada que se está escribiendo. Un lector solo trunca cuando puede tomar el bloqueo de segmento en sí.
 
-# # Un escritor
+## Un escritor
 
-`etyemond` mantiene el bloqueo de segmento durante toda su vida útil. Clientes que no encuentran ningún daemon
-tome el bloqueo por anexo (`append_exclusive`). Esto da al caso común uno
-El escritor y el caso sin daemon son un recurso seguro.
+`etyemond` mantiene el bloqueo de segmentos durante toda su vida útil. Los clientes que no encuentran ningún daemon toman el bloqueo por apéndice (`append_exclusive`). Esto da al escritor común de un caso y al caso sin daemon una opción de respaldo segura.
 
-`etymon commit --offline` escribe en la bandeja de salida en lugar de agregarlo. `etymon sync`
-envía las entradas en cola a través de un daemon.
+`etymon commit --offline` escribe en la bandeja de salida en lugar de añadir. `etymon sync` envía las entradas en cola a través de un daemon.
 
-# # Instantáneas
+## Snapshots
 
-`etymon snapshot` escribe una instantánea duradera del estado del registro y compacta el
-registro de operaciones. Una instantánea en sí misma está dirigida al contenido; el registro se puede reproducir
-de ello. `fsck` verifica que la proyección y las entradas concuerden.
+`etymon snapshot` escribe una instantánea duradera del estado del registro y compacta el registro de operaciones. Una instantánea está en sí misma dirigida por contenido; El registro puede reproducirse desde él. `fsck` verifica que la proyección y las entradas coincidan.
 
-# # Las referencias son una proyección.
+## Las referencias son una proyección
 
-`refs/heads/main`, `refs/tags/v0.2.0` y `HEAD` se calculan reproduciendo el
-registro. `etymon reflog` muestra el mismo historial más nuevo primero. Nada escribe un árbitro.
-archivar independientemente de una entrada.
+`refs/heads/main`, `refs/tags/v0.2.0` y `HEAD` se calculan repitiendo el registro. `etymon reflog` muestra la misma historia y lo más reciente primero. Nada escribe un archivo de referencia independientemente de una entrada.
 
-# # Inspeccionando el registro
+## Inspección del registro
 
 ```sh
 etymon log --limit 20
@@ -91,5 +73,4 @@ etymon reflog main
 etymon snapshot
 ```
 
-`log` retira los compromisos de `HEAD`; `reflog` camina movimientos de árbitro. ellos responden diferente
-preguntas: "¿cuál es la historia?" y "¿cómo llegó este nombre aquí?".
+`log` recorre los commits desde `HEAD`; `reflog` recorre los movimientos de una referencia. Responden a diferentes preguntas: «¿cuál es el historial?» y «¿cómo llegó este nombre aquí?».

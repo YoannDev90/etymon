@@ -1,16 +1,13 @@
 ---
 title: "El índice semántico"
-description: "Cómo etymon extrae símbolos, los importa y los llama, los almacena en caché por blob y responde preguntas de impacto."
+description: "Cómo etymon extrae símbolos, importa y llama, los almacena en caché por blob y responde a las preguntas de impacto."
 ---
 
-El repositorio no necesita el índice semántico para almacenar el historial. Un archivo cuyo
-el lenguaje no tiene extractor, o cuyo análisis falla, aún así confirma, fusiona y verifica
-fuera. La extracción compra la capacidad de decir *esta función se movió* en lugar de *estos
-líneas cambiadas*.
+El repositorio no necesita el índice semántico para almacenar el historial. Un archivo cuyo idioma no tiene extractor, o cuyo análisis falla, sigue recibiendo commits, fusiones y checkout. La extracción compra la capacidad de decir *esta función se movió* en lugar de *estas líneas cambiaron*.
 
-# # ¿Qué es un símbolo?
+## Qué es un símbolo
 
-Una declaración encontrada en un blob, con las líneas que abarca y una huella digital:
+Una declaración encontrada en una masa, con las líneas que abarca y una huella dactilar:
 
 ```text
 struct    Parser        1-3
@@ -19,46 +16,30 @@ method    Parser::new   6-8
 function  walk         11-13
 ```
 
-Los nombres están calificados por el tipo, rasgo o módulo adjunto, por lo que `Parser::new` y
-Se diferencian un `new` libre.
+Los nombres se califican según el tipo, rasgo o módulo adjunto, de modo que `Parser::new` y un `new` libre se distinguen.
 
-# # Idiomas
+## Idiomas
 
-Todos los idiomas se leen con el cuidador de árboles. Una gramática envía una consulta `tags.scm` que
-nombra sus declaraciones; `etymon-semantic` ejecuta esa consulta y luego recorre el árbol durante
-llamadas e imports. Rust mantiene un refinamiento escrito a mano porque los visores `impl` son
-parte del idioma.
+Cada idioma se lee con el cuidador del árbol. Una gramática envía una consulta `tags.scm` que nombra sus declaraciones; `etymon-semantic` ejecuta esa consulta y luego recorre el árbol para llamadas e imports. Rust mantiene un refinamiento escrito a mano porque `impl` osciloscopios forman parte del lenguaje.
 
-Las gramáticas integradas cubren Rust, Python, JavaScript, TypeScript, Go, Java, C,
-C++, C#, Ruby, PHP, Bash, Lua, Swift, Scala, Zig, Elixir, Haskell, Dart, Kotlin,
-Agda, Julia, OCaml y Verilog/SystemVerilog. CSS, ERB/EJS, HTML, JSDoc, JSON y
-Las expresiones regulares se analizan y almacenan en caché, pero no producen símbolos: tienen reglas, elementos o
-claves, no declaraciones.
+Las gramáticas integradas cubren Rust, Python, JavaScript, TypeScript, Go, Java, C, C++, C#, Ruby, PHP, Bash, Lua, Swift, Scala, Zig, Elixir, Haskell, Dart, Kotlin, Agda, Julia, OCaml y Verilog/SystemVerilog. CSS, ERB/EJS, HTML, JSDoc, JSON y Regex se analizan y almacenan en caché, pero no producen símbolos: tienen reglas, elementos o claves, no declaraciones.
 
-Una gramática fuera de la lista necesita un valor `Language`, no un nuevo extractor: nombre,
-extensiones, función gramatical y, opcionalmente, su `TAGS_QUERY` y su respaldo
-declaraciones. Luego `for_path` lo selecciona por extensión.
+Una gramática fuera de la lista necesita un valor `Language`, no un extractor nuevo: nombre, extensiones, función gramatical y, opcionalmente, sus `TAGS_QUERY` y declaraciones de respaldo. `for_path` luego lo selecciona por extensión.
 
-# # La huella digital
+## La huella dactilar
 
-Un hash de los tokens del nodo, con comentarios eliminados y diseño irrelevante. dos
-las cosas siguen:
+Un hash de los tokens del nodo, con comentarios eliminados y diseño irrelevante. A continuación se siguen dos cosas:
 
-- los espacios en blanco y los comentarios no cuentan, por lo que reformatear no informa nada;
-- el propio nombre del símbolo no cuenta, por lo que un cambio de nombre mantiene su huella digital y es
-  reportado como un cambio de nombre, no una eliminación más una adición.
+- los espacios en blanco y los comentarios no cuentan, por lo que el reformateo no reporta nada;
+- El nombre propio del símbolo no cuenta, por lo que un cambio de nombre conserva su huella dactilar y se reporta como un cambio de nombre, no como una eliminación más una adición.
 
-Una edición corporal cambia la huella digital. Para eso es el boceto.
+Una edición de cuerpo cambia la huella digital. Para eso sirve el boceto.
 
-# # El boceto
+## El sketch
 
-Cada símbolo lleva los hashes de token más pequeños de su cuerpo: un boceto de k inferior de
-dieciséis valores. La comparación de dos bocetos estima la similitud de Jaccard entre sus
-conjuntos de tokens sin almacenar los conjuntos. Por debajo del sesenta por ciento de similitud, o por debajo
-ocho fichas distintas, dos símbolos no están emparejados: los símbolos pequeños se parecen entre sí
-otro por accidente.
+Cada símbolo lleva los hashes de fichas más pequeños de su cuerpo: un boceto bottom-k de dieciséis valores. Comparar dos bocetos estima la similitud de Jaccard entre sus conjuntos de fichas sin almacenar los conjuntos. Por debajo del sesenta por ciento de similitud, o por debajo de ocho fichas distintas, dos símbolos no están emparejados: los símbolos pequeños se parecen entre sí por accidente.
 
-# # El caché
+## El caché
 
 Los extractos se almacenan en:
 
@@ -66,32 +47,23 @@ Los extractos se almacenan en:
 .etymon/semantic/<language>-v<version>/<oid>
 ```
 
-La clave es el identificador del blob. El lenguaje separa los bytes leídos de dos maneras, y
-la versión extractora significa que una actualización gramatical no puede reutilizar una respuesta anterior. un
-el archivo modificado es un blob diferente, por lo que es una clave diferente; la entrada anterior no es
-obsoleto, es simplemente otra entrada.
+La clave es el identificador de la blob. El lenguaje separa los bytes leídos de dos maneras, y la versión extractora significa que una actualización gramatical no puede reutilizar una respuesta antigua. Un archivo modificado es un blob diferente, por lo que es una clave distinta; La entrada antigua no está rancia, es simplemente otra entrada.
 
-Los resúmenes de los árboles se almacenan en caché en `.etymon/trees-v<version>/<oid>` por
-`etymon_repo::TreeCache`: ruta, blob y modo para cada archivo, codificados por árbol
-identificador. Un subárbol compartido se lee desde su resumen en lugar de recorrerlo
-otra vez. Ambos cachés son cachés: uno faltante o corrupto cuesta un paseo por el árbol, nunca
-un error.
+Los resúmenes en árbol se almacenan en caché bajo `.etymon/trees-v<version>/<oid>` por `etymon_repo::TreeCache`: ruta, blob y modo para cada archivo, claves mediante el identificador del árbol. Un subárbol compartido se lee a partir de su resumen en lugar de ser recorrido de nuevo. Ambas cachés son cachés: una que falta o está corrompida cuesta un recorrido por árbol, nunca un error.
 
-La extracción es por blob y pura. Cualquier cosa que necesite otro archivo (una importación, un
-ruta del módulo) ocurre en el momento de la consulta en la CLI. Una caché por blob nunca debe contener un
-respuesta que depende de un archivo que no ha leído.
+La extracción es por masa y pura. Cualquier cosa que necesite otro archivo (una importación, una ruta de módulo) ocurre en el momento de consulta en la CLI. Una caché por blob nunca debe contener una respuesta que dependa de un archivo que no haya leído.
 
-# # Comparando dos revisiones
+## Comparando dos revisiones
 
 ```sh
 etymon semantic-diff <old> <new>
 ```
 
-El comando extrae todos los archivos compatibles de ambos árboles y luego empareja los símbolos en
-tres pases:1. **por huella dactilar**, la única señal exacta que sobrevive a un cambio de expediente;
-2. **por tipo, ruta y nombre**, que convierte un cuerpo modificado en una modificación;
-3. **por similitud**, por lo que queda, la única forma de reconocer un símbolo
-   que se movió y cambió.
+El comando extrae todos los archivos admitidos de ambos árboles y luego empareja los símbolos en tres pasadas:
+
+1. **por huella digital**, la única señal exacta que sobrevive a un cambio de archivo;
+2. **por tipo, camino y nombre**, que convierte un cuerpo cambiado en una modificación;
+3. **por similitud**, para lo que queda, la única forma de reconocer un símbolo que se movió y cambió.
 
 ```text
 moved     function walk      src/lib.rs → src/walk.rs (81% similar)
@@ -99,45 +71,28 @@ modified  function render    src/lib.rs
 added     module walk        src/lib.rs
 ```
 
-Los pares de similitud se asignan mejor primero, por lo que el orden de visita nunca decide la respuesta.
-Kind es parte de la segunda clave a propósito: `pub mod walk;` y `fn walk` comparten un
-nombre, y emparejarlos reportaría una declaración como una modificación de una función.
+Los pares de similitud se asignan primero como los mejores, así que el orden de visitas nunca decide la respuesta. Kind forma parte de la segunda clave a propósito: `pub mod walk;` y `fn walk` comparten un nombre, y emparejarlos reportaría una declaración como una modificación de una función.
 
-# # El grafo de llamadas
+## El grafo de llamadas
 
-Una llamada se registra cuando el destinatario resuelve en un símbolo declarado en el mismo archivo:
-`self.method()` al impl adjunto, `Type::method` textualmente y un `name` desnudo
-al impl circundante primero, luego al nivel superior.
+Se registra una llamada cuando el destinatario resuelve un símbolo declarado en el mismo archivo: `self.method()` al impl adjunto, `Type::method` literalmente, y un `name` sencillo primero al impl adjunto, luego al nivel superior.
 
-Se descarta una llamada a través de una variable. El extractor no puede decir de qué tipo
-La variable se mantiene, y una arista incorrecta es peor que ninguna arista. Un simple nombre del archivo.
-no puede resolver se mantiene como candidato y un pase de repositorio lo intenta nuevamente a través de
-las declaraciones `use` del archivo. Por eso el extracto se queda por blob: un blob
-no puedo ver a otro.
+Se pierde una llamada a través de una variable. El extractor no puede saber qué tipo de elemento tiene la variable, y un borde incorrecto es peor que no tener filo. Se mantiene como candidato un nombre sin repositorio que el archivo no puede resolver, y una pasada de repositorio intenta de nuevo a través de las declaraciones de `use` del archivo. Por eso el extracto se queda por bola: una masa no puede ver otra.
 
-A cada archivo se le asigna el módulo que representa (`src/lib.rs` es `crate`,
-`src/parse.rs` es `crate::parse`), y cada símbolo está indexado bajo
-`module::name`. Un candidato `tokenize` en un archivo que dice `use crate::tokenize;`
-se convierte en un borde para el `tokenize` de la raíz de el crate. `self::`, `super::` y
-se siguen alias; un globo no lo es.
+A cada archivo se le asigna el módulo que representa (`src/lib.rs` es `crate`, `src/parse.rs` es `crate::parse`), y cada símbolo se indexa bajo `module::name`. Un candidato `tokenize` en un archivo que dice `use crate::tokenize;` se convierte en un borde en el `tokenize` de la raíz de la crate. Se siguen `self::`, `super::` y alias de nacimiento; Un globo no lo es.
 
 Dos límites importan:
 
 - las llamadas escritas dentro de una macro son invisibles (`format!`, `println!`, `vec!`);
-- una llamada a través de un objeto de rasgo o un método distribuido dinámicamente no es
-  resuelto a menos que la sintaxis nombre el tipo.
+- una llamada a través de un objeto trait o un método despachado dinámicamente no se resuelve a menos que la sintaxis nombre el tipo.
 
-Por lo tanto, un impacto vacío significa "nada que el extractor de este repositorio pueda seguir".
-no "nada".
+Por tanto, un impacto vacío significa "nada que el extractor de este repositorio pueda seguir", no "nada".
 
-# # Archivos de prueba
+## Archivos de prueba
 
-Los archivos de prueba no forman parte del índice de símbolos: `module_of` omite `tests/`. la llamada
-El grafo todavía los lee, con nombres de módulos `test::<path>` y una importación cuyo primer
-segmento es un nombre de paquete probado como `crate::`. Así es como un cambio llega a su fin.
-pruebas.
+Los archivos de prueba no forman parte del índice de símbolos: `module_of` omite `tests/`. El grafo de llamadas sigue leyéndolos, con los nombres de módulos `test::<path>` y una importación cuyo primer segmento es un nombre de paquete probado como `crate::`. Así es como un cambio llega a sus pruebas.
 
-# # Consultando
+## Consultas
 
 ```sh
 etymon symbols src/lib.rs
@@ -149,7 +104,4 @@ etymon map --changed <old> <new>
 etymon conflicts main feature
 ```
 
-`callers` enumera las personas que llaman directamente. `impact` recorre el grafo de llamadas y enumera cada
-símbolo un cambio podría llegar, primero más cercano, a las pruebas de calificación. `map` exporta el
-grafo completo o un vecindario enfocado. `conflicts` compara dos ramas
-hizo con los mismos símbolos, usando el mismo modelo de símbolo.
+`callers` lista de personas que llaman directamente. `impact` recorre el grafo de llamadas y lista cada símbolo que podría alcanzar un cambio, el más cercano primero, marcando las pruebas. `map` exporta todo el grafo o un entorno enfocado. `conflicts` compara lo que dos ramas hicieron con los mismos símbolos, usando el mismo modelo de símbolos.

@@ -1,13 +1,11 @@
 ---
 title: "Commandes de bas niveau"
-description: "Hachez des objets, inspectez-les, écrivez des arborescences et créez des validations sans les commandes du répertoire de travail."
+description: "Calculez le hash des objets, inspectez-les, écrivez des arbres et créez des commits sans utiliser les commandes du répertoire de travail."
 ---
 
-Les commandes de plomberie constituent la petite couche explicite sous `commit` et `status`.
-Ils sont utiles pour les scripts, pour comprendre le format et pour créer un
-engagez-vous à la main lorsque vous voulez voir chaque étape.
+Les commandes de base sont la petite couche explicite située sous `commit` et `status`. Elles sont utiles pour les scripts, pour comprendre le format et pour créer un commit manuellement lorsque vous souhaitez voir chaque étape.
 
-# # Hachez un blob
+## Hacher un blob
 
 ```sh
 etymon hash-object README.md
@@ -15,18 +13,16 @@ etymon hash-object --stdin < README.md
 etymon hash-object README.md --write
 ```
 
-Sans `--write`, la commande imprime l'identifiant et ne stocke rien. Avec
-`--write`, le blob est écrit dans le magasin d'objets.
+Sans `--write`, la commande affiche l’identifiant et ne stocke rien. Avec `--write`, le blob est écrit dans le magasin d’objets.
 
 ```console
 $ printf 'hello\n' | etymon hash-object --stdin
 8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
 ```
 
-L'identifiant est `BLAKE3(type || varint(length) || payload)`. Ce n'est pas un SHA-1
-ou identifiant Git SHA-256.
+L'identifiant est `BLAKE3(type || varint(length) || payload)`. Il ne s'agit pas d'un identifiant Git SHA-1 ou SHA-256.
 
-# # Inspecter un objet
+## Inspecter un objet
 
 ```sh
 etymon cat-file <oid>
@@ -37,32 +33,28 @@ etymon cat-file <oid> --pretty
 
 | Mode | Sortie |
 | --- | --- |
-| aucun | la charge utile |
+| aucun | la charge utile. |
 | `--type` | `blob`, `tree`, `commit` ou `tag` |
-| `--size` | longueur de la charge utile |
-| `--pretty` | un formulaire lisible pour les commits et les tags |
+| `--size` | Longueur de la charge utile L3 |
+| `--pretty` | un format lisible pour les commits et les tags |
 
-`cat-file` vérifie l'objet par rapport à son identifiant avant de l'imprimer. Un
-un objet corrompu est une erreur, pas un décodage au mieux.
+`cat-file` vérifie l’objet par rapport à son identifiant avant de l’imprimer. Un objet corrompu est une erreur, et non un décodage au mieux des possibilités.
 
-# # Pliez un répertoire dans une arborescence
+## Écrire un répertoire dans un arbre
 
 ```sh
 etymon write-tree
 etymon write-tree src
 ```
 
-La commande parcourt le répertoire, écrit un blob pour chaque fichier, crée des sous-arbres
-de bas en haut et imprime l'identifiant de l'arborescence racine. Il respecte les modes fichiers et
-liens symboliques. Un marqueur d'espace de travail imbriqué est ignoré, donc un espace de travail à l'intérieur d'un
-le dépôt ne s'infiltre pas dans l'arborescence de son parent.
+La commande parcourt le répertoire, écrit un blob pour chaque fichier, construit des sous-arbres de bas en haut et imprime l’identifiant de l’arbre racine. Il respecte les modes de fichier et les liens sym. Un marqueur d’espace de travail imbriqué est ignoré, de sorte qu’un espace de travail à l’intérieur d’un dépôt ne fuite pas dans l’arbre de son parent (tree).
 
 ```console
 $ etymon write-tree
 4f2a...
 ```
 
-# # Créer un commit
+## Créer un commit
 
 ```sh
 etymon commit-tree <tree> -m "Message"
@@ -70,9 +62,7 @@ etymon commit-tree <tree> -p <parent> -m "Message"
 etymon commit-tree <tree> -p <parent-a> -p <parent-b> -m "Merge"
 ```
 
-`-p/--parent` peut se répéter, dans l'ordre. La commande écrit un objet de validation et
-imprime son identifiant. Cela ne déplace pas une réf; utilisez `etymon branch` ou un
-`commit` pour ça.
+`-p/--parent` peuvent répéter, dans l’ordre. La commande écrit un objet commit et imprime son identifiant. Il ne fait pas bouger une référence ; Utilisez `etymon branch` ou un `commit` normal pour cela.
 
 ```sh
 tree=$(etymon write-tree)
@@ -80,7 +70,7 @@ commit=$(etymon commit-tree "$tree" -m "Hand-built commit")
 etymon branch hand-built "$commit"
 ```
 
-# # Un flux entièrement construit à la main
+## Un flux entièrement manuel
 
 ```sh
 # 1. Write a blob
@@ -102,28 +92,24 @@ etymon log hand --limit 1
 etymon cat-file "$commit" --pretty
 ```
 
-# # Pourquoi la plomberie existe
+## Pourquoi la couche de bas niveau existe
 
-Les commandes de haut niveau sont pratiques, mais elles masquent le modèl'objet. Le
-La couche de plomberie rend le modèle visible :
+Les commandes de haut niveau sont pratiques, mais elles masquent le modèle d’objets. La couche de bas niveau rend le modèle visible :
 
-- un blob est contenu, adressé par BLAKE3 ;
-- un arbre est une liste triée de noms, de modes et d'identifiants ;
+- un blob est du contenu, adressé par BLAKE3 ;
+- un arbre est une liste triée de noms, modes et identifiants ;
 - un commit est un arbre, des parents, des identités et un message ;
-- une référence est le nom d'un commit.
+- Une référence est un nom pour un engagé.
 
-Lorsqu'une commande de haut niveau se comporte de manière inattendue, `write-tree`, `commit-tree` et
-Le `cat-file` vous permet de reproduire le même état, un objet à la fois.
+Lorsqu’une commande de haut niveau se comporte de manière inattendue, `write-tree`, `commit-tree` et `cat-file` vous permettent de reproduire le même état un objet à la fois.
 
 ## JSON
 
-Les commandes de plomberie n'implémentent pas `--json`. Chacun imprime un identifiant ou
-une charge utile sur la sortie standard, donc un script lit cette seule ligne :
+Les commandes de bas niveau ne mettent pas en œuvre `--json`. Chacun imprime un identifiant ou une charge utile sur stdout, donc un script lit cette ligne unique :
 
 ```sh
 tree=$(etymon write-tree)
 commit=$(etymon commit-tree "$tree" -m "Hand-built commit")
 ```
 
-Voir [Sortie JSON](/etymon/fr/reference/json/) pour les commandes qui renvoient un
-enveloppe.
+Voir [JSON output](/etymon/fr/reference/json/) pour les commandes qui renvoient effectivement une enveloppe.

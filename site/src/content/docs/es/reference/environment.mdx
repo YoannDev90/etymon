@@ -1,20 +1,18 @@
 ---
 title: "Variables de entorno"
-description: "Cada variable que lee etymon, su valor predeterminado y cuándo configurarlo."
+description: "Cada variable de etymon, su valor predeterminado y cuándo configurarla."
 ---
 
-Las variables de entorno se leen una vez al inicio de un comando o daemon. un
-un valor numérico no válido detiene el proceso en lugar de ignorarlo; eso es
-deliberado, porque un error tipografo en un límite no debería eliminarlo silenciosamente.
+Las variables de entorno se leen una vez al inicio de un comando o de un daemon. Un valor numérico inválido detiene el proceso en lugar de ser ignorado; eso es deliberado, porque un error tipográfico en un límite no debería eliminar silenciosamente ese límite.
 
-# # Identidad
+## Identidad
 
-| Variables | Predeterminado | Significado |
+| Variable | Predeterminado | Significado |
 | --- | --- | --- |
-| `ETYMON_NAME` | nombre de usuario del sistema | nombre del autor y del confirmador |
-| `ETYMON_EMAIL` | `<name>@localhost` | correo electrónico del autor y del confirmador |
-| `ETYMON_AGENT` | `ETYMON_HOLDER`, luego `local` | nombre del agente para espacios de trabajo y sellos |
-| `ETYMON_HOLDER` | `pid-<pid>` | nombre del titular alternativo para arrendamientos y espacios de trabajo |
+| `ETYMON_NAME` | nombre de usuario del sistema | Nombre del autor y del committer |
+| `ETYMON_EMAIL` | `<name>@localhost` | correo electrónico del autor y del committer |
+| `ETYMON_AGENT` | `ETYMON_HOLDER`, entonces `local` | Nombre del agente para espacios de trabajo y sellos |
+| `ETYMON_HOLDER` | `pid-<pid>` | Nombre del titular de reserva para arrendamientos y espacios de trabajo |
 
 ```sh
 export ETYMON_NAME="Ada Lovelace"
@@ -22,114 +20,107 @@ export ETYMON_EMAIL="ada@example.com"
 etymon commit -m "Add the first program"
 ```
 
-# # Espacios de trabajo
+## Espacios de trabajo
 
-| Variables | Predeterminado | Significado |
+| Variable | Predeterminado | Significado |
 | --- | --- | --- |
 | `ETYMON_WORKSPACE_BACKEND` | `copy` | backend predeterminado para `checkout` |
 | `ETYMON_WORKSPACE_MAX` | `64` | espacios de trabajo activos por agente |
-| `ETYMON_WORKSPACE_TTL` | `604800` (7 días) | segundos antes de que un espacio de trabajo no utilizado quede obsoleto; `0` desactiva |
-| `ETYMON_MATERIALIZE` | automático | fuerza `reflink`, `copy_file_range` o `copy` |
-| `ETYMON_WORKSPACE` | establecido por `workspace exec` | raíz del espacio de trabajo vista por el niño |
-| `ETYMON_BASE` | establecido por `workspace exec` | compromiso base visto por el niño |
-| `ETYMON_BRANCH` | establecido por `workspace exec` | rama vista por el niño |
+| `ETYMON_WORKSPACE_TTL` | `604800` (7 días) | segundos antes de que un espacio de trabajo no utilizado quede obsoleto; `0` discapacita |
+| `ETYMON_MATERIALIZE` | auto | fuerza `reflink`, `copy_file_range` o `copy` |
+| `ETYMON_WORKSPACE` | Configurado por `workspace exec` | raíz del espacio de trabajo vista por el hijo |
+| `ETYMON_BASE` | Configurado por `workspace exec` | commit base visto por el hijo |
+| `ETYMON_BRANCH` | Configurado por `workspace exec` | rama vista por el niño |
 
-`ETYMON_WORKSPACE_BACKEND` acepta `copy`, `overlayfs`, `overlay` y `btrfs`.
-Los dos backends de montaje son opcionales y nunca se seleccionan implícitamente.
+`ETYMON_WORKSPACE_BACKEND` acepta `copy`, `overlayfs`, `overlay` y `btrfs`. Los dos backends de montajes son opt-in y nunca se seleccionan implícitamente.
 
-# # daemon
+## Daemon
 
-| Variables | Predeterminado | Significado |
+| Variable | Predeterminado | Significado |
 | --- | --- | --- |
-| `ETYMON_NO_DAEMON` | desarmado | no inicie un daemon para una commit |
-| `ETYMON_DAEMON_IDLE` | `600` | segundos de silencio antes de que el daemon se vaya; Estancias `0` |
-| `ETYMON_MAX_FRAME_BYTES` | `16777216` (16 MB) | tapa para un marco de protocolo de control |
-| `ETYMON_RATE_LIMIT` | `0` (ilimitado) | solicitudes de control por segundo por principal |
+| `ETYMON_NO_DAEMON` | unset | no iniciar un daemon para un commit |
+| `ETYMON_DAEMON_IDLE` | `600` | segundos de silencio antes de que el daemon se marche; `0` estancia |
+| `ETYMON_MAX_FRAME_BYTES` | `16777216` (16 MiB) | límite para un marco de protocolo de control |
+| `ETYMON_RATE_LIMIT` | `0` (ilimitado) | Solicitudes de control por segundo por principal |
 
 ```sh
 ETYMON_NO_DAEMON=1 etymon commit -m "Scan, do not start a daemon"
 ETYMON_DAEMON_IDLE=0 etymon daemon
 ```
 
-# # Autenticación
+## Autenticación
 
-| Variables | Predeterminado | Significado |
+| Variable | Predeterminado | Significado |
 | --- | --- | --- |
-| `ETYMON_AUTH_SECRET` | desarmado | clave para `etymon token` y cheques de token al portador |
-| `ETYMON_TOKEN` | desarmado | token para el cliente CAS |
-| `ETYMON_LEASE` | desarmado | token de arrendamiento para comprometerse con una referencia arrendada |
-| `ETYMON_CLAIM` | desarmado | token de reclamo para una integración |
+| `ETYMON_AUTH_SECRET` | unset | Clave para comprobaciones de `etymon token` y de token al portador |
+| `ETYMON_TOKEN` | unset | token para el cliente CAS |
+| `ETYMON_LEASE` | unset | token de arrendamiento para un commit sobre una referencia arrendada |
+| `ETYMON_CLAIM` | unset | token de reclamación para una integración |
 
-Sin `ETYMON_AUTH_SECRET`, la ruta local del mismo uid todavía funciona y el objeto
-el avión está abierto. Se requiere un secreto para `etymon daemon --listen` y para
-`etymon cas serve` para aceptar tokens.
+Sin `ETYMON_AUTH_SECRET`, la ruta local con el mismo UID sigue funcionando y el plano de objetos está abierto. Se requiere un secreto para que `etymon daemon --listen` y `etymon cas serve` acepten tokens.
 
-# # Plano del objeto
+## Plano de objetos
 
-| Variables | Predeterminado | Significado |
+| Variable | Predeterminado | Significado |
 | --- | --- | --- |
-| `ETYMON_CAS_RATE_LIMIT` | `0` (ilimitado) | Solicitudes CAS por segundo por director |
+| `ETYMON_CAS_RATE_LIMIT` | `0` (ilimitado) | Solicitudes CAS por segundo por principal |
 
-# # Límites y cuotas
+## Límites y cuotas
 
-| Variables | Predeterminado | Significado |
+| Variable | Predeterminado | Significado |
 | --- | --- | --- |
-| `ETYMON_MAX_OBJECT_BYTES` | `1073741824` (1 GiB) | bytes de carga útil máximos para un objeto |
-| `ETYMON_MAX_STORE_BYTES` | ilimitado | bytes máximos almacenados en el almacén de objetos |
-| `ETYMON_MAX_LOG_ENTRY_BYTES` | `16777216` (16 MB) | bytes codificados máximos para una entrada de registro |
+| `ETYMON_MAX_OBJECT_BYTES` | `1073741824` (1 GiB) | Máximo de bytes de carga útil para un objeto |
+| `ETYMON_MAX_STORE_BYTES` | ilimitado | máximo de bytes almacenados en el almacén de objetos |
+| `ETYMON_MAX_LOG_ENTRY_BYTES` | `16777216` (16 MiB) | Máximo de bytes codificados para una entrada de registro |
 
-Una escritura que exceda un límite se rechaza antes de que se escriban los bytes. el
-el contador de tienda es un caché al lado del directorio de objetos; se reconstruye en el siguiente
-escribir cuando esté ausente.
+Una escritura que supere un límite se rechaza antes de que se escriban los bytes. El contador de almacenamiento es una caché junto al directorio de objetos; se reconstruye en la siguiente escritura cuando está ausente.
 
-# # Sin conexión
+## Sin conexión
 
-| Variables | Predeterminado | Significado |
+| Variable | Predeterminado | Significado |
 | --- | --- | --- |
-| `ETYMON_OFFLINE` | desarmado | la cola se confirma en la bandeja de salida en lugar de agregar |
+| `ETYMON_OFFLINE` | unset | pone los commits en cola en la bandeja de salida en lugar de añadirlos |
 
-La presencia es suficiente; el valor se ignora.
+La presencia es suficiente; El valor se ignora.
 
 ```sh
 ETYMON_OFFLINE=1 etymon commit -m "Queue while the daemon is down"
 etymon sync
 ```
 
-# # Grupo (balsa)
+## Cluster (Raft)
 
-El daemon puede ejecutarse como un nodo Raft. Estas variables lo configuran:| Variables | Significado |
+El daemon puede funcionar como un nodo Raft. Estas variables lo configuran:
+
+| Variable | Significado |
 | --- | --- |
 | `ETYMON_RAFT_NODE_ID` | identificador de nodo |
-| `ETYMON_RAFT_LISTEN` | Dirección de escucha balsa |
-| `ETYMON_RAFT_PEERS` | lista de pares |
-| `ETYMON_RAFT_BOOTSTRAP` | arranca el clúster |
-| `ETYMON_RAFT_SECRET` | secreto compartido para mensajes de Raft |
-| `ETYMON_RAFT_TLS_CERT` | Certificado TLS de balsa |
-| `ETYMON_RAFT_TLS_KEY` | Clave TLS de balsa |
-| `ETYMON_RAFT_TLS_CA` | Balsa TLS CA |
+| `ETYMON_RAFT_LISTEN` | Raft escuchar dirección |
+| `ETYMON_RAFT_PEERS` | Lista de pares |
+| `ETYMON_RAFT_BOOTSTRAP` | Bootstrap the cluster |
+| `ETYMON_RAFT_SECRET` | secreto compartido para mensajes Raft |
+| `ETYMON_RAFT_TLS_CERT` | Certificado Raft TLS |
+| `ETYMON_RAFT_TLS_KEY` | Clave TLS de Raft |
+| `ETYMON_RAFT_TLS_CA` | Raft TLS CA |
 | `ETYMON_RAFT_SNAPSHOT_ENTRIES` | entradas entre instantáneas |
 
-La configuración del clúster es para una implementación que necesita replicación; un solo
-daemon no necesita ninguno de estos.
+La configuración del clúster es para un despliegue que requiere replicación; Un solo daemon no necesita ninguno de estos.
 
-# # Pruebas y ajustes
+## Pruebas y ajuste
 
-| Variables | Significado |
+| Variable | Significado |
 | --- | --- |
-| `ETYMON_TEST_BTRFS` | ejecutar las pruebas de backend de btrfs cuando haya un volumen de btrfs disponible |
-| `ETYMON_CHUNK_MIN` | fragmento mínimo, solo con la función `chunk-params` |
-| `ETYMON_CHUNK_AVG` | objetivo de trozos, solo con la función `chunk-params` |
-| `ETYMON_CHUNK_MAX` | fragmento máximo, solo con la función `chunk-params` |
+| `ETYMON_TEST_BTRFS` | ejecute las pruebas de backend de BTRFS cuando haya disponible un volumen BTRFS |
+| `ETYMON_CHUNK_MIN` | Fragmento mínimo, solo con la función `chunk-params` |
+| `ETYMON_CHUNK_AVG` | Chunkar objetivo, solo con la función `chunk-params` |
+| `ETYMON_CHUNK_MAX` | Máximo de fragmentos, solo con la función `chunk-params` |
 
-Los parámetros del fragmento son un gancho de medición. La producción utiliza el FastCDC fijo
-parámetros: 64 KiB mínimo, 256 KiB objetivo, 1 MiB máximo.
+Los parámetros del fragmento son un gancho de medición. La producción utiliza los parámetros fijos de FastCDC: mínimo 64 KiB, objetivo de 256 KiB, máximo de 1 MiB.
 
-# # Prioridad
+## Precedencia
 
-1. Una bandera de línea de comando.
-2. La variable de entorno.
+1. Una bandera de línea de comandos.
+2. La variable ambiental.
 3. El valor predeterminado incorporado.
 
-`ETYMON_OFFLINE` y `--offline` son equivalentes. `ETYMON_WORKSPACE_BACKEND` es
-anulado por `--backend`. Un titular pasó con anulaciones `--holder`
-`ETYMON_HOLDER`.
+`ETYMON_OFFLINE` y `--offline` son equivalentes. `ETYMON_WORKSPACE_BACKEND` es anulado por `--backend`. Un portador abasaba con `--holder` anulaba `ETYMON_HOLDER`.

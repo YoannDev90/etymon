@@ -1,19 +1,15 @@
 ---
 title: "Salida JSON"
-description: "El sobre versionado, los comandos que lo implementan y los campos que devuelve cada uno."
+description: "La envoltura versionada, los comandos que la implementan y los campos que cada uno devuelve."
 ---
 
-`--json` es la forma legible por máquina de un comando. Es una bandera global, por lo que
-puede aparecer antes o después del nombre del comando. Sin él, la producción es humana.
-texto.
+`--json` es la forma legible por máquina de un comando. Es una bandera global, por lo que puede aparecer antes o después del nombre del comando. Sin ella, la salida es el texto humano.
 
-No todos los comandos implementan JSON. Un comando que no devuelve una estructura
-Error `unsupported_json` en lugar de mezclar texto en la salida estándar. Consulta el soporte
-tabla antes de escribir un guión.
+No todos los comandos implementan JSON. Un comando que no lo admite devuelve un error `unsupported_json` estructurado en lugar de mezclar texto en stdout. Consulta la tabla de soporte antes de escribir un script.
 
-# # Sobre
+## Acerca de
 
-Un comando admitido devuelve un objeto JSON en la salida estándar:
+Un comando compatible devuelve un objeto JSON en stdout:
 
 ```json
 {"schema": 1, "command": "log", "ok": true}
@@ -21,7 +17,7 @@ Un comando admitido devuelve un objeto JSON en la salida estándar:
 
 | Campo | Significado |
 | --- | --- |
-| `schema` | versión de esquema entero; la versión 1 se describe aquí |
+| `schema` | versión del esquema entero; aquí se describe la versión 1 |
 | `command` | el comando que produjo el resultado |
 | `ok` | `true` para un resultado, `false` para un error estructurado |
 
@@ -36,52 +32,50 @@ Códigos de error estables:
 
 | Código | Significado |
 | --- | --- |
-| `invalid_arguments` | no se pudo analizar la línea de comando |
-| `command_failed` | el comando se ejecutó y falló |
-| `unsupported_json` | el comando no tiene formato JSON |
+| `invalid_arguments` | no se pudo analizar la línea de comandos |
+| `command_failed` | El comando se ejecutó y falló |
+| `unsupported_json` | el comando no tiene forma JSON |
 
-Una ejecución JSON escribe solo JSON en la salida estándar. Los diagnósticos van a stderr. La salida del proceso
-El estado aún informa fallas, incluso cuando se imprimió un objeto de error JSON.
+Una ejecución JSON escribe solo JSON a stdout. El diagnóstico va a Stderr. El estado de salida del proceso sigue reportando fallo, incluso cuando se imprimió un objeto de error JSON.
 
-# # Soporte
+## Soporte
 
 | Comando | JSON | Notas |
 | --- | --- | --- |
-| `status` | si | |
-| `branch` | si | listar, crear, `--contains` |
-| `log` | si | |
-| `fsck` | si | |
-| `approve` | si | |
-| `map` | si | no con `--html` |
-| `semantic-diff` | si | |
-| `callers` | si | |
-| `impact` | si | |
-| `review --once` | si | `--json` requiere `--once` |
-| `backup` | si | |
-| `restore` | si | |
-| `gc` | si | incluyendo `gc epoch` |
-| `repack` | si | |
-| `dictionary` | si | |
-| `git import`, `git export` | si | |
+| `status` | sí | |
+| `branch` | sí | listar, crear, `--contains` |
+| `log` | sí | |
+| `fsck` | sí | |
+| `approve` | sí | |
+| `map` | sí | No con `--html` |
+| `semantic-diff` | sí | |
+| `callers` | sí | |
+| `impact` | sí | |
+| `review --once` | sí | `--json` requiere `--once` |
+| `backup` | sí | |
+| `restore` | sí | |
+| `gc` | sí | incluyendo `gc epoch` |
+| `repack` | sí | |
+| `dictionary` | sí | |
+| `git import`, `git export` | sí | |
 | `init`, `commit`, `sync`, `reflog`, `integrate`, `checkout` | no | |
 | `symbols`, `conflicts` | no | |
 | `workspace`, `lease`, `claim` | no | |
 | `hash-object`, `cat-file`, `write-tree`, `commit-tree` | no | imprimir un identificador o carga útil |
 | `daemon`, `token`, `cas` | no | |
-| `snapshot` | interno | imprime un `{"sequence": N}` desnudo, no un sobre |
+| `snapshot` | Interno | imprime un `{"sequence": N}` simple, no un sobre |
 
-# # Repositorio
+## Repositorio
 
-## # `status`
+### `status`
 
 ```json
 {"clean": false, "added": ["new.rs"], "modified": ["lib.rs"], "deleted": []}
 ```
 
-Las rutas se representan con pérdidas como UTF-8, al igual que la salida humana. `clean` es verdadero cuando
-las tres listas están vacías.
+Los caminos se renderizan con pérdida como UTF-8, al igual que la salida humana. `clean` es cierto cuando las tres listas están vacías.
 
-## # `branch`
+### `branch`
 
 Listado:
 
@@ -89,21 +83,21 @@ Listado:
 {"branches": [{"name": "main", "commit": "..."}]}
 ```
 
-Listado de las ramas que contienen una revisión:
+Listando las ramas que contienen una revisión:
 
 ```json
 {"branches": [{"name": "main", "commit": "..."}], "contains": "..."}
 ```
 
-Creando una sucursal:
+Crear una rama:
 
 ```json
 {"branch": "topic", "commit": "...", "changed": true}
 ```
 
-`changed` es falso cuando la rama ya apuntaba a esa commit.
+`changed` es falso cuando la rama ya apuntó a ese commit.
 
-## # `log`
+### `log`
 
 ```json
 {"commits": [{"oid": "...", "tree": "...", "parents": ["..."],
@@ -113,32 +107,30 @@ Creando una sucursal:
  "truncated": false}
 ```
 
-`parents` está vacío para la commit raíz. `time` está a segundos de la época Unix.
-`--limit N` trunca la lista y establece `truncated` cuando existieron más commits.
+`parents` está vacío para el commit raíz. `time` segundos desde la época de Unix. `--limit N` trunca la lista y establece `truncated` cuándo existían más commits.
 
-## # `fsck`
+### `fsck`
 
 ```json
 {"checked": 7, "reachable": 6, "dangling": ["..."], "dangling_total": 1,
  "truncated": false, "errors": []}
 ```
 
-`checked` cuenta cada objeto visitado. Un objeto que cuelga es inalcanzable, no
-corrupto. `errors` es la única señal de corrupción.
+`checked` cuenta cada objeto visitado. Un objeto colgante es inalcanzable, no está corrupto. `errors` es la única señal de corrupción.
 
-# # Historia
+## Historial
 
-## # `approve`
+### `approve`
 
 ```json
 {"branch": "topic", "commit": "...", "ready": true, "changed": true}
 ```
 
-`commit` está ausente cuando no se encontró la rama y no se eliminó nada.
+`commit` ausente cuando no se encontró la rama y no se dejó caer nada.
 
-# # Semántico
+## Semántica
 
-## # `map`
+### `map`
 
 ```json
 {"revision": "...", "truncated": false,
@@ -152,18 +144,15 @@ corrupto. `errors` es la única señal de corrupción.
             "confidence": "resolved"}]}
 ```
 
-`kind` es `crate`, `module`, `file`, `symbol` o `test`. Una arista es `contains`,
-`import`, `call` o `test`. `confidence` es `resolved` o `candidate` y es
-ausente en los bordes de contención. `language` es el nombre del idioma en minúsculas.
+`kind` es `crate`, `module`, `file`, `symbol` o `test`. Una arista es `contains`, `import`, `call` o `test`. `confidence` es `resolved` o `candidate` y está ausente en los bordes de contención. `language` es el nombre en minúsculas del idioma.
 
-Con `--around`, el documento agrega `focus`, `depth` y `direction`; cada nodo
-añade `distance`.
+Con `--around`, el documento añade `focus`, `depth` y `direction`; Cada nodo añade `distance`.
 
-Con `--changed`, el documento suma `base` y un conteo numérico de `changes`; un
-el nodo cambiado agrega `status` y `distance`, y una persona que llama llega a través de un borde de prueba
-añade `test`.
+Con `--changed`, el documento añade `base` y un recuento numérico de `changes`; Un nodo modificado añade `status` y `distance`, y un llamador al que llega por un borde de prueba añade `test`.
 
-`--html` y `--json` no se pueden combinar.### `semantic-diff`
+`--html` y `--json` no pueden combinarse.
+
+### `semantic-diff`
 
 ```json
 {"changes": [{"kind": "renamed", "symbol": "c", "symbol_kind": "function",
@@ -173,29 +162,25 @@ añade `test`.
  "truncated": false}
 ```
 
-`kind` es uno de `moved`, `renamed`, `shifted`, `modified`, `added`, `removed`.
-Un cambio de `moved` lleva las rutas `from` y `to`; un cambio `renamed` lleva el
-nombres antiguos y nuevos; un cambio `shifted` lleva `from_path`, `from_name`,
-`to_path` y `similarity`.
+`kind` es uno de `moved`, `renamed`, `shifted`, `modified`, `added`, `removed`. Un cambio `moved` lleva caminos `from` y `to`; Un cambio `renamed` lleva los nombres antiguos y nuevos; Un cambio `shifted` conlleva `from_path`, `from_name`, `to_path` y `similarity`.
 
-## # `callers`
+### `callers`
 
 ```json
 {"callers": [{"symbol": "a", "path": "lib.rs", "line": 1}]}
 ```
 
-Sólo se enumeran las personas que llaman directamente.
+Solo aparecen los llamantes directos.
 
-## # `impact`
+### `impact`
 
 ```json
 {"impact": [{"symbol": "a", "path": "lib.rs", "line": 1}]}
 ```
 
-El más cercano primero. Una persona que llama de prueba está marcada en la salida humana; el cuerpo JSON no tiene
-bandera de prueba separada.
+Primero el más cercano. Un llamador de prueba se marca en la salida humana; el cuerpo JSON no tiene una bandera de prueba separada.
 
-## # `review`
+### `review`
 
 `review --json` requiere `--once`.
 
@@ -203,40 +188,38 @@ bandera de prueba separada.
 {"from": "...", "to": "...", "view": "impact", "frame": "..."}
 ```
 
-`view` es `impact`, `changes` o `queue`, o `null` cuando se usaba el valor predeterminado.
-`frame` es el mismo texto de tamaño fijo que imprime la pantalla `--once`.
+`view` es `impact`, `changes` o `queue`, o `null` cuando se utilizó el valor predeterminado. `frame` es el mismo texto de tamaño fijo que `--once` serigrafia.
 
-# # Almacenamiento
+## Almacenamiento
 
-## # `backup`
+### `backup`
 
 ```json
 {"bytes": 4338, "entries": 11, "digest": "...", "daemon_stopped": false}
 ```
 
-`digest` cubre el manifiesto y cada archivo copiado. Conjuntos `--stop-daemon`
-`daemon_stopped`.
+`digest` cubre el manifiesto y cada archivo copiado. `--stop-daemon` sets `daemon_stopped`.
 
-## # `restore`
+### `restore`
 
 ```json
 {"bytes": 4338, "entries": 11, "digest": "...", "verified": true}
 ```
 
-`verified` es falso sólo con `--no-verify`.
+`verified` es falso solo con `--no-verify`.
 
-## # `gc`
+### `gc`
 
-Un ensayo:
+Un ensayo en seco:
 
 ```json
 {"dry_run": true, "epochs": [], "checked": 7, "reachable": 6,
  "would_remove": ["..."], "would_remove_total": 1, "truncated": false}
 ```
 
-Una ejecución real utiliza `removed` y `removed_total` en lugar de `would_remove`.
+Una carrera real utiliza `removed` y `removed_total` en lugar de `would_remove`.
 
-Los comandos de época llevan `action`:
+Los comandos de epoch llevan `action`:
 
 ```json
 {"action": "epoch-open", "epoch": "...", "commit": "...", "roots": 9}
@@ -244,16 +227,15 @@ Los comandos de época llevan `action`:
 {"action": "epoch-close", "epoch": "...", "changed": true}
 ```
 
-## # `dictionary`
+### `dictionary`
 
 ```json
 {"current": null, "dictionaries": [], "trained": null, "applied": null, "pruned": null}
 ```
 
-`--train` llena `trained`; `--apply` ejecuta un reempaquetado y coloca el resultado del reempaquetado en
-`applied`; `--prune` llena `pruned`.
+`--train` llena `trained`; `--apply` ejecuta un reempaquetado y pone el resultado del reempaquetado en `applied`; `--prune` llena `pruned`.
 
-## # `repack`
+### `repack`
 
 ```json
 {"dry_run": true, "checked": 7, "rewritten": 0, "would_rewrite": 0,
@@ -261,25 +243,22 @@ Los comandos de época llevan `action`:
  "bytes_after": null, "pruned": 0, "would_prune": 0}
 ```
 
-Una carrera real llena las `rewritten`, `objects_after` y `bytes_after`. `--progress`
-escribe solo líneas de progreso en stderr, nunca en stdout.
+Una auténtica racha llena `rewritten`, `objects_after` y `bytes_after`. `--progress` escribe solo líneas de progreso a stderr, nunca a stdout.
 
-# # Red
+## Red
 
-## # `git import` y `git export`
+### `git import` y `git export`
 
 ```json
 {"blobs": 4, "trees": 3, "commits": 2, "tags": 1, "refs": 2,
  "skipped": ["refs/pull/1/head: object is missing"], "clean": false}
 ```
 
-`clean` es verdadero cuando `skipped` está vacío. Los dos comandos comparten el esquema; el
-El campo `command` dice `git-import` o `git-export`.
+`clean` es cierto cuando `skipped` está vacío. Los dos comandos comparten el esquema; el campo `command` indica `git-import` o `git-export`.
 
-# # Consumiendo la salida
+## Consumo de la salida
 
-Utilice `jq` o un cliente escrito. Verifique `ok` antes de leer el cuerpo y verifique
-`schema` antes de confiar en los nombres de los campos:
+Utiliza `jq` o un cliente tipado. Compruebe `ok` antes de leer el cuerpo y compruebe `schema` antes de confiar en los nombres de los campos:
 
 ```sh
 etymon log --json | jq -r 'select(.ok) | .commits[] | .oid'
@@ -288,20 +267,15 @@ etymon fsck --json | jq '.errors'
 etymon branch --json | jq -r '.branches[].name'
 ```
 
-Un estado de salida distinto de cero significa que el comando falló, incluso cuando se introdujo un objeto JSON.
-impreso. `ok` es la señal dentro de banda; el estado de salida es la señal de proceso.
+Un estado de salida distinto de cero significa que el comando falló, incluso cuando se imprimió un objeto JSON. `ok` es la señal en la propia salida; el estado de salida es la señal del proceso.
 
-# # ¿Qué no es JSON?
+## ¿Qué no es JSON?
 
-`etymon init`, `etymon commit`, `etymon reflog`, `etymon symbols`,
-`etymon conflicts`, los comandos de espacio de trabajo y arrendamiento, los comandos de plomería y
-los servidores de red imprimen sólo texto humano. `etymon commit --json` devuelve:
+`etymon init`, `etymon commit`, `etymon reflog`, `etymon symbols`, `etymon conflicts`, los comandos de espacio de trabajo y de arrendamiento, los comandos de bajo nivel y los servidores de red imprimen solo texto humano. `etymon commit --json` devuelve:
 
 ```json
 {"schema": 1, "command": "commit", "ok": false,
  "error": {"code": "unsupported_json", "message": "--json is not supported for this command"}}
 ```
 
-No analice el texto humano de esos comandos en un script de larga duración. Utilice el
-comando JSON admitido, o lea el identificador que imprime el comando de plomería
-su única línea de salida.
+No analices el texto humano de esos comandos en un script de larga duración. Usa el comando JSON compatible o lee el identificador que el comando de bajo nivel imprime en su única línea de salida.

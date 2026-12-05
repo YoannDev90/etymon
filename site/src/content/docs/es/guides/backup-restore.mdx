@@ -8,28 +8,22 @@ Una copia de seguridad es una copia verificada del estado duradero de un reposit
 - `repo`, `HEAD`, `ready` y el sidecar del puente Git;
 - `objects/`, `dicts/`, `log/` y `outbox/`.
 
-Se excluyen los espacios de trabajo, cachés, sockets y archivos de bloqueo: son reconstruibles,
-proceso local o transitorio. La copia de seguridad contiene un repositorio, no una colección.
+Se excluyen los espacios de trabajo, cachés, sockets y archivos de bloqueo: son reconstruibles, locales de proceso o transitorios. La copia de seguridad contiene un único repositorio, no una colección.
 
-# # Copia de seguridad
+## Reversión
 
 ```sh
 etymon backup /backups/etymon-2026-12-05
 etymon backup --stop-daemon /backups/etymon-point-in-time
 ```
 
-`backup` rechaza un objetivo que no esté vacío. Se necesita la guardia de colección compartida, por lo que un
-El `etymon gc` concurrente no puede eliminar un objeto mientras se copia. Cada archivo va
-a través de un hasher BLAKE3 y el `manifest` se escribe al final.
+`backup` rechaza un objetivo no vacío. Toma el protector de colección compartido, por lo que un `etymon gc` concurrente no puede eliminar un objeto mientras se copia. Cada archivo pasa por un hasher BLAKE3 y el `manifest` se escribe al final.
 
-El orden es referencias, bandeja de salida, registro, objetos, diccionarios. Un escritor en vivo puede agregar
-entradas que la copia de seguridad no ve, pero no puede hacer que falte el nombre de una entrada copiada
-objeto. Por lo tanto, una copia de seguridad en vivo es un prefijo válido, no una instantánea de un instante.
+El orden es referencias, bandeja de salida, registro, objetos, diccionarios. Un escritor en activo puede añadir entradas que la copia de seguridad no ve, pero no puede convertir un nombre de entrada copiado en objeto ausente. Por tanto, una copia de seguridad en vivo es un prefijo válido, no una instantánea de un instante.
 
-`--stop-daemon` detiene primero el daemon local, lo que proporciona un momento estricto
-copia de seguridad. El daemon permanece detenido; Inícielo de nuevo cuando finalice la copia de seguridad.
+`--stop-daemon` detiene primero al daemon local, lo que proporciona una copia de seguridad estricta en un punto en el tiempo. El daemon permanece detenido; Inícialo de nuevo cuando la copia de seguridad esté terminada.
 
-# # Manifiesto
+## Manifiesto
 
 ```text
 etymon-backup: 1
@@ -42,36 +36,29 @@ digest: <BLAKE3 of the body>
 ...
 ```
 
-`digest` cubre el cuerpo, no el encabezado. Una restauración verifica el resumen del manifiesto,
-cada resumen y longitud de archivo, el recuento de entradas y el recuento de bytes.
+`digest` cubre el cuerpo, no la cabeza. Una restauración verifica el resumen manifiesto, cada digest y longitud de archivo, el recuento de entradas y el recuento de bytes.
 
-# # Restaurar
+## Restaurar
 
 ```sh
 mkdir /restored
 etymon restore /backups/etymon-2026-12-05 /restored
 ```
 
-El `.etymon` del objetivo debe estar ausente o vacío. Restaurar verifica todo antes
-crea `.etymon`; una copia de seguridad manipulada falla sin dejar una restaurada
-repositorio.
+La `.etymon` del objetivo debe estar ausente o vacía. Restaurar verifica todo antes de crear `.etymon`; Una copia de seguridad manipulada falla sin salir de un repositorio restaurado.
 
-Una vez que los archivos estén en su lugar, la restauración ejecuta `fsck` e informa `fsck clean`. uso
-`--no-verify` solo cuando la persona que llama lo verificará más tarde; un fsck fallido se informa como
-una restauración fallida, aunque el `.etymon` restaurado se conserva para su inspección.
+Una vez que los archivos estén en su lugar, la restauración se ejecuta `fsck` e informa `fsck clean`. Utilice `--no-verify` solo cuando el llamante lo verifique más tarde; Un FSCK fallido se reporta como restauración fallida, aunque el `.etymon` restaurado se conserva para su inspección.
 
-# # ¿Qué no está en la copia de seguridad?
+## ¿Qué no está en la copia de seguridad?
 
 - espacios de trabajo y sus superposiciones;
-- `.etymon/index` y `stats` por espacio de trabajo;
-- enchufes y limas de bloqueo;
-- el contador `store-bytes` y su cerradura.
+- `.etymon/index` y por espacio de trabajo `stats`;
+- sockets y archivos de cerraduras;
+- El contador `store-bytes` y su cerradura.
 
-El contador y la cerradura son cachés, no un estado duradero: se reconstruyen al día siguiente.
-escribir cuando esté ausente. Una restauración es un momento determinado, no un reemplazo del
-registro de operaciones. Un agente debe recrear sus espacios de trabajo desde el repositorio restaurado.
+El contador y el bloqueo son cachés, no estado duradero: se reconstruyen en la siguiente escritura cuando están ausentes. Una restauración es un momento determinado, no un reemplazo del registro de operaciones. Un agente debe recrear sus espacios de trabajo desde el repositorio restaurado.
 
-# # Una rutina segura
+## Una rutina segura
 
 ```sh
 # Nightly, with a quiescent daemon
@@ -84,27 +71,21 @@ cd /tmp/etymon-restore
 etymon fsck
 ```
 
-# # Copia de seguridad en vivo versus copia de seguridad detenida
+## Copia de seguridad en vivo frente a copia de seguridad detenida
 
-| Modo | Consistencia | daemon |
+| Mode | Consistencia | Daemon |
 | --- | --- | --- |
-| `backup TARGET` | prefijo válido; un escritor simultáneo puede agregar entradas que la copia de seguridad omite | sigue funcionando |
-| `backup --stop-daemon TARGET` | momento en el tiempo | detenido antes de la copia; empezar de nuevo después |
+| `backup TARGET` | prefijo válido; un escritor concurrente puede añadir entradas que la copia de seguridad no detecte | Stays Running |
+| `backup --stop-daemon TARGET` | punto en el tiempo | se detuvo antes de la copia; Empieza de nuevo después |
 
-Utilice el modo en vivo cuando la ventana de respaldo sea más importante que el momento exacto
-consistencia. Utilice `--stop-daemon` antes de un lanzamiento, una migración o cualquier operación
-donde "el estado en este instante" es el requisito.
+Utiliza el modo en vivo cuando la ventana de copia de seguridad importe más que la consistencia exacta en un punto en el tiempo. Utilice `--stop-daemon` antes de una publicación, migración o cualquier operación en la que "el estado en este instante" sea el requisito.
 
-# # Modos de falla
+## Modos de fallo
 
-* *El objetivo no está vacío.** `backup` y `restore` se niegan en lugar de fusionarse.
+**El objetivo no está vacío.** `backup` y `restore` rechazar en lugar de fusionarse.
 
-* *El manifiesto no se verifica.** La copia de seguridad está dañada o fue modificada. Restaurar
-no crea nada.
+**El manifiesto no verifica.** La copia de seguridad está corrupta o fue modificada. Restaurar no crea nada.
 
-* *`fsck` falla después de la restauración.** Los archivos están en su lugar y se conservan para su inspección.
-La copia de seguridad se verificó, por lo que la falla es un error del repositorio; mantener el restaurado
-directorio y el manifiesto.
+**`fsck` falla tras la restauración.** Los archivos están en su lugar y guardados para inspección. La copia de seguridad está verificada, por lo que el fallo es un error del repositorio; Conserva el directorio restaurado y el manifiesto.
 
-* *Falta un espacio de trabajo.** No se realizan copias de seguridad de los espacios de trabajo intencionalmente. recrear
-ellos con `etymon checkout` de las referencias restauradas.
+**Falta un espacio de trabajo.** Los espacios de trabajo no se guardan intencionadamente. Recréalos con `etymon checkout` de las referencias restauradas.

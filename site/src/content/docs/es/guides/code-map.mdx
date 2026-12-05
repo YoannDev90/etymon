@@ -1,17 +1,13 @@
 ---
 title: "Leer el mapa del código"
-description: "Exporte módulos, archivos, símbolos, imports y llamadas para una revisión o una parte específica de la misma."
+description: "Exporta módulos, archivos, símbolos, importaciones y llamadas para una revisión, o una parte específica de la misma."
 ---
 
-`etymon map` convierte una revisión en un grafo. El mismo grafo alimenta a los agentes a través de
-un documento JSON versionado y humanos a través de una vista HTML autónoma.
+`etymon map` convierte una revisión en un grafo. El mismo grafo alimenta a los agentes a través de un documento JSON versionado y a los humanos mediante una vista HTML autónoma.
 
-El repositorio nunca necesita este grafo. Se deriva de los extractos por blob,
-se unió en el momento de la consulta. Una llamada escrita dentro de una macro es invisible, un método
-alcanzado a través de un valor es invisible, y una importación que no se puede resolver es
-no adivinado. Esos límites son parte de la respuesta.
+El repositorio nunca necesita este grafo. Se deriva de los extractos por bloque, unidos en el momento de la consulta. Una llamada escrita dentro de una macro es invisible, un método al que se accede mediante un valor es invisible y no se adivina una importación que no puede resolverse. Esos límites forman parte de la respuesta.
 
-# # El comando
+## El comando
 
 ```sh
 etymon map                    # HEAD, human summary
@@ -22,8 +18,7 @@ etymon map --around parse --depth 2 --direction callers
 etymon map --changed <old> <new>
 ```
 
-`REVISION` tiene como valor predeterminado `HEAD`. La forma humana imprime la revisión, el nombre de el crate.
-y cuenta por tipo de nodo y borde.
+`REVISION` por defecto es `HEAD`. La forma humana imprime la revisión, el nombre de la crate y cuenta por nodo y tipo de aristas.
 
 ```console
 $ etymon map HEAD
@@ -33,42 +28,38 @@ nodes: 4 crate, 19 module, 141 file, 1289 symbol, 212 test
 edges: 1549 contains, 46 import, 2101 call, 206 test
 ```
 
-# # Nodos
+## Nodos
 
-Cada nodo tiene un identificador entero denso, válido sólo dentro de un documento.
+Cada nodo tiene un identificador entero denso, válido solo dentro de un documento.
 
-| Amable | Significado | Campos importantes |
+| Kind | Significado | Campos importantes |
 | --- | --- | --- |
 | `crate` | raíz del repositorio | `name` |
-| `module` | ruta del módulo como `crate::parse` | `name`, `module` |
-| `file` | un camino en la revisión | `path` |
-| `symbol` | una declaración de un extracto | `name`, `path`, `line`, `end_line`, `symbol_kind` |
-| `test` | un archivo bajo `tests/`, en su propio módulo `test::` | `name`, `path` |
+| `module` | ruta de módulos como `crate::parse` | `name`, `module` |
+| `file` | una ruta en la revisión | `path` |
+| `symbol` | Una declaración a partir de un extracto | `name`, `path`, `line`, `end_line`, `symbol_kind` |
+| `test` | un archivo bajo `tests/`, en su propio módulo de `test::` | `name`, `path` |
 
-Un símbolo también lleva su `module` y `language`. La huella digital no
-exportado: es útil para comparar revisiones, no para dibujar un mapa, y
-cuesta tokens sin ayudar a la navegación.
+Un símbolo también lleva su `module` y su `language`. La huella no se exporta: es útil para comparar revisiones, no para dibujar un mapa, y cuesta tokens sin ayudar a la navegación.
 
-# # Bordes
+## Aristas
 
-| Amable | Desde | Para | Significado |
+| Kind | Desde | A | Significado |
 | --- | --- | --- | --- |
-| `contains` | crate | módulo, archivo | la raíz posee cada módulo y archivo |
+| `contains` | cajón | módulo, archivo | la raíz es propietaria de cada módulo y archivo |
 | `contains` | módulo | archivo | un archivo representa este módulo |
-| `contains` | archivo | símbolo | la declaración está en este archivo |
-| `contains` | módulo | símbolo | la declaración pertenece a este módulo |
-| `import` | archivo | módulo o símbolo | la importación se resuelve a ese objetivo |
-| `call` | símbolo | símbolo | la persona que llama nombra al destinatario |
-| `test` | símbolo de prueba | símbolo | una prueba llama al código de la biblioteca |
+| `contains` | archivo | símbolo | La declaración está en este archivo |
+| `contains` | módulo | símbolo | La declaración pertenece a este módulo |
+| `import` | archivo | módulo o símbolo | la importación se resuelve a ese destino |
+| `call` | símbolo | símbolo | El llamante nombra al destinatario |
+| `test` | Símbolo de prueba | símbolo | Una prueba llama al código de la biblioteca |
 
-Una arista lleva `line` cuando la fuente nombra una, y `confidence`:
+Una arista lleva `line` cuando la fuente nombra uno, y `confidence`:
 
-- `resolved`: el extractor resolvió el nombre en su archivo, o la tabla de importación
-  resolvió un candidato a exactamente un símbolo;
-- `candidate`: se importó el nombre pero no se pudo resolver ningún destino. el borde
-  apunta al módulo los nombres de importación, no a un símbolo adivinado.
+- `resolved`: el extractor resolvió el nombre en su archivo, o la tabla de importación resolvió un candidato con exactamente un símbolo;
+- `candidate`: el nombre fue importado pero no se pudo resolver ningún objetivo. El borde apunta al módulo que nombra la importación, no a un símbolo adivinado.
 
-Un candidato nunca se convierte en un llamado. Una arista equivocada es peor que ninguna arista.
+Un candidato nunca se convierte en una llamada. Un borde equivocado es peor que no tener filo.
 
 ## JSON
 
@@ -93,11 +84,9 @@ Un candidato nunca se convierte en un llamado. Una arista equivocada es peor que
 }
 ```
 
-El sobre es el que utiliza cada comando JSON: `schema`, `command`, `ok`.
-Los campos específicos del mapa son `revision`, `nodes`, `edges` y `truncated`.
-`truncated` siempre es falso en la versión 1; un presupuesto simbólico posterior puede establecerlo.
+El sobre es el que utiliza cada comando JSON: `schema`, `command`, `ok`. Los campos específicos del mapa son `revision`, `nodes`, `edges` y `truncated`. `truncated` siempre es falso en la versión 1; un presupuesto simbólico posterior podría establecerlo.
 
-# # Centrar una llamada vecinal
+## Enfocar un vecindario de llamadas
 
 ```sh
 etymon map HEAD --around tokenize
@@ -105,35 +94,28 @@ etymon map HEAD --around tokenize --depth 3 --direction callers
 etymon map HEAD --around Parser::new --depth 1 --direction callees
 ```
 
-`--around` mantiene solo la vecindad de llamadas resueltas de un símbolo, desnudo o
-calificado. `--depth` cuenta saltos y el valor predeterminado es 2. `--direction` es `callers`,
-`callees` o `both`.
+`--around` mantiene únicamente el entorno de llamadas resueltas de un símbolo, desnudo o calificado. `--depth` cuenta los saltos y por defecto es 2. `--direction` es `callers`, `callees` o `both`.
 
-Un documento enfocado suma `focus`, `depth` y `direction`; cada nodo suma su
-`distance` de las semillas. Los identificadores se reasignan para que el documento enfocado sea
-todavía denso.
+Un documento enfocado añade `focus`, `depth` y `direction`; Cada nodo añade su `distance` de las semillas. Los identificadores se reasignan para que el documento enfocado siga siendo denso.
 
-# # Símbolos cambiados
+## Símbolos modificados
 
 ```sh
 etymon map --changed <old> <new>
 etymon map --changed <old> <new> --json
 ```
 
-Esto mantiene los símbolos que informa `semantic-diff` entre las dos revisiones, además
-sus interlocutores directos en la nueva revisión. Un nodo cambiado tiene `distance` 0 y un
-`status`:| Estado | Significado |
-| --- | --- |
-| `added` | el símbolo existe sólo en la nueva revisión |
-| `removed` | el símbolo existe sólo en la revisión anterior |
-| `changed` | misma ruta y nombre, diferente cuerpo |
-| `moved` | misma huella digital, diferente camino |
-| `renamed` | misma huella digital, diferente nombre |
+Esto mantiene los símbolos `semantic-diff` informes entre las dos revisiones, además de sus llamantes directos en la nueva revisión. Un nodo modificado tiene `distance` 0 y un `status`:
 
-Una persona que llama tiene `distance` 1 y `test` cuando el borde es un borde de prueba. un eliminado
-El símbolo mantiene la ruta y las líneas que tenía en la revisión anterior. El documento lleva
-`base` y `revision`. Sólo se conservan los bordes de llamada y prueba resueltos; contención
-los bordes no lo son, porque el punto es una pequeña respuesta.
+| Estado | Significado |
+| --- | --- |
+| `added` | el símbolo existe solo en la nueva revisión |
+| `removed` | el símbolo existe solo en la revisión antigua |
+| `changed` | Mismo camino y nombre, cuerpo diferente |
+| `moved` | misma huella digital, ruta diferente |
+| `renamed` | Misma huella digital, nombre diferente |
+
+Un llamador tiene `distance` 1 y `test` cuando el borde es un borde de prueba. Un símbolo eliminado conserva el trazado y las líneas que tenía en la revisión antigua. El documento contiene `base` y `revision`. Solo se conservan los bordes resueltos de llamada y prueba; Los bordes de contención no lo son, porque la cuestión es una respuesta pequeña.
 
 ## HTML
 
@@ -142,17 +124,11 @@ etymon map HEAD --html map.html
 xdg-open map.html
 ```
 
-El archivo contiene el grafo JSON, los estilos y el renderizador. no carga nada
-de la red. Consulte [Buscar y navegar por el mapa](/etymon/es/guides/map-search/)
-para los controles.
+El archivo contiene el JSON del grafo, los estilos y el renderizador. No carga nada desde la red. Consulta [Buscar y navegar por el mapa del código](/etymon/es/guides/map-search/) para los controles.
 
-# # Límites
+## Límites
 
-- La extracción es sintáctica. Las llamadas dentro de macros y las llamadas a través de valores no son
-  resuelto.
-- Una importación que no se puede resolver produce un borde `candidate` en un módulo, no
-  una llamada a un símbolo adivinado.
-- Un archivo de prueba no forma parte del índice de símbolos, pero el grafo de llamadas lo lee con un
-  Nombre del módulo `test::`, para que un cambio pueda llegar a sus pruebas.
-- El grafo es para una revisión. Utilice `--changed` o `semantic-diff` para comparar
-  dos.
+- La extracción es sintáctica. Las llamadas dentro de macros y las llamadas a través de valores no se resuelven.
+- Una importación que no puede resolverse produce una `candidate` arista a un módulo, no una llamada a un símbolo adivinado.
+- Un archivo de prueba no forma parte del índice de símbolos, pero el grafo de llamadas lo lee con un nombre de módulo `test::`, de modo que un cambio pueda llegar a sus pruebas.
+- El grafo corresponde a una revisión. Usa `--changed` o `semantic-diff` para comparar dos.

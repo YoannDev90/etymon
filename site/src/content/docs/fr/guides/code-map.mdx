@@ -1,17 +1,13 @@
 ---
 title: "Lire la carte du code"
-description: "Exportez des modules, des fichiers, des symboles, des imports et des appels pour une révision, ou une partie ciblée de celle-ci."
+description: "Exportez des modules, des fichiers, des symboles, des importations et des appels pour une révision, ou une partie ciblée de celle-ci."
 ---
 
-`etymon map` transforme une révision en graphe. Le même graphe alimente les agents à travers
-un document JSON versionné et des humains via une vue HTML autonome.
+`etymon map` transforme une révision en graphe. Le même graphe alimente les agents par le biais d'un document JSON versionné et les humains par le biais d'une vue HTML autonome.
 
-Le dépôt n'a jamais besoin de ce graphe. Il est dérivé des extraits par blob,
-rejoint au moment de la requête. Un appel écrit dans une macro est invisible, une méthode
-atteint via une valeur est invisible, et une importation qui ne peut pas être résolue est
-pas deviné. Ces limites font partie de la réponse.
+Le dépôt n’a jamais besoin de ce graphe. Il est dérivé des extraits par blob, joints au moment de la requête. Un appel écrit à l'intérieur d'une macro est invisible, une méthode atteinte par l'intermédiaire d'une valeur est invisible, et une importation qui ne peut pas être résolue n'est pas devinée. Ces limites font partie de la réponse.
 
-# # La commande
+## La commande
 
 ```sh
 etymon map                    # HEAD, human summary
@@ -22,8 +18,7 @@ etymon map --around parse --depth 2 --direction callers
 etymon map --changed <old> <new>
 ```
 
-`REVISION` est par défaut `HEAD`. La forme humaine imprime la révision, le nom de le crate
-et compte par type de nœud et de arête.
+`REVISION` prend par défaut la valeur `HEAD`. Le formulaire lisible par l’humain imprime la révision, le nom de la crate et les décomptes par type de nœud et d’arête.
 
 ```console
 $ etymon map HEAD
@@ -33,42 +28,38 @@ nodes: 4 crate, 19 module, 141 file, 1289 symbol, 212 test
 edges: 1549 contains, 46 import, 2101 call, 206 test
 ```
 
-# # Nœuds
+## Nœuds
 
-Chaque nœud possède un identifiant entier dense, valable uniquement à l'intérieur d'un seul document.
+Chaque nœud possède un identifiant entier dense, valable uniquement à l’intérieur d’un seul document.
 
-| Genre | Signification | Champs importants |
+| Catégorie | Motif | Champs importants |
 | --- | --- | --- |
 | `crate` | racine du dépôt | `name` |
-| `module` | chemin de module tel que `crate::parse` | `name`, `module` |
+| `module` | chemin du module tel que `crate::parse` | `name`, `module` |
 | `file` | un chemin dans la révision | `path` |
 | `symbol` | une déclaration à partir d'un extrait | `name`, `path`, `line`, `end_line`, `symbol_kind` |
 | `test` | un fichier sous `tests/`, dans son propre module `test::` | `name`, `path` |
 
-Un symbole porte également ses `module` et `language`. L'empreinte digitale n'est pas
-exporté : il est utile pour comparer les révisions, pas pour dessiner une carte, et il
-coûte des jetons sans aider à la navigation.
+Un symbole porte également ses `module` et `language`. L'empreinte numérique n'est pas exportée : elle est utile pour comparer les révisions, mais pas pour dessiner une carte, et elle coûte des jetons sans aider à la navigation.
 
-# # Bords
+## Arêtes
 
-| Genre | De | À | Signification |
+| Catégorie | À partir de | A | Motif |
 | --- | --- | --- | --- |
-| `contains` | crate | module, fichier | la racine possède chaque module et fichier |
-| `contains` | modules | fichier | un fichier représente ce module |
-| `contains` | fichier | symbole | la déclaration est dans ce fichier |
-| `contains` | modules | symbole | la déclaration appartient à ce module |
-| `import` | fichier | module ou symbole | l'importation est résolue vers cette cible |
+| `contains` | cagette | module, fichier | l’utilisateur root est propriétaire de tous les modules et de tous les fichiers |
+| `contains` | module | fichier | un fichier représente ce module |
+| `contains` | fichier | symbole | la déclaration se trouve dans ce fichier |
+| `contains` | module | symbole | la déclaration appartient à ce module |
+| `import` | fichier | module ou symbole | l'importation correspond à cette cible |
 | `call` | symbole | symbole | l'appelant nomme l'appelé |
-| `test` | symbole d'essai | symbole | un test appelle le code de la bibliothèque |
+| `test` | symbole de test | symbole | un test appelle du code de bibliothèque |
 
-Un arc porte `line` lorsque la source en nomme un, et `confidence` :
+Une arête porte `line` lorsque la source en nomme une, et `confidence` :
 
-- `resolved` : l'extracteur a résolu le nom dans son fichier, ou la table d'import
-résolu un candidat avec exactement un symbole ;
-- `candidate` : le nom a été importé mais aucune cible n'a pu être résolue. Le arête
-pointe vers le module les noms d'importation, pas vers un symbole deviné.
+- `resolved` : l’extracteur a résolu le nom dans son fichier, ou la table d’importation a résolu un candidat à exactement un symbole ;
+- `candidate` : le nom a été importé, mais aucune cible n’a pu être résolue. L’arête pointe vers le module dont les noms sont importés, et non vers un symbole supposé.
 
-Un candidat ne devient jamais un appel. Un mauvais arête est pire que pas de arête.
+Un candidat ne devient jamais un appel. Un mauvais avantage est pire qu’aucun avantage.
 
 ## JSON
 
@@ -93,11 +84,9 @@ Un candidat ne devient jamais un appel. Un mauvais arête est pire que pas de ar
 }
 ```
 
-L'enveloppe est celle utilisée par chaque commande JSON : `schema`, `command`, `ok`.
-Les champs spécifiques à la carte sont `revision`, `nodes`, `edges` et `truncated`.
-`truncated` est toujours faux dans la version 1 ; un budget symbolique ultérieur peut le définir.
+L'enveloppe est celle utilisée par chaque commande JSON : `schema`, `command`, `ok`. Les champs spécifiques à la carte sont `revision`, `nodes`, `edges` et `truncated`. `truncated` est toujours faux dans la version 1 ; un budget de jetons ultérieur peut le définir.
 
-# # Concentrer un quartier d'appel
+## Cibler un voisinage
 
 ```sh
 etymon map HEAD --around tokenize
@@ -105,37 +94,28 @@ etymon map HEAD --around tokenize --depth 3 --direction callers
 etymon map HEAD --around Parser::new --depth 1 --direction callees
 ```
 
-`--around` conserve uniquement le voisinage d'appel résolu d'un symbole, nu ou
-qualifié. `--depth` compte les sauts et la valeur par défaut est 2. `--direction` est `callers`,
-`callees` ou `both`.
+`--around` ne conserve que le voisinage d’appel résolu d’un symbole, simple ou qualifié. `--depth` compte les sauts et a une valeur par défaut de 2. `--direction` est `callers`, `callees` ou `both`.
 
-Un document ciblé ajoute `focus`, `depth` et `direction` ; chaque nœud ajoute son
-`distance` à partir des graines. Les identifiants sont remappés afin que le document ciblé soit
-encore dense.
+Un document ciblé ajoute `focus`, `depth` et `direction` ; chaque nœud ajoute son `distance` à partir des germes. Les identifiants sont remappés afin que le document ciblé reste dense.
 
-# # Symboles modifiés
+## Symboles modifiés
 
 ```sh
 etymon map --changed <old> <new>
 etymon map --changed <old> <new> --json
 ```
 
-Cela conserve les symboles `semantic-diff` rapportés entre les deux révisions, plus
-leurs appelants directs dans la nouvella révision. Un nœud modifié a `distance` 0 et un
-`status` :
+Cela conserve les symboles que `semantic-diff` rapporte entre les deux révisions, ainsi que leurs appelants directs dans la nouvelle révision. Un nœud modifié a `distance` 0 et un `status` :
 
-| Statut | Signification |
+| Statut | Motif |
 | --- | --- |
-| `added` | le symbole n'existe que dans la nouvella révision |
-| `removed` | le symbole n'existe que dans l'ancienne révision |
-| `changed` | même chemin et même nom, corps différent |
-| `moved` | même empreinte digitale, chemin différent |
+| `added` | le symbole n’existe que dans la nouvelle révision |
+| `removed` | le symbole n’existe que dans l’ancienne révision |
+| `changed` | même chemin et même nom, mais corps différent |
+| `moved` | même empreinte digitale, parcours différent |
 | `renamed` | même empreinte digitale, nom différent |
 
-Un appelant a `distance` 1 et `test` lorsque le front est un front de test. Un supprimé
-Le symbole conserve le chemin et les lignes qu'il avait dans l'ancienne révision. Le document porte
-`base` et `revision`. Seuls les fronts d’appel et de test résolus sont conservés ; confinement
-les arêtes ne le sont pas, car le point est une petite réponse.
+Un appelant a `distance` 1, et `test` lorsque l'arête est une arête de test. Un symbole supprimé conserve le chemin et les lignes qu'il avait dans l'ancienne révision. Le document porte `base` et `revision`. Seules les arêtes d’appel et de test résolues sont conservées ; les arêtes de confinement ne le sont pas, car le point est une petite réponse.
 
 ## HTML
 
@@ -144,17 +124,11 @@ etymon map HEAD --html map.html
 xdg-open map.html
 ```
 
-Le fichier contient le graphe JSON, les styles et le moteur de rendu. Ça ne charge rien
-du réseau. Voir [Rechercher et naviguer sur la carte](/etymon/fr/guides/map-search/)
-pour les contrôles.
+Le fichier contient le graphe JSON, les styles et le moteur de rendu. Il ne charge rien depuis le réseau. Voir [Rechercher et naviguer sur la carte](/etymon/fr/guides/map-search/) pour connaître les commandes.
 
-# # Limites
+## Limite
 
-- L'extraction est syntaxique. Les appels à l'intérieur des macros et les appels via des valeurs ne sont pas
-résolu.
-- Une importation qui ne peut pas être résolue produit une arête `candidate` sur un module, pas
-un appel à un symbole deviné.
-- Un fichier de test ne fait pas partie de l'index des symboles, mais le graphe d'appel le lit avec un
-Nom du module `test::`, afin qu'un changement puisse atteindre ses tests.
-- Le graphe est pour une révision. Utilisez `--changed` ou `semantic-diff` pour comparer
-deux.
+- L’extraction est syntaxique. Les appels à l’intérieur des macros et les appels via des valeurs ne sont pas résolus.
+- Une importation qui ne peut pas être résolue produit une arête `candidate` vers un module, et non un appel à un symbole supposé.
+- Un fichier de test ne fait pas partie de l’index des symboles, mais le graphe d’appels le lit avec un nom de module `test::`, de sorte qu’une modification peut atteindre ses tests.
+- Le graphique concerne une seule révision. Utilisez `--changed` ou `semantic-diff` pour en comparer deux.

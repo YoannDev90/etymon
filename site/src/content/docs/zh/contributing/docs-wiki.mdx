@@ -1,27 +1,25 @@
 ---
 title: "文档和 wiki"
-description: "编辑 MDX 源代码、构建网站并同步 GitHub wiki，而无需伪造事实。"
+description: "编辑 MDX 源代码，搭建网站，并同步 GitHub 维基，但不分叉事实。"
 ---
 
-该文档有一个真实来源：
-`site/src/content/docs/` 下的 MDX 文件。该网站是由它们构建的，GitHub wiki 是由它们生成的。wiki 是一个发布目标，而不是第二个地方要
-写。
+文档中只有一个真实来源：`site/src/content/docs/`下的MDX文件。网站是基于这些数据构建的，GitHub 维基也是由此生成的。维基是一个发表的目标，而不是第二个写作的地方。
 
 ## 布局
 
 ```text
 site/
-  astro.config.mjs        Starlight 配置、语言列表、站点 URL
-  src/nav.mjs             侧边栏分组及其翻译
-  package.json            build、wiki:export、wiki:import、wiki:publish
-  src/content/docs/       源文件：英语位于根目录
+  astro.config.mjs        Starlight config, locale list, site URL
+  src/nav.mjs             sidebar groups and their translations
+  package.json            build, wiki:export, wiki:import, wiki:publish
+  src/content/docs/       the source: English at the root
     index.mdx
     start/
     concepts/
     guides/
     reference/
     contributing/
-    fr/ es/ zh/           翻译副本，slug 相同
+    fr/ es/ zh/           translated copies, same slugs
   src/styles/custom.css
   scripts/
     wiki-lib.mjs          shared frontmatter and page-name helpers
@@ -31,9 +29,9 @@ site/
   wiki/                   generated wiki pages, checked in
 ```
 
-## 写一个页面
+## 写一页
 
-每个页面都以 frontmatter:
+每页以前言开头：
 
 ```mdx
 ---
@@ -44,21 +42,18 @@ description: Export modules, files, symbols, imports and calls for one revision.
 The body starts here.
 ```
 
-`title` 成为页面标题和 wiki 页面名称。`description`
-成为元描述和侧边栏摘要。引用
-包含冒号的描述：
+`title`成为页面标题和维基页面名称。`description`就变成了元描述和侧栏摘要。引用一段包含冒号的描述：
 
 ```yaml
 description: "Use the map: search, filters and details."
 ```
 
-，其中`slug`是`src/content/docs/`下不带扩展名的路径：
-`guides/code-map.mdx`是`guides/code-map`。`index.mdx` 是主页。
+`slug`是`src/content/docs/`下但不延伸的路径：`guides/code-map.mdx`为`guides/code-map`。`index.mdx`是主页。
 
-# # 添加页面
+## 添加页面
 
-1. 在正确的目录中创建 MDX 文件。
-2. 将其添加到 `site/src/nav.mjs` 的 `GROUPS` 数组，并补全 `translations`：
+1. 在正确的目录中创建MDX文件。
+2. 将其添加到`site/src/nav.mjs`的`GROUPS`数组中，并附带翻译：
 
 ```js
 { label: 'Search and navigate the map',
@@ -74,17 +69,16 @@ description: "Use the map: search, filters and details."
 npm --prefix site run build
 ```
 
-4. 重新生成 wiki，并提交两者：
+4. 重新生成维基并提交两者：
 
 ```sh
 npm --prefix site run wiki:export
 git add site/src/content/docs site/wiki site/src/nav.mjs
 ```
 
-缺少侧边栏 slug 是构建错误，而不是警告。这是故意的：从侧边栏无法访问的页面，
-没有人会找到。
+侧栏缺失的 slug 是构建错误，不是警告。这是刻意为之：一个无法通过侧边栏访问的页面，意味着没人会找到。
 
-# # 构建站点
+## 搭建网站
 
 ```sh
 npm --prefix site install
@@ -92,8 +86,7 @@ npm --prefix site run build
 npm --prefix site run preview
 ```
 
-`build`写入`site/dist/`。`preview` 在本地提供该目录。`dev`启动
-用于写入的热重载服务器。
+`build`写`site/dist/`。`preview`本地服务该目录。`dev`启动一个热重载服务器进行写入。
 
 站点 URL 配置为：
 
@@ -102,148 +95,19 @@ site: 'https://YoannDev90.github.io',
 base: '/etymon',
 ```
 
-每个内部链接显式使用基础：
+每个内部链接都明确使用该基底：
 
 ```md
 [Read the code map](/etymon/zh/guides/code-map/)
 ```
 
-这就是使相同内容在`YoannDev90.github.io/etymon/`上工作的原因
- 稍后在自定义域下。
+这也是为什么同样的内容在`YoannDev90.github.io/etymon/`以及以后在自定义域名下都能正常使用的原因。
 
-# # 发布站点
+## 译本
 
-`.github/workflows/pages.yml` 构建 `site/` 并将 `site/dist/` 部署到 GitHub`site/dist/` 每次推送到触及的 `main` 时`site/`.
+英语是默认的语言，也存在于`src/content/docs/`的根源。法国人、西班牙人和中国人生活在`fr/`、`es/`和`zh/`之下，使用同一种鼻涕虫。星光为他们提供`/etymon/fr/`、`/etymon/es/`和`/etymon/zh/`。
 
-第一次，在仓库设置中启用页面并选择 **GitHub
-Actions** 作为源。该工作流程需要`pages: write`和`id-token: write`；
-均在文件中声明。
-
-发布的 URL 为：
-
-```text
-https://YoannDev90.github.io/etymon/
-```
-
-# # 生成 wiki
-
-```sh
-npm --prefix site run wiki:export
-```
-
-导出：
-
-- 读取每个 MDX 文件及其前文；
-- 从标题中导出 wiki 页面名称（`What is etymon?`变为
- `What-is-etymon`，`index.mdx`变为`Home`）；
-- 将`/etymon/<slug>/`链接转换为 wiki 页面链接;
-- 写入`site/wiki/<Page-Name>.md`;
-- 写入`_Sidebar.md`和`_Footer.md`;
-- 向每个页面添加隐藏的`<!-- etymon-source: <slug>.mdx -->`标记。
-
-标记是导入如何知道 wiki 页面属于哪个 MDX 文件 to.
-
-# # 发布 wiki
-
-wiki 是一个单独的 Git 仓库：
-
-```text
-https://github.com/YoannDev90/etymon.wiki.git
-```
-
-仅在启用 wiki 且至少存在一个页面后才存在。在 **Settings → Features → Wikis** 下启用 
-，或使用 API：
-
-```sh
-gh api -X PATCH repos/YoannDev90/etymon -F has_wiki=true
-```
-
-在 Web UI 中创建一个页面，以便 GitHub 初始化仓库，然后：
-
-```sh
-npm --prefix site run wiki:publish
-```
-
-该脚本导出页面，将 wiki 克隆到临时目录中，复制
-`site/wiki/*.md`，提交并推送。它使用环境 Git 凭据。设置
-`ETYMON_WIKI_REMOTE`以使用不同的遥控器，或设置`ETYMON_REPO`以更改用于构建默认 URL 的
-`owner/repo`。
-
-## 导入在 wiki 上进行的编辑
-
-A wiki 编辑有时对于拼写错误或屏幕截图更快。导入将其
-带回 MDX：
-
-```sh
-git clone https://github.com/YoannDev90/etymon.wiki.git /tmp/etymon-wiki
-cp /tmp/etymon-wiki/*.md site/wiki/
-npm --prefix site run wiki:import
-```
-
-导入：
-
-- 读取`site/wiki/*.md`;
-- 查找`<!-- etymon-source: ... -->`标记;
-- 剥离生成的页眉和页脚;
-- 将 wiki 页面链接转换回`/etymon/<slug>/`;
-- 替换匹配的 MDX 文件的主体，保留其前面的内容。
-
-查看差异。导入不会更改标题、侧边栏条目或 
- 没有标记的页面。
-
-# # 冲突规则
-
-不要同时在两个位置编辑同一页面。
-
-安全顺序是：
-
-1。导入任何 wiki 编辑；
-2。编辑 MDX;
-3。导出并发布 wiki。
-
-如果双方都发生更改，则导入会使用 wiki 正文覆盖 MDX 正文。
- 是有意为之的：wiki 是进行快速编辑的地方，而 MDX 是保存 
- 的地方。如果 wiki 编辑错误，请使用 `git checkout -- site/src` 丢弃它。
-
-# # wiki 不能携带的内容 
-
-- MDX 组件和导入：源不使用任何内容，导出不会翻译它们。
-- `title` 之外的 Starlight 特定 frontmatter 和`description`.
-- 站点的搜索索引、主题和导航：wiki 有自己的侧边栏。
-- MDX 文件之间的相对链接：使用 `/etymon/<slug>/`，以便导出可以 
- 转换它们。
-
-# # wiki 添加的内容
-
-- 与
-- 无需签出即可进行编辑。
-- 相同内容的第二个 URL。
-
-权衡是 wiki 不由 CI 审核。MDX 版本是。保持
-来源的权威性，并将 wiki 视为镜像。
-
-## 清单
-
-```sh
-npm --prefix site run build
-npm --prefix site run wiki:export
-git status --short site
-git add site/src/content/docs site/wiki site/astro.config.mjs
-git commit -m "docs: ..."
-git push
-npm --prefix site run wiki:publish
-```
-
-如果 `wiki:publish` 无法克隆，则 wiki 未启用或没有首页。
-启用它，创建页面，然后再次运行命令。
-
-# # 翻译
-
-英语是默认语言，位于 `src/content/docs/` 的根目录。法语、西班牙语和中文位于
-`fr/`、`es/`、`zh/`，使用相同的 slug。Starlight 在 `/etymon/fr/`、
-`/etymon/es/` 和 `/etymon/zh/` 提供这些页面。
-
-在 `site/astro.config.mjs` 中声明语言：
+请声明`site/astro.config.mjs`中的地点：
 
 ```js
 locales: {
@@ -254,11 +118,122 @@ locales: {
 },
 ```
 
-每个翻译页面有自己的 frontmatter，内部链接带有语言前缀：
+每个翻译页面都有自己的前置元数据，内部链接带有语言区域前缀：
 
 ```md
-[阅读代码图](/etymon/zh/guides/code-map/)
+[阅读代码地图](/etymon/zh/guides/code-map/)
 ```
 
-侧边栏标签位于 `site/src/nav.mjs`；每个分组和条目都有 `translations` 映射。
-wiki 导出只读取英文根目录，因此 wiki 保持单语言镜像，翻译由站点承载。
+侧边栏标签位于 `site/src/nav.mjs`；每个分组和每个条目都有一个 `translations` 映射。Wiki 导出只读取英文根目录，因此 Wiki 保持单一语言镜像，而网站则保留所有翻译。
+
+## 发布网站
+
+`.github/workflows/pages.yml`在每次推送到`site/` `main`时，`site/`构建并部署`site/dist/`到 GitHub Pages。
+
+第一次时，在仓库设置中启用 Pages，并选择 **GitHub Actions** 作为来源。工作流程需要`pages: write`和`id-token: write`;两者都声明在文件中。
+
+已发布的 URL 是：
+
+```text
+https://YoannDev90.github.io/etymon/
+```
+
+## 生成维基
+
+```sh
+npm --prefix site run wiki:export
+```
+
+出口方式：
+
+- 读取所有 MDX 文件及其前置项;
+- 根据标题推导出维基页面名称（`What is etymon?` 变为 `What-is-etymon`，`index.mdx` 变为 `Home`）;
+- 将`/etymon/<slug>/`链接转换为维基页面链接;
+- 写`site/wiki/<Page-Name>.md`;
+- 写`_Sidebar.md`和`_Footer.md`;
+- 在每页上添加隐藏的`<!-- etymon-source: <slug>.mdx -->`标记。
+
+标记是导入时用来判断维基页面属于哪个 MDX 文件的。
+
+## 发布维基
+
+维基是一个独立的 Git 仓库：
+
+```text
+https://github.com/YoannDev90/etymon.wiki.git
+```
+
+只有在维基启用且至少有一个页面存在后，它才会存在。在**设置→功能→维基**下启用，或通过API启用：
+
+```sh
+gh api -X PATCH repos/YoannDev90/etymon -F has_wiki=true
+```
+
+在网页界面创建一个页面，让GitHub初始化仓库，然后：
+
+```sh
+npm --prefix site run wiki:publish
+```
+
+脚本导出页面，将维基克隆到临时目录，复制`site/wiki/*.md`、提交并推送。它使用环境 Git 凭证。设置 `ETYMON_WIKI_REMOTE` 使用不同的远程器，或`ETYMON_REPO`更改用于构建默认 URL 的`owner/repo`。
+
+## 导入在维基上所做的编辑
+
+有时候，编辑维基会更快，处理错别字或截图。导入后又把它带回了MDX：
+
+```sh
+git clone https://github.com/YoannDev90/etymon.wiki.git /tmp/etymon-wiki
+cp /tmp/etymon-wiki/*.md site/wiki/
+npm --prefix site run wiki:import
+```
+
+进口：
+
+- 阅读`site/wiki/*.md`;
+- 找到`<!-- etymon-source: ... -->`标记;
+- 剥离生成的页眉和页脚;
+- 将维基页面链接转换回`/etymon/<slug>/`;
+- 替换匹配的 MDX 文件正文，保留其前置内容。
+
+复习一下差别。导入时不会更改标题、侧边栏条目或没有标记的页面。
+
+## 冲突规则
+
+不要同时在两个地方编辑同一页面。
+
+安全顺序是：
+
+1. 导入任何维基编辑内容;
+2. 编辑MDX;
+3. 导出并发布维基。
+
+如果双方都变了，导入会用维基正文覆盖MDX正文。这是刻意为之：维基是快速编辑的地方，MDX是存放这些内容的地方。如果维基编辑有误，就连同`git checkout -- site/src`一起丢弃。
+
+## 维基无法涵盖的内容
+
+- MDX 组件和导入：源组件不使用，导出时不转换它们。
+- 除`title`和`description`之外，还有专门针对星光的前置内容。
+- 网站的搜索索引、主题和导航：维基有自己的侧栏。
+- MDX文件之间的相对链接：使用`/etymon/<slug>/`以便导出时能够转换它们。
+
+## 维基新增的内容
+
+- 与仓库分开的页面历史。
+- 无需检出即可编辑。
+- 同一内容的第二个 URL。
+
+代价是维基不会被CI审核。MDX版本才是。保持来源权威，把维基当作镜子。
+
+## 清单
+
+```sh
+npm --prefix site run build
+npm --prefix site run wiki:export
+git status --short site
+git add site/src/content/docs site/wiki site/src/nav.mjs
+git commit -m "docs: ..."
+git push
+npm --prefix site run wiki:publish
+```
+
+如果`wiki:publish`无法克隆，则维基未启用或没有首页。启用它，创建一个页面，然后再次运行该命令。

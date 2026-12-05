@@ -1,36 +1,33 @@
 ---
 title: "Buscar y navegar por el mapa"
-description: "Utilice la vista HTML con capacidad de búsqueda: consulta, filtros, selección, personas que llaman y destinatarios."
+description: "Utiliza la vista HTML buscable: consulta, filtros, selección, llamadores y llamados."
 ---
 
-El mapa HTML es un archivo único e independiente. Contiene el grafo, los estilos.
-y el renderizador; no carga nada de la red.
+El mapa HTML es un único archivo autónomo. Contiene el grafo, los estilos y el renderizador; No carga nada desde la red.
 
 ```sh
 etymon map HEAD --html map.html
 xdg-open map.html
 ```
 
-Para un repositorio grande, todo el grafo es demasiado denso para leerlo solo como puntos. el
-El panel izquierdo es la parte que lo hace utilizable: búsqueda, filtros, una lista de resultados y un
-panel de detalles.
+Para un repositorio grande, todo el grafo es demasiado denso para leerlo solo como puntos. El panel izquierdo es la parte que lo hace utilizable: búsqueda, filtros, una lista de resultados y un panel de detalles.
 
-# # El diseño
+## La disposición
 
 | Área | Qué hace |
 | --- | --- |
 | Cuadro de búsqueda | Filtra símbolos por nombre, ruta o módulo |
-| Lista de resultados | Haga clic en un resultado para seleccionarlo; `Enter` selecciona el primero |
+| Lista de resultados | Haz clic en un resultado para seleccionarlo; `Enter` selecciona el primero |
 | `tests` | Mostrar u ocultar nodos de prueba |
-| `hide isolated` | Ocultar símbolos sin límite de llamada (activado de forma predeterminada) |
-| `rotate` | Activar o desactivar la rotación automática lenta |
-| Seleccionar módulo | Mantenga un módulo o todos los módulos |
+| `hide isolated` | Ocultar símbolos sin borde de llamada (activado por defecto) |
+| `rotate` | Activa o desactiva la rotación automática lenta |
+| Selección de módulo | Mantén un módulo, o todos los módulos |
 | Panel de detalles | Símbolo seleccionado, sus llamantes y sus destinatarios |
-| Lienzo | Arrastra para rotar, rueda para hacer zoom, haz doble clic para restablecer |
+| Lienzo | Arrastra para girar, rueda para hacer zoom, haz doble clic para restablecer |
 
-# # Buscar
+## Buscar
 
-Escriba un fragmento del nombre de un símbolo, una ruta o un módulo:
+Escribe un fragmento de un nombre de símbolo, una ruta o un módulo:
 
 ```text
 parse
@@ -38,30 +35,27 @@ crates/etymon-cli/src/semantic.rs
 crate::etymon-daemon::server
 ```
 
-La coincidencia no distingue entre mayúsculas y minúsculas y cubre los tres campos. Los resultados están ordenados:
+La coincidencia no distingue entre mayúsculas y minúsculas y abarca los tres campos. Los resultados están ordenados:
 
 1. nombre exacto;
 2. prefijo de nombre;
 3. el nombre contiene;
-4. la ruta contiene;
+4. el camino contiene;
 5. todo lo demás;
 6. por número de llamadas.
 
-El grafo atenúa todos los nodos que no coinciden y dibuja un anillo amarillo alrededor de cada coincidencia.
-Sólo las primeras coincidencias obtienen una etiqueta de texto; la lista de resultados es la confiable
-lugar para leer nombres.
+El grafo atenua cada nodo que no coincide y dibuja un anillo amarillo alrededor de cada coincidencia. Solo las primeras coincidencias reciben una etiqueta de texto; La lista de resultados es el lugar fiable para leer nombres.
 
-Presione `/` en cualquier lugar fuera del cuadro de búsqueda para enfocarlo. `Enter` selecciona el primero
-resultado. `Esc` borra la búsqueda y la selección.
+Pulsa `/` en cualquier lugar fuera del cuadro de búsqueda para enfocarlo. `Enter` selecciona el primer resultado. `Esc` borra la búsqueda y la selección.
 
-# # Seleccione un símbolo
+## Seleccione un símbolo
 
-Haga clic en un resultado o haga clic en un nodo del lienzo. La selección:
+Haz clic en un resultado o haz clic en un nodo del lienzo. La selección:
 
-- vuelve el nodo blanco;
-- atenúa todos los nodos que no sean vecinos directos;
-- colorea los bordes de las llamadas salientes cian y los bordes de las llamadas entrantes ámbar;
-- llena el panel de detalles.
+- convierte el nodo en blanco;
+- atenua a todo nodo que no sea vecino directo;
+- colorea los bordes de llamada saliente cian y los bordes de llamada entrante ámbar;
+- Rellena el panel de detalles.
 
 El panel de detalles muestra:
 
@@ -83,20 +77,15 @@ callees (34)
   ...
 ```
 
-Al hacer clic en una persona que llama o en una persona llamada, se selecciona para que pueda recorrer el grafo sin tener que ir.
-volver al cuadro de búsqueda. Los sitios de llamadas duplicadas están colapsados en la lista: un símbolo
-que llama a `denied` doce veces aparece una vez.
+Al hacer clic en un llamador o persona llamada lo selecciona, de modo que puedes recorrer el grafo sin volver al cuadro de búsqueda. Los sitios de llamadas duplicados se colapsan en la lista: aparece una vez un símbolo que `denied` llama doce veces.
 
-# # Filtros
+## Filtros
 
-`tests` está activado de forma predeterminada. Desactívelo para ver sólo los símbolos de la biblioteca.
+`tests` está activado por defecto. Apágalo para ver solo los símbolos de la biblioteca.
 
-`hide isolated` está activado de forma predeterminada. Un símbolo sin borde de llamada es un punto que no puede
-llevar a cualquier parte del grafo de llamadas; ocultarlo hace que el mapa sea mucho más pequeño. Gíralo
-desactivado para ver todas las declaraciones, incluidos los archivos sin llamadas.
+`hide isolated` está activado por defecto. Un símbolo sin borde de llamada es un punto que no puede dirigir a ningún lugar del grafo de llamadas; Ocultarlo hace que el mapa sea mucho más pequeño. Desapágalo para ver todas las declaraciones, incluidos los archivos sin llamadas.
 
-La selección de módulo mantiene un módulo. Esta es la forma más rápida de hacer un grafo grande.
-legible:
+La selección de módulos mantiene un módulo. Esta es la forma más rápida de hacer que un grafo grande sea legible:
 
 ```text
 all modules
@@ -109,82 +98,70 @@ crate::crates::etymon-daemon::server
 
 Los recuentos en el encabezado se actualizan a `visible / total symbols` y `visible calls`.
 
-# # Girar y hacer zoom
+## Girar y ampliar
 
-- Arrastrar: rotar.
+- Arrastre: gira.
 - Rueda: zoom entre 0,25x y 8x.
 - Doble clic: restablecer la rotación y el zoom.
-- `rotate`: rotación automática lenta. Está desactivado de forma predeterminada y se detiene cuando usted
-  seleccione un símbolo.
+- `rotate`: rotación automática lenta. Está desactivado por defecto y se detiene cuando seleccionas un símbolo.
 
-El mapa es una nube 3D: los módulos se colocan alrededor de una esfera, sus símbolos en una
-pequeña nube alrededor de cada módulo. El tamaño del nodo crece con el número de llamadas. Color
-se deriva del nombre del módulo, por lo que el mismo módulo mantiene el mismo color.
+El mapa es una nube 3D: los módulos se colocan alrededor de una esfera, cuyos símbolos forman una pequeña nube alrededor de cada módulo. El tamaño del nodo crece con el número de llamadas. El color se deriva del nombre del módulo, por lo que el mismo módulo mantiene el mismo color.
 
-# # Teclado
+## Teclado
 
 | Clave | Acción |
 | --- | --- |
-| `/` | centrar el cuadro de búsqueda |
+| `/` | enfocar el cuadro de búsqueda |
 | `Enter` | seleccione el primer resultado |
-| `Esc` | borrar la búsqueda y selección |
-| `Tab` | mover el foco entre controles |
+| `Esc` | Borrar la búsqueda y selección |
+| `Tab` | Mover el foco entre controles |
 
-# # Recetas
+## Recetas
 
-## # Encuentra quién llama a una función
+### Encuentra quién llama a una función
 
 ```sh
 etymon map HEAD --html map.html
 ```
 
-Busque el nombre de la función, selecciónela, lea `callers` en el panel de detalles.
+Busca el nombre de la función, selecciónalo y lee `callers` en el panel de detalles.
 
-## # Empezar desde un cambio
+### Empieza desde un cambio
 
 ```sh
 etymon map --changed <old> <new> --html changed.html
-```Los símbolos cambiados son las semillas. Sus interlocutores directos en la nueva revisión son
-incluido, por lo que el mapa responde "¿qué toca este cambio a continuación?".
+```
 
-## # Explora una dirección
+Los símbolos cambiados son las semillas. Sus llamadores directos en la nueva revisión están incluidos, así que el mapa responde "¿qué toca este cambio a continuación?".
+
+### Explora una dirección
 
 ```sh
 etymon map HEAD --around parse --depth 3 --direction callers --html callers.html
 etymon map HEAD --around parse --depth 3 --direction callees --html callees.html
 ```
 
-Un documento enfocado es mucho más pequeño y ya lleva `distance`; la vista HTML
-utiliza la misma búsqueda y detalles.
+Un documento enfocado es mucho más pequeño y ya lleva `distance`; la vista HTML utiliza la misma búsqueda y los mismos detalles.
 
-## # Mantenga un módulo
+### Mantén un módulo
 
-Elija el módulo en el select. Esto es útil cuando un crate tiene cientos de
-archivos y sólo te importa un subsistema.
+Elige el módulo en la selección. Esto es útil cuando una crate tiene cientos de archivos y solo te importa un subsistema.
 
-# # Solución de problemas
+## Resolución de problemas
 
-* *La página está en blanco.** El lienzo necesita un tamaño distinto de cero. Un navegador que bloquea
-Los scripts de archivos locales pueden necesitar un servidor local:
+**La página está en blanco.** El lienzo necesita un tamaño distinto de cero. Un navegador que bloquea scripts de archivo locales puede necesitar un servidor local:
 
 ```sh
 python3 -m http.server 8000
 # open http://localhost:8000/map.html
 ```
 
-* *El grafo es demasiado denso.** Mantenga el `hide isolated` encendido, apague el `tests` o seleccione
-un módulo. Luego busque el símbolo que desee.
+**El grafo es demasiado denso.** Mantén `hide isolated` activado, apágalo `tests` o selecciona un módulo. Luego busca el símbolo que quieras.
 
-* *Falta una llamada.** La extracción es sintáctica. Llamadas dentro de macros y llamadas.
-a través de variables no se resuelven. Verifique `etymon callers <name>` para ver lo mismo
-respuesta.
+**Falta una llamada.** La extracción es sintáctica. Las llamadas dentro de macros y las llamadas a través de variables no se resuelven. Consulta `etymon callers <name>` para ver la misma respuesta.
 
-* *Falta una etiqueta.** Las etiquetas se dibujan solo para la selección, la que se encuentra sobre el cursor.
-nodo y las primeras coincidencias de búsqueda. La lista de resultados siempre tiene el nombre.
+**Falta una etiqueta.** Las etiquetas se dibujan solo para la selección, el nodo pasado el cursor y las primeras coincidencias. La lista de resultados siempre tiene el nombre.
 
-# # Tamaño
+## Tamaño
 
-El archivo crece con el número de nodos y aristas. Un repositorio de 2.000 símbolos
-produce un archivo de alrededor de 1 MiB; un repositorio de 20.000 símbolos son varios MiB. es
-Todavía hay un archivo y se abre sin un servidor. Para un documento más pequeño, utilice
-`--around`, `--changed` o `--json` y renderiza sólo lo que necesitas.
+El archivo crece con el número de nodos y aristas. Un repositorio de 2.000 símbolos produce un archivo de alrededor de 1 MiB; un repositorio de 20.000 símbolos equivale a varios MiB. Sigue siendo un solo archivo y se abre sin servidor. Para un documento más pequeño, usa `--around`, `--changed` o `--json` y renderiza solo lo que necesites.

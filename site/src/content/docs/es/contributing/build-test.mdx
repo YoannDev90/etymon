@@ -1,36 +1,34 @@
 ---
 title: "Compilar y probar"
-description: "La cadena de herramientas, los comandos de prueba, los vectores dorados y las pelusas que deben pasar."
+description: "La cadena de herramientas, los comandos de prueba, los vectores dorados y los lints que deben pasar."
 ---
 
-# # Cadena de herramientas
+## Cadena de herramientas
 
-El espacio de trabajo utiliza Rust edición 2024 y `rust-version = "1.89"`. Un `rustup`
-La cadena de herramientas es suficiente:
+El espacio de trabajo utiliza Rust edition 2024 y `rust-version = "1.89"`. Una `rustup` de herramientas es suficiente:
 
 ```sh
 rustup toolchain install 1.89
 cargo +1.89 build --workspace --locked
 ```
 
-`mise.toml` enumera las herramientas que utilizan los mantenedores. Si `mise` está disponible:
+`mise.toml` enumera las herramientas que utilizan los mantenedores. Si `mise` disponible:
 
 ```sh
 mise trust
 mise install
 ```
 
-# # Construir
+## Construcción
 
 ```sh
 cargo build --workspace
 cargo build --release --locked
 ```
 
-El perfil de lanzamiento es lo que empaqueta el flujo de trabajo de lanzamiento. La compilación de depuración es
-suficiente para las pruebas.
+El perfil de lanzamiento es lo que empaqueta el flujo de trabajo de publicación. La compilación de depuración es suficiente para pruebas.
 
-# # Prueba
+## Test
 
 ```sh
 cargo test --workspace
@@ -45,27 +43,23 @@ cargo test -p etymon-cli
 cargo test -p etymon-cli --test cli map_writes_a_self_contained_html_view
 ```
 
-Las pruebas de integración CLI crean repositorios temporales y ejecutan el binario real.
-Son más lentas que las pruebas unitarias pero ejercitan las rutas que siguen los usuarios.
+Las pruebas de integración de la CLI crean repositorios temporales y ejecutan el binario real. Son más lentos que las pruebas unitarias, pero ponen en práctica las rutas que los usuarios recorren.
 
-# # Vectores dorados
+## Vectores dorados
 
-`crates/etymon-core/tests/vectors/vectors.txt` está registrado. Fija el
-codificación canónica:
+`crates/etymon-core/tests/vectors/vectors.txt` está registrado. Fija la codificación canónica:
 
-- un cambio en un codificador debe actualizar los vectores en la misma commit;
+- un cambio en un codificador debe actualizar los vectores en el mismo commit;
 - la diferencia de los vectores es la revisión;
-- un decodificador debe rechazar toda forma no canónica, no sólo aceptar la canónica
-  uno.
+- un decodificador debe rechazar toda forma no canónica, no solo aceptar la canónica.
 
 ```sh
 cargo test -p etymon-core --test vectors
 ```
 
-Nunca regenere los vectores para pasar una prueba fallida. Decide de qué lado está
-Lo primero que se equivoca es: el codificador o la expectativa.
+Nunca regeneres los vectores para que una prueba fallida apruebe. Decide primero qué lado está equivocado: el codificador o la expectativa.
 
-# # Pelusas
+## Lints
 
 ```sh
 cargo fmt --all -- --check
@@ -73,14 +67,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
 ```
 
-Se deniega `unsafe` en todo el espacio de trabajo. La única excepción es la restauración del CLI del
-Comportamiento predeterminado de `SIGPIPE`, marcado con `#[allow(unsafe_code)]` y un comentario.
-`missing_docs` es una advertencia; un nuevo elemento público debe tener un comentario de documento.
+`unsafe` se denega en todo el espacio de trabajo. La única excepción es la restauración por parte de la CLI del comportamiento predeterminado de `SIGPIPE`, marcada con `#[allow(unsafe_code)]` y un comentario. `missing_docs` es una advertencia; Un nuevo artículo público debería tener un comentario en el documento.
 
-`cargo deny` verifica licencias, avisos, dependencias duplicadas y fuentes.
-La configuración está en `deny.toml`.
+`cargo deny` comprueba licencias, avisos, dependencias duplicadas y fuentes. La configuración está en `deny.toml`.
 
-# # Documentación
+## Documentación
 
 El sitio es un proyecto Astro/Starlight bajo `site/`:
 
@@ -90,32 +81,26 @@ npm --prefix site run build
 npm --prefix site run dev
 ```
 
-La compilación escribe `site/dist/`. El flujo de trabajo de GitHub Pages lo publica desde
-`main`. Consulte [Documentación y wiki](/etymon/es/contributing/docs-wiki/).
+La compilación escribe `site/dist/`. El flujo de trabajo de GitHub Pages lo publica desde `main`. Véase [Documentación y wiki](/etymon/es/contributing/docs-wiki/).
 
-# # Puntos de referencia
+## Benchmarks
 
-`benches/daemon.sh` mide los agentes que se hacen commit a la vez. Los números medidos viven
-en `docs/BENCHMARKS.md`, con la forma de lo medido. Actualizar el documento
-cuando cambia una medida; nunca cites un número sin él.
+`benches/daemon.sh` mide que los agentes se comuniquen de inmediato. Los números medidos viven en `docs/BENCHMARKS.md`, con la forma de lo que se midió. Actualice el documento cuando cambie una medición; Nunca cites un número sin ella.
 
-# # CI
+## CI
 
-El flujo de trabajo de CI ejecuta:
+El flujo de trabajo CI ejecuta:
 
 - `cargo fmt --all -- --check`;
 - `cargo clippy --workspace --all-targets -- -D warnings`;
 - `cargo test --workspace`;
 - `cargo deny check`;
-- la compilación de MSRV con Rust 1.89;
-- el trabajo btrfs condicional cuando se configura `ETYMON_TEST_BTRFS` y un volumen btrfs
-  está disponible.
+- la versión MSRV con Rust 1.89;
+- El trabajo BTRFS condicional cuando `ETYMON_TEST_BTRFS` está configurado y hay un volumen BTRFS disponible.
 
-Un cambio que se aprueba localmente pero falla en CI suele ser una diferencia de plataforma:
-API exclusivas de Linux, una herramienta opcional faltante o una prueba que supone un hogar grabable
-directorio.
+Un cambio que pasa localmente pero falla en CI suele ser una diferencia de plataforma: APIs solo de Linux, una herramienta opcional faltante o una prueba que asume un directorio personal escribible.
 
-# # Una lista de verificación previa al empujón
+## Una lista de verificación previa al push
 
 ```sh
 cargo fmt --all
@@ -125,6 +110,4 @@ cargo deny check
 npm --prefix site run build
 ```
 
-Si el cambio toca el formato, actualiza `docs/FORMAT.md` y los vectores. si es
-toca un comando, actualiza la página del sitio y la fuente wiki. Si cambia un
-Medición, actualización `docs/BENCHMARKS.md`.
+Si el cambio toca el formato, actualice `docs/FORMAT.md` y los vectores. Si toca un comando, actualiza la página del sitio y la fuente wiki. Si cambia una medición, actualice `docs/BENCHMARKS.md`.

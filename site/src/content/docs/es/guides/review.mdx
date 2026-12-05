@@ -1,10 +1,9 @@
 ---
 title: "Revisar un cambio"
-description: "Leer un cambio por símbolo en tres pantallas: impacto, cambios y cola."
+description: "Lee un cambio por símbolo en tres pantallas: impacto, cambios y cola."
 ---
 
-`etymon review` lee un cambio como código, no como un parche. Se abre con la pregunta a
-El crítico realmente tiene: ¿qué rompe esto?
+`etymon review` interpreta un cambio como código, no como un parche. Comienza con la pregunta que realmente se plantea un revisor: ¿qué rompe esto?
 
 ```sh
 etymon review                  # the queue of branches waiting to be read
@@ -13,22 +12,20 @@ etymon review --once           # one frame, as text
 etymon review --once --view changes <old> <new>
 ```
 
-# # Claves
+## Claves
 
 | Clave | Acción |
 | --- | --- |
 | `1` `2` `3` | impacto, cambios, cola |
 | `Tab`, `Shift-Tab` | pantalla siguiente o anterior |
-| `j` `k`, flechas | moverse |
-| `Enter` | cola: abre el cambio debajo del cursor |
-| `a` | marcar la rama lista o retirar la marca |
-| `q`, `Esc` | dejar |
+| `j` `k`, flechas | mover |
+| `Enter` | cola: abre el cambio bajo el cursor |
+| `a` | marca la rama como lista o retira la marca |
+| `q`, `Esc` | salir |
 
-# # Impacto
+## Impacto
 
-Todo lo que alcanza el cambio a través del grafo de llamadas, el más cercano primero, sangrado por
-qué tan lejos está. Las pruebas están marcadas porque son los archivos que desea un revisor.
-conocer primero y los que una simple diferencia esconde entre el resto.
+Todo lo que el cambio alcanza a través del grafo de llamadas, lo más cercano primero, sangrado según la distancia. Las pruebas están marcadas porque son los archivos que un revisor quiere conocer primero y los que un diff simple oculta entre los demás.
 
 ```text
 ┌ Impact  Changes  Queue ───────────────────┐┌ Detail ─────────────────────────────────────────────┐
@@ -42,17 +39,13 @@ conocer primero y los que una simple diferencia esconde entre el resto.
 q quit   1/2/3 view   tab next   j/k move   1/5   3 reached, 1 test file(s)
 ```
 
-La caminata da tres pasos y se detiene: un grafo de llamadas no es un árbol, y el alcance de
-un nombre muy utilizado es el programa completo. Lo que encuentra es lo que el extractor podría
-Mira, entonces falta una llamada dentro de una macro y la pantalla no puede decirlo. un vacío
-impacto significa "nada que el extractor de este repositorio pueda seguir", no "nada".
+El recorrido da tres pasos y se detiene: un grafo de llamadas no es un árbol, y el alcance de un nombre ampliamente utilizado es todo el programa. Lo que encuentra es lo que el extractor pudo ver, así que falta una llamada dentro de una macro y la pantalla no puede indicarlo. Un impacto vacío significa "nada que el extractor de este repositorio pueda seguir", no "nada".
 
 Un símbolo que se llama a sí mismo no figura como alcanzado por su propio cambio.
 
-# # Cambios
+## Cambios
 
-Se imprime la misma lista `semantic-diff`, agrupada por archivo, con el cuerpo del símbolo debajo
-el cursor.
+La misma lista `semantic-diff` impresas, agrupadas por archivo, con el cuerpo del símbolo bajo el cursor.
 
 ```text
 ┌ Changes ──────────────────────────────────┐┌ Detail ─────────────────────────────────────────────┐
@@ -78,11 +71,9 @@ el cursor.
 q quit   j/k move   2/5
 ```
 
-# # Listo
+## Listo
 
-`a` en una rama en espera lo marca como listo y la cola lo dice con una marca verde.
-La rama pasa a la parte superior de la cola: lo que sucede a continuación va primero. `a` otra vez
-retira la marca.
+`a` en una rama en espera la marca como lista, y la cola lo indica con una marca verde. La rama pasa a la parte superior de la cola: lo que sucede a continuación va primero. `a` vuelve a retirar la marca.
 
 ```text
 │✓ feature            1 ahead             ││feature                                              │
@@ -90,10 +81,7 @@ retira la marca.
 │                                           ││ready: integrate --all will take it                  │
 ```
 
-Marcar e integrar están separados porque son decisiones diferentes.
-La marca dice "este cambio es correcto"; integrar archivos de movimientos en un espacio de trabajo y
-puede fallar en una fusión. Un crítico que lee una docena de ramas de agentes quiere decir que
-Lo primero rápidamente y deja que lo segundo suceda una vez.
+Marcar e integrar son decisiones distintas porque son decisiones distintas. La marca dice "este cambio es correcto"; La integración mueve archivos a un espacio de trabajo y puede fallar en una combinación. Un revisor que lee una docena de ramas de agentes quiere decir lo primero rápidamente y dejar que lo segundo ocurra una vez.
 
 ```sh
 etymon approve feature        # mark, the same as pressing a
@@ -101,16 +89,11 @@ etymon approve --drop feature # take the mark back
 etymon integrate --all        # merge every ready branch into main, in order
 ```
 
-`integrate --all` se fusiona con `main` en el orden en que se marcaron las ramas, se imprime
-una línea por combinación y reescribe la lista después de cada una, por lo que una ejecución interrumpida
-no rehace lo que terminó. Se detiene en la primera rama que no se puede fusionar.
-y lo deja, y todo lo que sigue, listo: una fusión fallida es una pregunta para un
-persona.
+`integrate --all` se fusiona en `main` en el orden en que se marcaron las ramas, imprime una línea por fusión y reescribe la lista tras cada una, de modo que una ejecución interrumpida no rehaga lo que terminó. Se detiene en la primera rama que no puede fusionarse y deja ella, y todo lo que viene después, listo: una fusión fallida es una pregunta para una persona.
 
-# # Cuando se detiene una fusión
+## Cuando se detiene una fusión
 
-La rama que se detuvo está marcada como `blocked` en la lista y la cola la coloca
-primero:
+La rama que se detuvo está marcada como `blocked` en la lista, y la cola la pone primero:
 
 ```text
 │✗ feature-b            1 ahead             ││feature-b                                            │
@@ -121,37 +104,25 @@ primero:
 │                                           ││enter opens the file it stopped on                   │
 ```
 
-`✗` en rojo, no `✓` en verde: es lo único en la cola que no puede esperar.
-El detalle dice qué archivo y qué líneas del resultado combinado no están de acuerdo, y
-`Enter` abre el cambio en ese archivo con el cursor en su primer cambio.
+`✗` en rojo, no `✓` en verde: es lo único en la cola que no puede esperar. El detalle indica qué archivo y qué líneas del resultado combinado no coinciden, y `Enter` abre el cambio en ese archivo con el cursor en su primer cambio.
 
-Las líneas se resuelven nuevamente cada vez que se dibuja la pantalla, ejecutando la combinación
-sin escribir nada (`history::blockers`), no volver a leer de la lista: el
-enumera los registros que se detuvo una fusión, la fusión dice dónde. Una rama que se mueve después
-fue bloqueado ya no está bloqueado sino esperando: la aprobación que llevaba nombrada
-el viejo consejo, y una aprobación se trata de un cambio.
+Las líneas se redefinen de nuevo cada vez que se dibuja la pantalla, ejecutando la fusión sin escribir nada (`history::blockers`), no leerse de nuevo de la lista: la lista registra que se detuvo una combinación, la combinación indica dónde. Una rama que se mueve después de haber sido bloqueada ya no está bloqueada, sino que está esperando: la aprobación que llevaba llamaba la antigua propina, y una aprobación se refiere a un cambio.
 
-Al volver a marcar la sucursal se elimina el bloqueo: así es como se ofrece una sucursal fija
-Otro intento, y `integrate --all` lo marca nuevamente si se detiene nuevamente.
+Marcar la rama de nuevo limpia el bloque — así es como se ofrece otra oportunidad a una rama fija — y `integrate --all` la marca de nuevo si vuelve a detenerse.
 
-# # La lista lista
+## La lista lista lista
 
-La lista se encuentra en `.etymon/ready`, una línea por entrada:
+La lista está en `.etymon/ready`, una línea por entrada:
 
 ```text
 <commit hex> <branch> [blocked]
-```Se registra el compromiso, no solo el nombre, porque una aprobación se trata de un cambio.
-Una rama que se mueve después de haber sido marcada ya no está aprobada: `integrate --all`
-lo dice, descarta la entrada y espera a que se vuelva a leer el cambio. una línea que
-no analiza, se omite: el archivo es una nota que un revisor dejó para sí mismo y
-Una mala línea no debería costar la lista.
+```
 
-# # Cola
+El commit se registra, no solo el nombre, porque una aprobación tiene que ver con un cambio. Una rama que se mueve después de haber sido marcada ya no se aprueba: `integrate --all` lo dice, elimina la entrada y espera a que el cambio se lea de nuevo. Se omite una línea que no encrate: el archivo es una nota que un revisor dejó para sí mismo, y una sola línea incorrecta no debería costar la lista.
 
-Cada sucursal que tiene compromisos `main` no tiene, el más antiguo primero, con cuántos,
-y con lo que comparte con los demás. El pedido está por lo que no puede esperar: bloqueado
-primero, luego lo que estaba marcado como listo, luego el resto. `Enter` abre el que está debajo del
-cursor, y la cola permanece a una pulsación de tecla de distancia.
+## Cola
+
+Cada holding de rama compromete `main` no tiene, el más antiguo primero, con cuántos y con lo que comparte con los demás. El orden es por lo que no puede esperar: primero bloqueado, luego lo que estaba marcado como listo, y después el resto. `Enter` abre el que está bajo el cursor, y la cola permanece a una pulsación de tecla de distancia.
 
 ```text
 ┌ Impact  Changes  Queue ───────────────────┐┌ Detail ─────────────────────────────────────────────┐
@@ -172,10 +143,9 @@ q quit   1/2/3 view   tab next   j/k move   1/4   4 waiting, 3 conflicting
 etymon review --once --json <old> <new>
 ```
 
-`--json` requiere `--once`; devuelve el mismo marco de texto de tamaño fijo el `--once`
-impresiones de pantalla, por lo que una prueba o un trabajo de CI puede comparar una pantalla como texto.
+`--json` requiere `--once`; devuelve el mismo marco de texto de tamaño fijo que `--once` serigrafia, de modo que una prueba o un trabajo de CI puede comparar una pantalla como texto.
 
-# # Comandos relacionados
+## Comandos relacionados
 
 ```sh
 etymon semantic-diff <old> <new>
@@ -184,6 +154,4 @@ etymon callers parse
 etymon impact parse
 ```
 
-`semantic-diff` son los datos detrás de la pantalla de Cambios. `conflicts` compara dos
-ramas por símbolo. `callers` y `impact` son el mismo grafo en la pantalla Impact
-camina.
+`semantic-diff` son los datos detrás de la pantalla de Cambios. `conflicts` compara dos ramas por símbolo. `callers` y `impact` son el mismo grafo que recorre la pantalla de Impact.

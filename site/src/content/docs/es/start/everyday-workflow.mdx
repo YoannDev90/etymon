@@ -1,14 +1,11 @@
 ---
 title: "Flujo de trabajo diario"
-description: "El bucle que repite una persona o un agente: estado, compromiso, bifurcación, revisión, integración."
+description: "El bucle que una persona o un agente repite: estado, commit, rama, revisar, integrar."
 ---
 
-etymon mantiene pequeño el bucle común. Editas archivos, `status` te dice cuál es el
-El directorio de trabajo cambió, `commit` lo registra y `log` o `review` lo lee.
-Las ramas son referencias; un crate es un espacio de trabajo; La integración es una fusión que
-comparado con el índice semántico.
+etymon mantiene el bucle común reducido. Editas archivos, `status` te indica qué cambió el directorio de trabajo, `commit` lo registra y `log` o `review` lo lee. Las ramas son referencias; un checkout es un espacio de trabajo; La integración es una fusión que se comprueba frente al índice semántico.
 
-# # El bucle
+## El bucle
 
 ```sh
 # 1. See what changed
@@ -21,21 +18,16 @@ etymon commit -m "Explain the change in one line"
 etymon log --limit 5
 ```
 
-`status` compara el directorio de trabajo con la punta de la rama `HEAD`
-sigue. Informa altas, modificaciones y eliminaciones. La comparación utiliza
-el caché de estadísticas cuando el daemon se está ejecutando y un análisis completo cuando no lo está; ambos
-Los caminos deben producir el mismo árbol.
+`status` compara el directorio de trabajo con la punta de la rama `HEAD` sigue. Informa de adiciones, modificaciones y eliminaciones. La comparación utiliza la caché de estadísticas cuando el daemon está en ejecución y un análisis completo cuando no lo está; Ambos caminos deben producir el mismo árbol.
 
-# # Ramificar antes de experimentar
+## Suplóra antes de experimentar
 
 ```sh
 etymon branch feature/login
 etymon branch
 ```
 
-`branch NAME [START]` crea la referencia en `START`, o en el compromiso `HEAD`
-sigue. El comando es idempotente para el mismo objetivo. Un objetivo diferente es un
-error, no un movimiento silencioso.
+`branch NAME [START]` crea la referencia en `START`, o en el commit `HEAD` siguiente. El comando es idempotente para el mismo objetivo. Un objetivo diferente es un error, no un movimiento silencioso.
 
 Para trabajar en un directorio separado sin copiar el repositorio:
 
@@ -45,11 +37,9 @@ etymon checkout feature/login ../login
 cd ../login
 ```
 
-El directorio lleva un marcador y una superposición debajo
-`.etymon/workspaces/<id>/`. Un compromiso desde adentro hace avanzar la rama y
-deja el espacio de trabajo limpio.
+El directorio lleva un marcador y una superposición bajo `.etymon/workspaces/<id>/`. Un commit desde dentro de él avanza la rama y deja el espacio de trabajo limpio.
 
-# # Confirmar desde un espacio de trabajo
+## Confirmar desde un espacio de trabajo
 
 ```sh
 # still inside ../login
@@ -58,12 +48,9 @@ etymon status
 etymon commit -m "Add login entry point"
 ```
 
-Si la rama se movió mientras estaba editando, el espacio de trabajo se niega a confirmar. el
-La base que registró ya no es la punta, y doblarla sobre la nueva punta sería
-sobrescribir el trabajo de otra persona. La solución es leer el nuevo consejo y cambiar la base de su
-cambiar, no forzar el compromiso.
+Si la rama se movió mientras estabas editando, el espacio de trabajo se niega a confirmar. La base que grabó ya no es la punta, y dobrarse sobre la nueva punta sobrescribiría el trabajo de otra persona. La solución es leer el nuevo consejo y rebasar tu cambio, no forzar el commit.
 
-# # Revisar antes de integrar
+## Revise antes de integrar
 
 ```sh
 # from the repository, or from a workspace
@@ -71,10 +58,7 @@ etymon review feature/login
 etymon review --once --view impact feature/login
 ```
 
-`review` abre tres pantallas: **impacto** (a qué llega el cambio), **cambios**
-(la diferencia semántica por archivo y símbolo) y **cola** (ramificaciones con commits
-`main` no tiene). La cola está ordenada por lo que no puede esperar: bloqueado primero,
-luego listo, luego el resto.
+`review` abre tres pantallas: **impact** (lo que alcanza el cambio), **changes** (la diferencia semántica por archivo y símbolo) y **queue** (ramas con commits `main` no tiene). La cola está ordenada según lo que no puede esperar: primero bloqueado, luego listo, y después el resto.
 
 Llaves:
 
@@ -82,14 +66,14 @@ Llaves:
 | --- | --- |
 | `1` `2` `3` | impacto, cambios, cola |
 | `Tab`, `Shift-Tab` | pantalla siguiente o anterior |
-| `j` `k`, flechas | moverse |
-| `Enter` | abrir el cambio o archivo seleccionado |
-| `a` | marcar la rama seleccionada como lista o retirar la marca |
-| `q`, `Esc` | dejar |
+| `j` `k`, flechas | mover |
+| `Enter` | Abre el cambio o archivo seleccionado |
+| `a` | marca la rama seleccionada como lista o retira la marca |
+| `q`, `Esc` | salir |
 
-`--once` dibuja un cuadro y lo imprime, que es lo que utilizan CI y las pruebas.
+`--once` dibuja un fotograma y lo imprime, que es lo que utilizan CI y pruebas.
 
-# # Marcar e integrar
+## Marcar e integrar
 
 ```sh
 etymon approve feature/login
@@ -98,43 +82,31 @@ etymon integrate feature/login
 etymon integrate --all
 ```
 
-La marca dice "este cambio es correcto". La integración mueve archivos y puede fallar en un
-fusionar Mantener las dos decisiones separadas permite que un revisor apruebe una docena de agentes.
-se ramifica rápidamente y deja que la fusión se produzca una vez.
+Marcando dice "este cambio es correcto". La integración mueve archivos y puede fallar en una fusión. Mantener las dos decisiones separadas permite que un revisor apruebe rápidamente una docena de ramas de agentes y permita que la fusión se produzca una vez.
 
-`integrate --all` consume `.etymon/ready` en orden. Reescribe la lista después
-cada fusión y se detiene en la primera rama que no se puede fusionar. esa rama es
-marcado `blocked`; todo después permanece listo. `history::blockers` ejecuta el
-fusionar sin escribir para encontrar el archivo y las líneas, por lo que la pantalla nunca muestra un
-razón rancia.
+`integrate --all` consume `.etymon/ready` en orden. Reescribe la lista tras cada fusión y se detiene en la primera rama que no puede fusionarse. Esa rama está marcada como `blocked`; Todo lo que viene después queda listo. `history::blockers` ejecuta la fusión sin escribir para encontrar el archivo y las líneas, de modo que la pantalla nunca muestra una razón obsoleta.
 
-# # commits sin conexión
+## Commits offline
 
-Cuando el daemon es inalcanzable, un cliente aún puede confirmar localmente y enviar el
-entrada más tarde:
+Cuando el daemon no es alcanzable, un cliente aún puede hacer un commit local y enviar la entrada más tarde:
 
 ```sh
 etymon commit --offline -m "Queue this while the daemon is down"
 etymon sync
 ```
 
-`--offline` escribe la entrada en la bandeja de salida local en lugar de agregarla al
-registro compartido. `sync` envía entradas en cola a través del daemon. Sin un daemon el
-El cliente se agrega debajo del bloqueo de segmento, por lo que un solo agente no necesita el
-daemon en absoluto.
+`--offline` escribe la entrada en la bandeja de salida local en lugar de añadirla al registro compartido. `sync` envía entradas en cola a través del daemon. Sin un daemon, el cliente añade bajo el bloqueo de segmentos, por lo que un solo agente no necesita el daemon en absoluto.
 
-# # Reflog y recuperación
+## Reflog y recuperación
 
 ```sh
 etymon reflog
 etymon reflog main
 ```
 
-El reflog muestra cómo se movió un árbitro, el más nuevo primero. Es una proyección de la
-registro de operaciones, no un archivo separado. Un compromiso al que ya no se puede acceder desde un
-La rama aún se puede encontrar a través del reflog hasta que pase una época de recolección.
+El reflog muestra cómo se movió una referencia, primero el más reciente. Es una proyección del registro de operaciones, no un archivo separado. Un commit que ya no es accesible desde una rama puede encontrarse a través del reflog hasta que pase una época de recopilación.
 
-# # Ejecutar un comando dentro de un espacio de trabajo
+## Ejecutar un comando dentro de un espacio de trabajo
 
 ```sh
 etymon workspace list
@@ -142,12 +114,9 @@ etymon workspace exec <workspace-id> -- cargo test
 etymon workspace exec <workspace-id> --timeout 60 --memory-mb 512 --procs 128 -- cargo test
 ```
 
-`workspace exec` ejecuta el comando con la raíz del espacio de trabajo como lugar de trabajo.
-directorio y establece `ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE` y
-`ETYMON_BRANCH`. Es un corredor, no un sandbox: el soporte, la red y el recurso
-Los límites son banderas separadas y requieren las instalaciones del anfitrión.
+`workspace exec` ejecuta el comando con la raíz del espacio de trabajo como directorio de trabajo y establece `ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE` y `ETYMON_BRANCH`. Es un corredor, no un sandbox: los límites de montaje, red y recursos son indicadores separados y requieren las instalaciones anfitrionas.
 
-# # Una secuencia diaria segura
+## Una secuencia diaria segura
 
 ```sh
 etymon daemon              # optional; one writer for concurrent agents
@@ -159,6 +128,4 @@ etymon integrate --all
 etymon fsck
 ```
 
-`fsck` es lo suficientemente económico como para ejecutarlo al final de una sesión. Verifica cada objeto,
-ref y cambio, y reporta objetos inalcanzables sin tratarlos como
-corrupción.
+`fsck` es lo suficientemente barato como para funcionar al final de una sesión. Verifica cada objeto, referencia y cambio, y reporta objetos inalcanzables sin tratarlos como corrupción.

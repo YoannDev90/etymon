@@ -1,35 +1,28 @@
 ---
 title: "Espaces de travail"
-description: "Un répertoire, un commit de base et une overlay, autant d'agents peuvent travailler sans copier le dépôt."
+description: "Un répertoire, un commit de base et un overlay ; plusieurs agents peuvent travailler sans copier le dépôt."
 ---
 
-Un espace de travail est une valeur, pas une copie du dépôt :
+Un espace de travail est une valeur, pas une copie du dépôt :
 
 ```text
 workspace = (base commit, overlay, leases, sandbox spec)
 ```
 
-La superposition enregistre uniquement les chemins qui diffèrent de la base. Un espace de travail
-coûte donc un petit fichier d'état au lieu d'une extraction complète, et plusieurs
-les espaces de travail peuvent partager un dépôt sans la comptabilité `git worktree`
-besoins.
+L’overlay enregistre uniquement les chemins qui diffèrent de la base. Un espace de travail coûte donc un petit fichier d'état au lieu d'une extraction complète, et plusieurs espaces de travail peuvent partager un dépôt sans la comptabilité dont `git worktree` a besoin.
 
-# # Créez-en un
+## Créez-en un
 
 ```sh
 mkdir ../feature
 etymon checkout feature ../feature
 ```
 
-`checkout` écrit le commit dans le répertoire, crée un marqueur et enregistre
-l'espace de travail sous `.etymon/workspaces/<id>/`. La cible doit être absente ou
-vide; le paiement ne détruit jamais le travail.
+`checkout` écrit le commit dans le répertoire, crée un marqueur et enregistre l'espace de travail sous `.etymon/workspaces/<id>/`. La cible doit être absente ou vide ; le checkout ne détruit jamais le travail.
 
-Le marqueur indique à `etymon` que ce répertoire est un espace de travail et quel
-dépôt auquel il appartient. Un espace de travail peut vivre en dehors du dépôt ; le marqueur
-est alors le seul moyen de le trouver.
+Le marqueur indique à `etymon` que ce répertoire est un espace de travail et à quel dépôt il appartient. Un espace de travail peut vivre en dehors du dépôt ; le marqueur est alors le seul moyen de le retrouver.
 
-# # S'engager à partir d'un seul
+## Valider depuis un espace de travail
 
 ```sh
 cd ../feature
@@ -37,45 +30,31 @@ etymon status
 etymon commit -m "Add the feature"
 ```
 
-`commit` enregistre la superposition, la plie sur la base, scelle le commit et
-fait avancer la branche. L'espace de travail est ensuite propre. Si la succursale a déménagé
-pendant que vous éditiez, le commit est refusé : la base n'est plus la pointe, et
-replier sur la nouvelle pointe écraserait le travail de quelqu'un d'autre.
+`commit` enregistre l’overlay, le replie sur la base, scelle le commit et fait avancer la branche. L'espace de travail est ensuite propre. Si la branche a bougé pendant que vous éditiez, le commit est refusé : la base n'est plus la pointe, et se se replier sur la nouvelle pointe écraserait le travail de quelqu'un d'autre.
 
-# # Superposition et pierres tombales
+## Superposition et pierres tombales
 
-La superposition est une carte des chemins modifiés vers les blobs, avec des pierres tombales à supprimer
-chemins. Il est persisté de manière atomique. L'arbre n'est plié qu'au moment du scellement, et
-les marqueurs de conflit ne sont rendus qu’à la matérialisation. Un conflit n'atteint jamais
-le magasin d'objets.
+L’overlay est une carte des chemins modifiés vers les blobs, avec des pierres tombales pour les chemins supprimés. Il est persisté de manière atomique. L'arbre est plié uniquement au moment du sceau et les marqueurs de conflit ne sont rendus qu'au moment de la matérialisation. Un conflit n’atteint jamais le magasin d’objets.
 
-# # Cache de statistiques
+## Cache de statistiques
 
-Chaque espace de travail conserve un fichier `stats` à côté de sa superposition. Il enregistre la taille, le temps
-et un inode pour chaque fichier matérialisé, y compris le cas "racily clean" où un
-le mtime du fichier correspond à celui de l'instantané. Sans cela, `status` ressasserait le tout
-arbre de travail à chaque exécution.
+Chaque espace de travail conserve un fichier `stats` à côté de son overlay. Il enregistre la taille, le mtime et l'inode de chaque fichier matérialisé, y compris le cas "racily clean" où le mtime d'un fichier correspond à celui de l'instantané. Sans cela, `status` répéterait l'intégralité de l'arbre de travail à chaque exécution.
 
-Un tampon n'est fiable que si les numéros du système de fichiers correspondent toujours et que le fichier est
-plus ancien que le scan. Le cache est écrit sans `fsync`, lu avec indulgence et
-jamais une erreur à perdre.
+Un tampon n'est fiable que si les numéros du système de fichiers correspondent toujours et que le fichier est plus ancien que l'analyse. Le cache est écrit sans `fsync`, lu avec indulgence et jamais d'erreur à perdre.
 
-# # Back-ends
+## Backends
 
-`checkout --backend` sélectionne la manière dont l'arborescence de base est matérialisée :
+`checkout --backend` sélectionne la manière dont l'arborescence de base est matérialisée :
 
 | Back-end | Ce qu'il fait | Exigences |
 | --- | --- | --- |
-| `copy` | Copie ou renvoie chaque fichier | Défaut; fonctionne partout |
-| `overlayfs` | Un arbre inférieur par commit, un arbre supérieur vide par espace de travail | `CAP_SYS_ADMIN`; jamais implicite |
-| `btrfs` | Un sous-volume de base par commit, un instantané par espace de travail | btrfs et l'outil `btrfs` ; jamais implicite |
+| `copy` | Copie ou renvoie chaque fichier | Défaut ; fonctionne partout |
+| `overlayfs` | Un arbre inférieur par commit, un arbre supérieur vide par espace de travail | `CAP_SYS_ADMIN` ; jamais implicite |
+| `btrfs` | Un sous-volume de base par commit, un instantané par espace de travail | btrfs et l'outil `btrfs` ; jamais implicite |
 
-`ETYMON_WORKSPACE_BACKEND` définit la valeur par défaut. Le backend de copie utilise
-`copy_file_range` ou reflinks lorsque le système de fichiers les prend en charge. Les deux
-les backends de montage par copie sur écriture sont opt-in car ils ont besoin de privilèges d'hôte ou d'un
-système de fichiers spécifique.
+`ETYMON_WORKSPACE_BACKEND` définit la valeur par défaut. Le backend de copie utilise `copy_file_range` ou des reflinks lorsque le système de fichiers les prend en charge. Les deux backends de montage de copie sur écriture sont opt-in car ils ont besoin de privilèges d'hôte ou d'un système de fichiers spécifique.
 
-# # Lister, supprimer, exécuter
+## Lister, supprimer, exécuter
 
 ```sh
 etymon workspace list
@@ -84,31 +63,18 @@ etymon workspace exec <id> -- cargo test
 etymon workspace exec <id> --timeout 60 --memory-mb 512 --procs 128 -- cargo test
 ```
 
-`workspace list` affiche chaque espace de travail avec sa base, sa branche, son agent, sa dernière utilisation et
-qu'il soit actif ou obsolète. Un espace de travail est obsolète lorsque son processus ou son marqueur est
-parti. `workspace remove` supprime uniquement le marqueur et l'état, jamais les fichiers ou les
-objets et refuse un espace de travail actif à moins que `--force` ne soit indiqué.
+`workspace list` affiche chaque espace de travail avec sa base, sa branche, son agent, sa dernière utilisation et s'il est actif ou obsolète. Un espace de travail est obsolète lorsque son processus ou son marqueur a disparu. `workspace remove` supprime uniquement le marqueur et l'état, jamais les fichiers ou les objets, et refuse un espace de travail actif à moins que `--force` ne soit indiqué.
 
-`workspace exec` exécute une commande avec la racine de l'espace de travail comme répertoire de travail
-et définit `ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE` et `ETYMON_BRANCH`.
-Il propage le statut de sortie de l'enfant. C'est un coureur, pas un bac à sable : `--sandbox`
-délègue à `bwrap` et les indicateurs de ressources nécessitent les installations hôtes.
+`workspace exec` exécute une commande avec la racine de l'espace de travail comme répertoire de travail et définit `ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE` et `ETYMON_BRANCH`. Il propage le statut de sortie de l'enfant. Il s'agit d'un exécuteur, pas d'un bac à sable : `--sandbox` délègue à `bwrap` et les indicateurs de ressources nécessitent les installations de l'hôte.
 
-# # Limites
+## Limites
 
-`ETYMON_WORKSPACE_MAX` délimite les espaces de travail actifs par `ETYMON_AGENT` (64 par
-par défaut). Le quota d'espace de travail par agent est distinct du quota de magasin d'objets
-et la limite d'entrée dans le journal.
+`ETYMON_WORKSPACE_MAX` limite les espaces de travail actifs par `ETYMON_AGENT` (64 par défaut). Le quota d'espace de travail par agent est distinct du quota de magasin d'objets et de la limite d'entrée de journal.
 
-# # Espaces de travail imbriqués
+## Espaces de travail imbriqués
 
-Un répertoire portant un marqueur est ignoré par l'analyse de son parent. Imbriqué
-les espaces de travail ne fuient donc jamais dans un commit parent, et le fichier marqueur lui-même
-ce sont des métadonnées plutôt que du contenu.
+Un répertoire portant un marqueur est ignoré par l'analyse de son parent. Les espaces de travail imbriqués ne fuient donc jamais dans un commit parent, et le fichier marqueur lui-même est constitué de métadonnées plutôt que de contenu.
 
-# # Nettoyage
+## Nettoyage
 
-`workspace remove` daemonte une superposition, puis supprime l'état. `etymon gc`
-conserve les arbres inférieurs de base et les sous-volumes de base btrfs dans lesquels un espace de travail est toujours dans l'état
-références, et rassemble celles qui ne contiennent aucune référence. Les objets eux-mêmes sont
-conservés ou collectés selon les règles ordinaires d’accessibilité.
+`workspace remove` daemonte un overlay, puis supprime l'état. `etymon gc` conserve les arbres inférieurs de base et les sous-volumes de base btrfs auxquels un état d'espace de travail fait toujours référence, et collecte ceux auxquels rien ne fait référence. Les objets eux-mêmes sont conservés ou collectés selon les règles ordinaires d'accessibilité.

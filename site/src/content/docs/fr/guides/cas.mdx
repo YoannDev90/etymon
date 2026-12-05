@@ -1,13 +1,11 @@
 ---
 title: "Stockage adressé par le contenu"
-description: "Servez, récupérez et publiez des objets immuables via HTTP."
+description: "Servir, récupérer et publier des objets immuables via HTTP."
 ---
 
-Le plan objet déplace les objets immuables entre les magasins. C'est délibérément
-petit : HTTP/1.1 sur TCP, un objet par URL, pas de sessions. Chaque objet est
-vérifié par rapport à l'identifiant dans l'URL avant son écriture.
+Le plan des objets déplace des objets immuables entre les magasins. Il est délibérément petit : HTTP/1.1 sur TCP, un objet par URL, pas de sessions. Chaque objet est vérifié par rapport à l’identifiant dans l’URL avant d’être écrit.
 
-# # Servir un magasin
+## Servir un dépôt
 
 ```sh
 etymon cas serve
@@ -15,75 +13,57 @@ etymon cas serve --listen 127.0.0.1:8080
 etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080
 ```
 
-`--listen` est par défaut `127.0.0.1:0`, qui sélectionne un port éphémère. `--root`
-par défaut, le répertoire `.etymon` du dépôt. Le serveur imprime l'adresse qu'il
-lié.
+`--listen` prend par défaut la valeur `127.0.0.1 :0`, qui sélectionne un port éphémère. `--root` prend par défaut le répertoire `.etymon` du dépôt. Le serveur affiche l’adresse à laquelle il s’est lié.
 
-La racine d'un magasin comporte deux répertoires :
+La racine d'un magasin comporte deux répertoires :
 
 ```text
 objects/    the object database, two-hex fanout
 partials/   interrupted uploads, keyed by object id
 ```
 
-Un fichier partiel n'est qu'une mise en scène : il n'est jamais visible en tant qu'objet jusqu'à ce qu'il soit haché.
-correctement. Les téléchargements partiels ne sont pas encore récupérés.
+Un fichier partiel est uniquement en phase de transfert : il n’est jamais visible en tant qu’objet tant qu’il n’est pas correctement haché. Les chargements partiels ne font pas encore l’objet d’une collecte des éléments inutiles.
 
-# # Récupérer un objet
+## Récupérer un objet
 
 ```sh
 etymon cas fetch <oid> --server 127.0.0.1:8080
 etymon cas fetch <oid> --server host:443 --tls-ca ca.pem --tls-server-name host
 ```
 
-`--root` sélectionne le magasin local. `--tls-ca` épingle le certificat du serveur et
-nécessite `--tls-server-name`. L'objet est vérifié par rapport à son identifiant avant
-il est écrit au magasin local.
+`--root` sélectionne le magasin local. `--tls-ca` épingle le certificat du serveur et nécessite `--tls-server-name`. L’objet est vérifié par rapport à son identifiant avant d’être écrit dans le magasin local.
 
-# # Publier un objet
+## Publier un objet
 
 ```sh
 etymon cas publish <oid> --server 127.0.0.1:8080
 ```
 
-L'objet doit déjà exister dans le magasin local. Le serveur vérifie l'objet
-avant de l'accepter.
+L'objet doit déjà exister dans le magasin local. Le serveur vérifie l'objet avant de l'accepter.
 
-# # Protocole
+## Protocole
 
-| Méthode | Signification |
+| Méthode | Motif |
 | --- | --- |
-| `GET /objects/{oid}` | récupérer l'objet ou une plage d'octets avec `Range: bytes=start-end` |
+| `GET /objects/{oid}` | récupérer l’objet, ou une plage d’octets avec `Range: bytes=start-end` |
 | `HEAD /objects/{oid}` | 200 avec la longueur, ou 404 avec `X-Partial-Length` |
 | `PUT /objects/{oid}` | publier un objet complet |
-| `PATCH /objects/{oid}` | ajoutez un morceau, avec `Content-Range: bytes start-end/total` |
+| `PATCH /objects/{oid}` | ajouter un bloc, avec `Content-Range: bytes start-end/total` |
 | `POST /objects/{oid}` | finaliser un partiel entièrement reçu, avec `X-Total` |
 
-Le `ETag` est l'identifiant de l'objet cité. Une réponse de plage est `206` avec
-`Content-Range`; une plage au-delà de la fin est `416`. Un téléchargement complet est `201` ; un
-le téléchargement partiel est `202` avec `X-Received`. Un morceau au mauvais décalage est `409`
-avec `X-Expected-Offset`, c'est ainsi qu'un client répare une réponse perdue.
+Le `ETag` est l'identifiant de l'objet cité. Une réponse de plage est `206` avec `Content-Range` ; une plage au-delà de la fin est `416`. Un téléchargement complet est `201` ; un téléchargement partiel est `202` avec `X-Received`. Un bloc au mauvais décalage est `409` avec `X-Expected-Offset`, ce qui correspond à la façon dont un client répare une réponse perdue.
 
-# # Intégrité
+## Intégrité
 
-Un put décode l'objet, hache le type, la longueur et la charge utile, et réencode le
-charge utile pour vérifier la forme canonique. Une inadéquation, un objet mal formé et un
-Les objets non canoniques sont rejetés avant la création d'un fichier objet. Un dernier morceau
-est vérifié de la même manière avant d'être renommé en `objects/` ; un échec
-la vérification supprime le fichier partiel plutôt que de laisser un téléchargement empoisonné.
+Une opération put décode l’objet, hache le type, la longueur et la charge utile, et réencode la charge utile pour vérifier la forme canonique. Une non-concordance, un objet mal formé et un objet non canonique sont rejetés avant la création d’un fichier objet. Un dernier bloc est vérifié de la même manière avant d’être renommé en `objects/` ; en cas d’échec de la vérification, le fichier partiel est supprimé plutôt que de laisser un téléchargement corrompu.
 
-La réponse n'est envoyée qu'après la synchronisation du répertoire d'objets. Un partiel
-le morceau est synchronisé avant son `202`, donc une nouvelle tentative peut faire confiance au décalage du serveur
-rapports. Le client attend la réponse jusqu'à cinq minutes ; une écriture a un
-délai d'attente de socket de deux minutes.
+La réponse n’est envoyée qu’une fois que le répertoire d’objets a été synchronisé. Un bloc partiel est synchronisé avant son `202`, de sorte qu’une nouvelle tentative peut se fier au décalage indiqué par le serveur. Le client attend jusqu’à cinq minutes pour obtenir la réponse ; une écriture a un délai d’expiration de socket de deux minutes.
 
-Les limites sont de 1 Gio par objet et de 64 Mio par corps de requête. Un objet plus grand doit être
-publié avec des morceaux `PATCH`.
+Les limites sont de 1 Gio par objet et de 64 Mio par corps de requête. Un objet plus volumineux doit être publié avec des blocs `PATCH`.
 
-# # Authentification
+## Authentification
 
-`etymon cas serve` accepte les jetons au porteur lorsque `ETYMON_AUTH_SECRET` est défini. Un jeton
-de `etymon token` porte `read` ou `append` :
+`etymon cas serve` accepte les jetons au porteur lorsque `ETYMON_AUTH_SECRET` est défini. Un jeton de `etymon token` porte `read` ou `append` :
 
 - `GET` et `HEAD` nécessitent `read` ;
 - `PUT`, `PATCH` et `POST` nécessitent `append` (ou `admin`) ;
@@ -95,18 +75,13 @@ export ETYMON_TOKEN="$(etymon token --principal agent-7 --scope read --scope app
 etymon cas serve --listen 127.0.0.1:8080
 ```
 
-Sans secret, le serveur est ouvert, c'est ce que permettent le développement et les tests en boucle.
-utiliser. Le plan objet parle simplement HTTP ; placez-le derrière un terminateur TLS avant
-l’exposer au-delà d’un réseau de confiance.
+Sans secret, le serveur est ouvert, ce qui correspond à ce qui est utilisé pour le développement et les tests en boucle locale. Le plan des objets utilise le protocole HTTP en clair ; placez-le derrière un terminateur TLS avant de l’exposer en dehors d’un réseau de confiance.
 
-# # Limite de débit
+## Limite de débit
 
-`ETYMON_CAS_RATE_LIMIT` limite les requêtes du plan objet par seconde et par principal, en
-fenêtres fixes d'une seconde. Zéro ou désarmement est illimité ; une valeur invalide arrête le
-serveur. La clé est le principal du jeton du porteur, ou `anonymous` lorsque le serveur
-n'a aucune autorité. Une demande de dépassement de limite obtient `429` sans toucher au magasin.
+`ETYMON_CAS_RATE_LIMIT` limite les requêtes du plan des objets par seconde et par principal, dans des fenêtres fixes d’une seconde. La valeur zéro ou non définie signifie illimité ; une valeur non valide arrête le serveur. La clé est le principal du jeton au porteur, ou `anonymous` lorsque le serveur n’a aucune autorité. Une requête dépassant la limite obtient `429` sans toucher au magasin.
 
-# # Exemple : déplacer un objet
+## Exemple : déplacer un objet
 
 ```sh
 # On the source repository
@@ -121,7 +96,7 @@ etymon cas fetch <oid> --server 127.0.0.1:8080
 etymon cat-file <oid> --pretty
 ```
 
-# # Exemple : un cache partagé en lecture seule
+## Exemple : un cache partagé en lecture seule
 
 ```sh
 # A server with a large store
@@ -131,5 +106,4 @@ etymon cas serve --root /srv/etymon-cache --listen 0.0.0.0:8080
 etymon cas fetch <oid> --server cache.internal:8080
 ```
 
-L'avion n'a pas de sessions ni de négociation : un objet est soit présent et
-correct, ou ce n'est pas le cas. C’est ce qui rend le partage d’un cache sécurisé.
+Le plan n’a ni sessions ni négociations : un objet est soit présent et correct, soit il ne l’est pas. C’est ce qui rend un cache sûr à partager.

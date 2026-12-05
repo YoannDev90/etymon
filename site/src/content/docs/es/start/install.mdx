@@ -1,20 +1,15 @@
 ---
 title: "Instalar"
-description: "Obtenga los binarios de etymon y etyemond, verifique la versión y verifique la cadena de herramientas."
+description: "Consigue los binarios de etymon y etyemond, verifica la versión y revisa la cadena de herramientas."
 ---
 
-# # Plataformas compatibles
+## Plataformas soportadas
 
-El flujo de trabajo de lanzamiento actualmente crea un archivo Linux x86-64. El daemon y el
-Los backends del espacio de trabajo utilizan instalaciones de Linux: sockets Unix, `inotify`, `btrfs`
-subvolúmenes y `overlayfs`. Otros sistemas Unix pueden construir el cliente, pero el
-Daemon y los backends de copia en escritura no se prometen allí.
+Actualmente, el flujo de trabajo de lanzamiento crea un archivo Linux x86-64. El daemon y los backends del espacio de trabajo utilizan instalaciones de Linux: sockets Unix, `inotify`, subvolúmenes `btrfs` y `overlayfs`. Otros sistemas Unix pueden construir el cliente, pero el daemon y los backends de copia al escribir no están garantizados allí.
 
-La versión mínima de Rust admitida es **1.89**. Esa es la versión utilizada por el
-Trabajo MSRV CI, y es la versión que proporcionó por primera vez la API de bloqueo de archivos y
-let-chains que utiliza el repositorio.
+La versión mínima compatible de Rust es **1.89**. Esa es la versión utilizada por el trabajo de CI de MSRV, y es la versión que primero proporcionó la API de bloqueo de archivos y las let-chains que utiliza el repositorio.
 
-# # Descargar una versión
+## Descargar una versión
 
 ```sh
 mkdir -p ~/bin
@@ -27,7 +22,7 @@ install -m 0755 etymon-v0.2.0-linux-x86_64/etymon ~/bin/etymon
 install -m 0755 etymon-v0.2.0-linux-x86_64/etyemond ~/bin/etyemond
 ```
 
-Comprueba los dos binarios:
+Compruebe los dos binarios:
 
 ```console
 $ etymon --version
@@ -36,11 +31,9 @@ $ etyemond --version
 etyemond 0.2.0
 ```
 
-El archivo también contiene `README.md`, `CHANGELOG.md`, `LICENSE` y el
-notas de lanzamiento. Guarde el archivo de suma de comprobación si instala los binarios en algún lugar
-compartido; es lo único que vincula el archivo con la publicación.
+El archivo también contiene `README.md`, `CHANGELOG.md`, `LICENSE` y las notas de lanzamiento. Mantén el archivo de suma de comprobación si instalas los binarios en algún lugar compartido; Es lo único que vincula el archivo con el lanzamiento.
 
-# # Construir desde la fuente
+## Compilar desde el código fuente
 
 ```sh
 git clone https://github.com/YoannDev90/etymon
@@ -49,41 +42,35 @@ cargo build --release --locked
 ./target/release/etymon --version
 ```
 
-El espacio de trabajo utiliza Rust edición 2024 y `rust-version = "1.89"`. si usas
-`rustup`:
+El espacio de trabajo utiliza Rust edition 2024 y `rust-version = "1.89"`. Si usas `rustup`:
 
 ```sh
 rustup toolchain install 1.89
 cargo +1.89 build --release --locked
 ```
 
-`mise.toml` enumera las herramientas utilizadas por los mantenedores, pero un simple `rustup`
-La cadena de herramientas es suficiente. A `unsafe` se le niega todo el espacio de trabajo; la única excepción es
-La restauración `SIGPIPE` de la CLI, marcada con un `allow` y un comentario.
+`mise.toml` enumera las herramientas utilizadas por los mantenedores, pero basta con una cadena de herramientas `rustup` sencilla. `unsafe` se denega en todo el espacio de trabajo; la única excepción es la restauración `SIGPIPE` de la CLI, marcada con un `allow` y un comentario.
 
-# # Donde miran los binarios
+## Dónde se ven los binarios
 
-`etymon` encuentra el repositorio subiendo desde el directorio actual y
-Buscando `.etymon/repo`. Un espacio de trabajo puede vivir fuera de su repositorio; el
-El marcador del espacio de trabajo es entonces la única forma de encontrarlo.
+`etymon` encuentra el repositorio subiendo desde el directorio actual y buscando `.etymon/repo`. Un espacio de trabajo puede vivir fuera de su repositorio; El marcador del espacio de trabajo es entonces la única forma de encontrarlo.
 
-El socket del daemon es:
+El zócalo demoníaco es:
 
 ```text
 <repo>/.etymon/etyemond.sock
 ```
 
-# # Finalización del caparazón
+## Finalización de la cáscara
 
-La CLI aún no envía scripts de finalización. `etymon <command> --help` y
-`etymon help` son la referencia. Un alias de shell útil mientras aprende:
+La CLI aún no envía scripts de finalización. `etymon <command> --help` y `etymon help` son la referencia. Un alias útil de shell durante el aprendizaje:
 
 ```sh
 alias em='etymon'
 alias ems='etymon status'
 ```
 
-# # Primeros controles
+## Primeras comprobaciones
 
 ```sh
 etymon --help
@@ -93,26 +80,20 @@ etymon status
 etymon fsck
 ```
 
-`fsck` en un repositorio nuevo no debería informar errores. Si es así, mantenga el
-repositorio y la salida; ese es un informe de error con todo lo necesario para
-reproducirlo.
+`fsck` en un repositorio nuevo no debería reportar errores. Si es así, conserva el repositorio y la salida; Es un informe de error con todo lo necesario para reproducirlo.
 
-# # Actualización
+## Actualización
 
-Reemplace ambos binarios juntos. `etymon` y `etyemond` hablan el mismo control
-protocolo y están versionados juntos. Un daemon dejado ejecutándose desde una versión anterior
-debe detenerse antes de la actualización:
+Sustituya ambos binarios juntos. `etymon` y `etyemond` hablan el mismo protocolo de control y se versionan juntos. Un daemon que quede en funcionamiento desde una versión anterior debe detenerse antes de la actualización:
 
 ```sh
 etymon daemon --stop
 ```
 
-Luego instale los nuevos binarios y ejecute:
+Luego instala los nuevos binarios y ejecuta:
 
 ```sh
 etymon fsck
 ```
 
-El formato en disco tiene una versión independiente de la versión del paquete. el
-El encabezado actual tiene el formato 3. Se abre un repositorio escrito en un formato anterior.
-con el decodificador compatible; `repack` reescribe objetos con el formato actual.
+El formato en disco se versiona independientemente de la versión del paquete. El encabezado actual es el formato 3. Se abre un repositorio escrito con un formato más antiguo con el decodificador compatible; `repack` reescribe objetos con el formato actual.

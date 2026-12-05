@@ -1,12 +1,11 @@
 ---
 title: "Ramas y referencias"
-description: "Cómo se representan las ramas, etiquetas, HEAD, reflog y la lista lista."
+description: "Cómo se representan las ramas, las etiquetas, HEAD, reflog y la lista de ramas listas."
 ---
 
-Una referencia es el nombre de un objeto. Las ramas y etiquetas se encuentran bajo `refs/`; `HEAD` es un
-referencia simbólica que nombra la rama actual o una commit separada.
+Una referencia es el nombre de un objeto. Las ramas y etiquetas viven bajo `refs/`; `HEAD` es una referencia simbólica que nombra la rama actual o un commit separado.
 
-# # Sucursal
+## Sucursal
 
 ```sh
 etymon branch                  # list
@@ -15,63 +14,48 @@ etymon branch feature <oid>    # create at a commit
 etymon branch --contains <oid> # list branches that contain a commit
 ```
 
-`branch NAME START` es idempotente para el mismo objetivo. pidiendo una diferente
-El objetivo se rechaza en lugar de mover silenciosamente al árbitro. Para mover una rama, haga un
-comprometerse; el registro registra la comparación e intercambio.
+`branch NAME START` es idempotente para el mismo objetivo. Se rechaza pedir otro objetivo en lugar de mover silenciosamente al referencia. Para mover una rama, haz un commit; El registro registra la comparación y intercambio.
 
-# # CABEZA
+## CABEZA
 
-`HEAD` se almacena como una referencia simbólica, por ejemplo `ref: refs/heads/main`. un
-El `HEAD` separado almacena un identificador de objeto. `etymon checkout` materializa una
-comprometerse en un directorio y crear un espacio de trabajo; no mueve `HEAD` en el
-repositorio.
+`HEAD` se almacena como referencia simbólica, por ejemplo `ref: refs/heads/main`. Un `HEAD` separado almacena un identificador de objeto. `etymon checkout` materializa un commit en un directorio y crea un espacio de trabajo; No mueve `HEAD` en el repositorio.
 
-# # Etiquetas
+## Etiquetas
 
-Una etiqueta liviana es una referencia bajo `refs/tags/`. Una etiqueta anotada es un objeto de etiqueta
-que apunta a otro objeto. El puente Git conserva ambos.
+Una etiqueta ligera es una referencia bajo `refs/tags/`. Una etiqueta anotada es un objeto de etiqueta que apunta a otro objeto. El puente Git preserva ambos.
 
-# # Volver a registrar
+## Reflog
 
 ```sh
 etymon reflog
 etymon reflog main
 ```
 
-El reflog es una proyección de las entradas `ref.updated`, las más nuevas primero. mantiene un
-compromiso accesible para fines de cobranza incluso después de que la sucursal se mueva. no es un
-archivo separado de solo agregar que puede desviarse del registro.
+El reflog es una proyección de `ref.updated` entradas, las más recientes primero. Mantiene un commit accesible para fines de recopilación incluso después de que la rama se mueva. No es un archivo separado solo de adicción que pueda derivarse del registro.
 
-# # Ramas listas
+## Ramas listas
 
-`.etymon/ready` sostiene las ramas que un revisor marcó como listas:
+`.etymon/ready` sostiene las ramas un revisor marcado como listos:
 
 ```text
 <commit-hex> <branch> [blocked]
 ```
 
-Se registra el compromiso, no solo el nombre, porque una aprobación se trata de un cambio.
-Una rama que se mueve después de haber sido marcada ya no está aprobada. Registros de `blocked`
-que una fusión se detuvo en él.
+El commit se registra, no solo el nombre, porque una aprobación tiene que ver con un cambio. Una rama que se traslada después de haber sido marcada ya no está aprobada. `blocked` registra que se detuvo una fusión en él.
 
-`etymon approve <branch>` agrega una entrada. `etymon approve --drop <branch>` elimina
-eso. `etymon integrate --all` consume la lista en orden, la reescribe después de cada
-fusionar y marca la entrada en la que se detuvo. Se omite una línea que no se analiza:
-El archivo es una nota que un revisor dejó para sí mismo.
+`etymon approve <branch>` añade una entrada. `etymon approve --drop <branch>` lo elimina. `etymon integrate --all` consume la lista en orden, la reescribe tras cada fusión y marca la entrada en la que se detuvo. Se omite una línea que no se procesa: el archivo es una nota que un revisor dejó para sí mismo.
 
-# # Referencias internas
+## Árbitros internos
 
-`refs/etymon/*` son referencias de colección utilizadas por el coleccionista. no se exportan
-a Git. `fsck` los trata como raíces; `gc` mantiene lo que alcanza.
+`refs/etymon/*` son referencias de colección utilizadas por el coleccionista. No se exportan a Git. `fsck` los trata como raíces; `gc` conserva lo que alcanzan.
 
-# # Encontrar una revisión
+## Encontrar una revisión
 
-La mayoría de los comandos aceptan:
+La mayoría de las órdenes aceptan:
 
 - `HEAD`;
-- un nombre de sucursal, resuelto como `refs/heads/<name>`;
+- un nombre de rama, resuelto como `refs/heads/<name>`;
 - un nombre de etiqueta, resuelto como `refs/tags/<name>`;
-- un identificador de objeto completo de 64 caracteres.
+- un identificador completo de objeto de 64 caracteres.
 
-La sintaxis de Ancestry como `HEAD~1` no está implementada. Utilice `etymon log` para encontrar el
-identificador principal y luego páselo explícitamente.
+La sintaxis de ascendencia como `HEAD~1` no está implementada. Usa `etymon log` para encontrar el identificador principal y luego pásalo explícitamente.

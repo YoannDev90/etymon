@@ -1,76 +1,71 @@
 ---
 title: "Présentation des commandes"
-description: "Chaque commande étymon, ses arguments et un court exemple."
+description: "Chaque commande etymon, ses arguments et un bref exemple."
 ---
 
-`etymon` est le client de ligne de commande. `--json` est analysé partout, mais seulement
-certaines commandes l'implémentent ; ceux-ci émettent l’enveloppe versionnée décrite dans
-[Sortie JSON](/etymon/fr/reference/json/). Les `-h` et `--help` fonctionnent partout.
+`etymon` est le client en ligne de commande. `--json` est analysé partout, mais seules certaines commandes le mettent en œuvre ; celles-ci émettent l’enveloppe versionnée décrite dans [Sortie JSON](/etymon/fr/reference/json/). `-h` et `--help` fonctionnent partout.
 
-# # Carte des commandes
+## Liste des commandes
 
-| Commande | Ce qu'il fait |
+| opérationnel | Ce qu'il fait |
 | --- | --- |
 | `init` | Créer un dépôt vide |
 | `hash-object` | Hacher un fichier en tant que blob |
 | `cat-file` | Inspecter un objet |
-| `write-tree` | Pliez un répertoire dans une arborescence |
-| `commit-tree` | Créer un commit à partir d'une arborescence |
-| `commit` | Enregistrez le répertoire de travail en tant que commit |
-| `sync` | Envoyer les validations hors ligne en file d'attente au daemon |
+| `write-tree` | Replier un répertoire dans une arborescence |
+| `commit-tree` | Créer un commit à partir d'un arbre |
+| `commit` | Enregistrer le répertoire de travail en tant que commit |
+| `sync` | Envoyer les commits hors ligne en file d'attente au daemon |
 | `git` | Importer ou exporter un dépôt Git |
 | `cas` | Servir, récupérer ou publier des objets adressés par contenu |
-| `token` | Émettre un jeton au porteur de courte durée |
-| `branch` | Créez une branche ou répertoriez-la |
-| `snapshot` | Écrivez un instantané durable et compactez le journal |
-| `log` | Parcourez le graphe de validation |
-| `reflog` | Montrer comment une référence s'est déplacée |
-| `integrate` | Fusionner une autre branche avec la branche actuelle |
-| `approve` | Marquez une branche prête ou reprenez la marque |
+| `token` | Émettre un jeton au porteur à durée de vie limitée |
+| `branch` | Créer une branche ou les répertorier |
+| `snapshot` | Écrire un instantané durable et compacter le journal |
+| `log` | Parcourir le graphe des commits |
+| `reflog` | Montrer comment une référence a été déplacée |
+| `integrate` | Fusionne les modifications d'une autre branche dans la branche actuelle |
+| `approve` | Marquer une branche comme prête ou retirer le marquage |
 | `status` | Afficher ce qui a changé dans cet espace de travail |
-| `symbols` | Répertoriez les symboles déclarés par un fichier source |
-| `map` | Exporter des modules, fichiers, symboles et appels |
-| `semantic-diff` | Signaler ce qui a changé entre deux révisions, en symboles |
-| `conflicts` | Signaler ce que deux branches ont fait aux mêmes symboles |
-| `review` | Revoir un changement par symbole, dans un terminal |
-| `callers` | Lister les symboles qui appellent un nom |
-| `impact` | Répertoriez tous les symboles qu'un changement pourrait atteindre |
+| `symbols` | Répertorier les symboles qu’un fichier source déclare |
+| `map` | Exporter des modules, des fichiers, des symboles et des appels |
+| `semantic-diff` | Indiquer ce qui a changé entre deux révisions, sous forme de symboles |
+| `conflicts` | Indiquer ce que deux branches ont fait avec les mêmes symboles |
+| `review` | Examiner une modification par symbole, dans un terminal |
+| `callers` | Énumérer les symboles qui appellent un nom |
+| `impact` | Dressez la liste de tous les symboles qu’un changement pourrait affecter |
 | `fsck` | Vérifier les objets, les références et les modifications |
 | `backup` | Sauvegarder l'état durable dans un répertoire vérifié |
 | `restore` | Restaurer une sauvegarde vérifiée |
 | `gc` | Supprimer les objets inaccessibles |
-| `dictionary` | Inspecter, former, appliquer ou élaguer le dictionnaire zstd |
+| `dictionary` | Inspecter, entraîner, appliquer ou élaguer le dictionnaire zstd |
 | `repack` | Recompresser chaque objet |
 | `daemon` | Servir ce dépôt |
 | `lease` | Prendre, lister ou libérer un bail |
-| `claim` | Accepter, répertorier ou publier une réclamation relative au cheminement consultatif |
-| `workspace` | Lister, supprimer ou exécuter dans un espace de travail |
+| `claim` | Prendre, lister ou libérer une réclamation de chemin consultatif |
+| `workspace` | Répertorier, supprimer ou exécuter dans un espace de travail |
 | `checkout` | Écrire un commit dans un répertoire |
 
-# # Commandes du dépôt
+## Commandes du dépôt
 
-## # `etymon init`
+### `etymon init`
 
 ```sh
 etymon init
 etymon init /path/to/repo
 ```
 
-Crée `.etymon/` avec un en-tête de dépôt, un magasin d'objets et `HEAD`. C'est le cas
-pas créer de commit. `PATH` est par défaut `.`.
+Crée `.etymon/` avec un en-tête de dépôt, un magasin d’objets et `HEAD`. Il ne crée pas de commit. `PATH` prend par défaut la valeur `.`.
 
-## # `etymon status`
+### `etymon status`
 
 ```sh
 etymon status
 etymon status --json
 ```
 
-Compare le répertoire de travail avec la pointe de la branche. Ajouts de rapports,
-modifications et suppressions. Utilise le cache de statistiques du daemon lorsqu'il est disponible et un
-sinon, analyse complète.
+Compare le répertoire de travail avec la dernière version de la branche. Signale les ajouts, les modifications et les suppressions. Utilise le cache stat du daemon lorsqu'il est disponible et, dans le cas contraire, effectue une analyse complète.
 
-## # `etymon commit`
+### `etymon commit`
 
 ```sh
 etymon commit -m "Add parser"
@@ -78,19 +73,17 @@ etymon commit -m "Queue this" --offline
 etymon commit -m "Advance a branch" --branch feature
 ```
 
-`-m/--message` est requis. `-b/--branch` avance la branche nommée au lieu de
-suit la branche `HEAD`. `--offline` met l'entrée en file d'attente dans la boîte d'envoi au lieu de
-je l'ajoute maintenant.
+`-m/--message` est obligatoire. `-b/--branch` fait avancer la branche nommée au lieu de la branche que `HEAD` suit. `--offline` met l’entrée en file d’attente dans la boîte d’envoi au lieu de l’ajouter maintenant.
 
-## # `etymon sync`
+### `etymon sync`
 
 ```sh
 etymon sync
 ```
 
-Envoie les validations hors ligne en file d'attente au daemon.
+Envoie les commits hors ligne en file d'attente au daemon.
 
-## # `etymon branch`
+### `etymon branch`
 
 ```sh
 etymon branch
@@ -99,10 +92,9 @@ etymon branch feature <oid>
 etymon branch --contains <oid>
 ```
 
-Crée une branche à `START` ou répertorie les branches. `--contains` répertorie les branches qui
-contenir une révision.
+Crée une branche à `START` ou répertorie les branches. `--contains` répertorie les branches qui contiennent une révision.
 
-## # `etymon log`
+### `etymon log`
 
 ```sh
 etymon log
@@ -111,26 +103,26 @@ etymon log <oid>
 etymon log --json
 ```
 
-Promène les parents à partir de `HEAD` ou du commit donné. `--limit 0` signifie aucune limite.
+Parcourt les parents à partir de `HEAD` ou de le commit indiquée. `--limit 0` signifie « aucune limite ».
 
-## # `etymon reflog`
+### `etymon reflog`
 
 ```sh
 etymon reflog
 etymon reflog main
 ```
 
-Montre comment une référence s'est déplacée, la plus récente en premier.
+Indique comment une référence s’est déplacée, la plus récente en premier.
 
-## # `etymon snapshot`
+### `etymon snapshot`
 
 ```sh
 etymon snapshot
 ```
 
-Écrit un instantané durable et compacte le journal des opérations.
+Écrit un snapshot durable et compacte le journal des opérations.
 
-## # `etymon fsck`
+### `etymon fsck`
 
 ```sh
 etymon fsck
@@ -138,12 +130,11 @@ etymon fsck --limit 20
 etymon fsck --json
 ```
 
-Vérifie chaque objet, référence et modification, et signale les objets inaccessibles. Un
-l'objet suspendu n'est pas une corruption.
+Vérifie chaque objet, chaque référence et chaque modification, et signale les objets inaccessibles. Un objet non référencé n’est pas une corruption.
 
-# # Commandes d'historique
+## Commandes d’historique
 
-## # `etymon integrate`
+### `etymon integrate`
 
 ```sh
 etymon integrate feature
@@ -151,20 +142,18 @@ etymon integrate --all
 etymon integrate feature --force
 ```
 
-Fusionne une branche, une balise ou un commit dans la branche actuelle. `--all` fusionne tous les
-succursale dans `.etymon/ready` dans l'ordre. `--force` fusionne même lorsque les branches
-en désaccord sur un symbole.
+Fusionne une branche, une étiquette ou un commit dans la branche actuelle. `--all` fusionne toutes les branches de `.etymon/ready` dans l'ordre. `--force` fusionne même lorsque les branches ne sont pas d'accord sur un symbole.
 
-## # `etymon approve`
+### `etymon approve`
 
 ```sh
 etymon approve feature
 etymon approve --drop feature
 ```
 
-Marque une branche prête ou reprend la marque.
+Marque une branche comme prête ou retire la marque.
 
-## # `etymon checkout`
+### `etymon checkout`
 
 ```sh
 etymon checkout feature
@@ -172,11 +161,9 @@ etymon checkout feature ../work
 etymon checkout <oid> ../work --backend btrfs
 ```
 
-Écrit un commit dans un répertoire absent ou vide et crée un espace de travail. Le
-le backend est par défaut `ETYMON_WORKSPACE_BACKEND` ; `copy`, `overlayfs`, `overlay`
-et `btrfs` sont acceptés.
+Écrit un commit dans un répertoire absent ou vide et crée un espace de travail. Le backend est par défaut `ETYMON_WORKSPACE_BACKEND` ; `copy`, `overlayfs`, `overlay` et `btrfs` sont acceptés.
 
-## # `etymon workspace`
+### `etymon workspace`
 
 ```sh
 etymon workspace list
@@ -184,10 +171,9 @@ etymon workspace remove <id>
 etymon workspace exec <id> -- cargo test
 ```
 
-Répertorie les espaces de travail, en supprime un ou exécute une commande à l'intérieur d'un. `exec` accepte
-`--timeout`, `--memory-mb`, `--procs` et `--sandbox`.
+Affiche la liste des espaces de travail, en supprime un ou exécute une commande dans l’un d’entre eux. `exec` accepte `--timeout`, `--memory-mb`, `--procs` et `--sandbox`.
 
-## # `etymon lease`
+### `etymon lease`
 
 ```sh
 etymon lease acquire main --ttl 60 --holder agent-7
@@ -195,10 +181,9 @@ etymon lease list
 etymon lease release <token>
 ```
 
-Une promesse exclusive et expirante sur un nom. Un engagement envers une référence louée nécessite le
-jeton dans `ETYMON_LEASE`.
+Un bail exclusif et limité dans le temps sur un nom. Un commit sur une référence louée nécessite le jeton `ETYMON_LEASE`.
 
-## # `etymon claim`
+### `etymon claim`
 
 ```sh
 etymon claim take src/parser --ttl 120 --holder agent-7
@@ -206,20 +191,19 @@ etymon claim list
 etymon claim release <token>
 ```
 
-Un préfixe de chemin consultatif. Les revendications ne bloquent jamais une écriture ; un chevauchement devient un
-conflit à l’intégration.
+Un préfixe de chemin d’accès consultatif. Les revendications ne bloquent jamais une écriture ; un chevauchement devient un conflit lors de l'intégration.
 
-# # Commandes sémantiques
+## Commandes sémantiques
 
-## # `etymon symbols`
+### `etymon symbols`
 
 ```sh
 etymon symbols src/lib.rs
 ```
 
-Répertorie les déclarations d'un fichier source.
+Répertorie les déclarations d’un fichier source.
 
-## # `etymon map`
+### `etymon map`
 
 ```sh
 etymon map
@@ -229,48 +213,45 @@ etymon map HEAD --around parse --depth 3 --direction callers
 etymon map --changed <old> <new>
 ```
 
-Exporte le graphe d'une révision, d'un quartier d'appel ciblé ou les symboles
-modifié entre deux révisions. Voir [Lire la carte du code](/etymon/fr/guides/code-map/).
+Exporte le graphe d'une révision, d'un voisinage d'appels ciblé ou des symboles modifiés entre deux révisions. Voir [Lire la carte du code](/etymon/fr/guides/code-map/).
 
-## # `etymon semantic-diff`
+### `etymon semantic-diff`
 
 ```sh
 etymon semantic-diff <old> <new>
 etymon semantic-diff <old> <new> --limit 20 --json
 ```
 
-Associe les symboles par empreinte digitale, chemin et nom, puis similarité. Rapports `moved`,
-`renamed`, `shifted`, `modified`, `added` et `removed`.
+Associe les symboles par empreinte digitale, chemin et nom, puis par similarité. Rapports `moved`, `renamed`, `shifted`, `modified`, `added` et `removed`.
 
-## # `etymon callers`
+### `etymon callers`
 
 ```sh
 etymon callers parse
 etymon callers crate::parse::Parser::new HEAD --json
 ```
 
-Répertorie les appelants directs d’un nom lors d’une révision.
+Dresse la liste des appelants directs d'un nom lors d'une révision.
 
-## # `etymon impact`
+### `etymon impact`
 
 ```sh
 etymon impact parse
 etymon impact parse HEAD --json
 ```
 
-Répertorie tous les symboles qu'un changement pourrait atteindre, le plus proche en premier, en marquant les tests.
+Répertorie tous les symboles qu’une modification pourrait affecter, en commençant par les plus proches, et indique les tests.
 
-## # `etymon conflicts`
+### `etymon conflicts`
 
 ```sh
 etymon conflicts main feature
 etymon conflicts main feature --base <oid>
 ```
 
-Indique ce que deux branches ont fait aux mêmes symboles. `--base` fournit un commun
-ancêtre lorsque les branches n’en partagent aucune.
+Indique ce que deux branches ont fait aux mêmes symboles. `--base` fournit un ancêtre commun lorsque les branches n’en partagent aucun.
 
-## # `etymon review`
+### `etymon review`
 
 ```sh
 etymon review
@@ -279,12 +260,11 @@ etymon review --once --view changes <old> <new>
 etymon review --once --json <old> <new>
 ```
 
-Ouvre l’écran de révision du terminal. `--view` est `impact`, `changes` ou `queue`.
-La `--once` imprime une image ; `--json` l’exige.
+Ouvre l'écran de vérification du terminal. `--view` est `impact`, `changes` ou `queue`. `--once` imprime une image ; `--json` l'exige.
 
-# # Commandes de stockage
+## Commandes de stockage
 
-## # `etymon hash-object`
+### `etymon hash-object`
 
 ```sh
 etymon hash-object file.txt
@@ -292,9 +272,9 @@ etymon hash-object --stdin
 etymon hash-object file.txt --write
 ```
 
-Hache un blob, et éventuellement le stocke. `--stdin` lit l'entrée standard.
+Hache un blob, en le stockant éventuellement. `--stdin` lit l’entrée standard.
 
-## # `etymon cat-file`
+### `etymon cat-file`
 
 ```sh
 etymon cat-file <oid>
@@ -303,18 +283,18 @@ etymon cat-file <oid> --size
 etymon cat-file <oid> --pretty
 ```
 
-Inspecte un objet. Sans mode, imprime la charge utile.
+Inspecte un objet. Sans mode, affiche la charge utile.
 
-## # `etymon write-tree`
+### `etymon write-tree`
 
 ```sh
 etymon write-tree
 etymon write-tree src
 ```
 
-Plie un répertoire dans un objet arborescent et imprime son identifiant.
+Réduit un répertoire en un objet arborescent et affiche son identifiant.
 
-## # `etymon commit-tree`
+### `etymon commit-tree`
 
 ```sh
 etymon commit-tree <tree> -m "Message"
@@ -323,7 +303,7 @@ etymon commit-tree <tree> -p <parent> -m "Message"
 
 Crée un commit à partir d'un arbre. `-p` peut se répéter.
 
-## # `etymon backup` et `etymon restore`
+### `etymon backup` et `etymon restore`
 
 ```sh
 etymon backup /backups/repo
@@ -332,9 +312,9 @@ etymon restore /backups/repo /restored
 etymon restore /backups/repo /restored --no-verify
 ```
 
-Voir [Sauvegarde, restauration et vérification](/etymon/fr/guides/backup-restore/).
+Voir [Sauvegarder, restaurer et vérifier](/etymon/fr/guides/backup-restore/).
 
-## # `etymon gc`
+### `etymon gc`
 
 ```sh
 etymon gc --dry-run
@@ -344,10 +324,9 @@ etymon gc epoch list
 etymon gc epoch close <id>
 ```
 
-Supprime les objets qu'aucune racine n'atteint. Voir
-[Collecte des déchets et reconditionnement](/etymon/fr/guides/gc-repack/).
+Supprime les objets auxquels aucune racine n’accède. Voir [Collecte des éléments inutilisés et réorganisation](/etymon/fr/guides/gc-repack/).
 
-## # `etymon repack`
+### `etymon repack`
 
 ```sh
 etymon repack --dry-run
@@ -357,7 +336,7 @@ etymon repack --prune
 
 Recompresse chaque objet avec le format et le dictionnaire actuels.
 
-## # `etymon dictionary`
+### `etymon dictionary`
 
 ```sh
 etymon dictionary --train
@@ -366,11 +345,11 @@ etymon dictionary --apply
 etymon dictionary --prune
 ```
 
-Entraîne, applique ou élague le dictionnaire zstd utilisé pour la compression.
+Forme, applique ou élague le dictionnaire zstd utilisé pour la compression.
 
-# # Commandes réseau
+## Commandes réseau
 
-## # `etymon git`
+### `etymon git`
 
 ```sh
 etymon git import ../source
@@ -380,7 +359,7 @@ etymon git import ../source --json
 
 Voir [Importer et exporter Git](/etymon/fr/guides/git/).
 
-## # `etymon cas`
+### `etymon cas`
 
 ```sh
 etymon cas serve
@@ -389,9 +368,9 @@ etymon cas fetch <oid> --server host:8080
 etymon cas publish <oid> --server host:8080
 ```
 
-Voir [Stockage adressé par contenu](/etymon/fr/guides/cas/).
+Voir [Stockage adressé par le contenu](/etymon/fr/guides/cas/).
 
-## # `etymon daemon`
+### `etymon daemon`
 
 ```sh
 etymon daemon
@@ -401,7 +380,7 @@ etymon daemon --listen 0.0.0.0:7443 --tls-cert server.pem --tls-key server.key
 
 Voir [Exécuter le daemon](/etymon/fr/guides/daemon/).
 
-## # `etymon token`
+### `etymon token`
 
 ```sh
 etymon token --principal agent-7 --scope read --scope append --ttl 600
@@ -409,14 +388,12 @@ etymon token --principal agent-7 --scope read --scope append --ttl 600
 
 Émet un jeton au porteur de courte durée à partir de `ETYMON_AUTH_SECRET`.
 
-# # Options communes
+## Options communes
 
-| Options | Signification |
+| Option | Motif |
 | --- | --- |
-| `--json` | Émet le résultat JSON versionné, là où la commande l'implémente |
+| `--json` | Émettre le résultat JSON versionné, lorsque la commande l’implémente |
 | `-h`, `--help` | Imprimer l'aide |
-| `-V`, `--version` | Imprimer la version |
+| `-V`, `--version` | Limite la taille de la fenêtre. |
 
-`--json` nécessite `--once` sur `review`. `--html` et `--json` ne peuvent pas être combinés
-sur `map`. Une commande sans formulaire JSON renvoie `unsupported_json` ; voir le
-table de prise en charge dans [Sortie JSON](/etymon/fr/reference/json/).
+`--json` nécessite `--once` sur `review`. `--html` et `--json` ne peuvent pas être combinés sur `map`. Une commande sans formulaire JSON renvoie `unsupported_json` ; voir le tableau de prise en charge dans [Sortie JSON](/etymon/fr/reference/json/).

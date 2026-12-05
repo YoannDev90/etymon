@@ -1,52 +1,41 @@
 ---
 title: "Objets et identité"
-description: "Comment l'étymon nomme les blobs, les arbres, les commits, les balises et les modifications, et pourquoi l'encodage est canonique."
+description: "Comment etymon nomme les blobs, les arbres, les commits, les balises et les modifications, et pourquoi l'encodage est canonique."
 ---
 
-Tout ce qui est durable dans Etymon est un objet. Un objet a un type, une charge utile et un
-identifiant calculé à partir des deux. Le magasin d'objets est adressé par contenu : l'écriture du
-le même objet deux fois est la même écriture.
+Tout ce qui est durable dans etymon est un objet. Un objet a un type, une charge utile et un identifiant calculés à partir des deux. Le magasin d'objets est adressé par le contenu : écrire deux fois le même objet équivaut à la même écriture.
 
-# # Identité
+## Identité
 
 ```text
 oid = BLAKE3(type || varint(payload_len) || payload)
 ```
 
-`type` est un octet :
+`type` est un octet :
 
 | Valeur | Tapez |
 | --- | --- |
 | 0 | enveloppe de stockage réservée |
 | 1 | goutte |
 | 2 | arbre |
-| 3 | commettre |
+| 3 | créer un commit |
 | 4 | étiquette |
 
-Le type et la longueur de la charge utile font partie du hachage, donc un blob et un arbre avec
-les octets identiques ne peuvent pas entrer en collision. L'identifiant est affiché sous forme de 64 hexadécimaux minuscules
-personnages. Les interfaces peuvent le tronquer à 16 caractères, mais la valeur complète est
-l'identité.
+Le type et la longueur de la charge utile font partie du hachage, donc un blob et un arbre avec des octets identiques ne peuvent pas entrer en collision. L'identifiant est affiché sous forme de 64 caractères hexadécimaux minuscules. Les interfaces peuvent le tronquer à 16 caractères, mais la valeur complète est l'identité.
 
-Le hachage est BLAKE3. Il est enregistré dans l'en-tête du dépôt ; le changer est un
-changement de format, jamais de changement silencieux.
+Le hachage est BLAKE3. Il est enregistré dans l'en-tête du dépôt ; le changer est un changement de format, jamais un changement silencieux.
 
-# # Encodage canonique
+## Encodage canonique
 
-Une valeur logique a exactement un octet de représentation. Un décodeur rejette
-autre chose. Il n'y a pas de cartes à moins qu'elles ne soient triées, pas de virgule flottante et
-pas de formatage dépendant des paramètres régionaux. C'est pourquoi un vecteur doré peut être enregistré et
-examiné comme source.
+Une valeur logique a exactement une représentation d’un octet. Un décodeur rejette tout le reste. Il n'y a pas de cartes à moins qu'elles ne soient triées, pas de virgule flottante et pas de formatage dépendant des paramètres régionaux. C'est pourquoi un vecteur doré peut être archivé et examiné comme source.
 
-# # Goutte
+## Goutte
 
-Une charge utile blob correspond au contenu du fichier octet par octet. Pas de conversion de nouvelle ligne, non
-normalisation, aucune estimation d'encodage. Un lien symbolique est un blob dont la charge utile est la cible
-chemin.
+Une charge utile blob correspond au contenu du fichier octet par octet. Aucune conversion de nouvelle ligne, aucune normalisation, aucune estimation d'encodage. Un lien symbolique est un blob dont la charge utile est le chemin cible.
 
-# # Arbre
+## Arbre
 
-Une charge utile d'arborescence est une séquence d'entrées :
+Une charge utile d'arborescence est une séquence d'entrées :
 
 ```text
 entry = mode name NUL oid
@@ -54,23 +43,19 @@ entry = mode name NUL oid
 
 | Mode | Signification |
 | --- | --- |
-| 0 | fichier régulier, `0644` |
+| 0 | fichier normal, `0644` |
 | 1 | exécutable, `0755` |
 | 2 | lien symbolique |
 | 3 | gitlink (sous-module) |
 | 4 | répertoire (sous-arbre) |
 
-Les entrées sont triées par nom sous forme d'octets non signés. Les noms sont uniques et peuvent ne pas l'être
-vide, `.`, `..` ou contient `/` ou NUL. Un arbre sans entrée est valide et est
-la racine d'un dépôt vide.
+Les entrées sont triées par nom sous forme d'octets non signés. Les noms sont uniques et ne peuvent pas être vides, `.`, `..` ou contenir `/` ou NUL. Une arborescence sans entrée est valide et constitue la racine d'un dépôt vide.
 
-Les modes 5 à 255 sont réservés et rejetés. Une entrée en mode 4 pointe vers un arbre ;
-tous les autres modes pointent vers un blob. Un décodeur ne peut pas vérifier cela sans une recherche,
-c'est ce que fait `fsck`.
+Les modes 5 à 255 sont réservés et rejetés. Une entrée en mode 4 pointe vers un arbre ; tous les autres modes pointent vers un blob. Un décodeur ne peut pas vérifier cela sans une recherche, c'est ce que fait `fsck`.
 
-# # Commettre
+## Créer un commit
 
-Un commit est un bloc d'en-tête et un corps :
+Un commit est un bloc d'en-tête et un corps :
 
 ```text
 tree: <oid>
@@ -82,14 +67,11 @@ committer: Ada <ada@example.com> 1795000000 +0100
 The message, verbatim.
 ```
 
-`tree`, `author` et `committer` sont requis. `parent` peut se répéter, dans l'ordre. Un
-commit sans parent est une racine. Les en-têtes inconnus sont conservés dans leur original
-ordre et réémis inchangé. C'est ce qui rend l'aller-retour Git exact et
-permet aux métadonnées de croître sans changement de format.
+`tree`, `author` et `committer` sont requis. `parent` peut se répéter, dans l'ordre. Un commit sans parent est une racine. Les en-têtes inconnus sont conservés dans leur ordre d'origine et réémis inchangés. C'est ce qui rend l'aller-retour Git précis et permet aux métadonnées de croître sans changement de format.
 
-# # Étiqueter
+## Étiqueter
 
-Une balise nomme un autre objet :
+Une balise nomme un autre objet :
 
 ```text
 object: <oid>
@@ -102,64 +84,45 @@ Release notes.
 
 Une balise annotée est un objet à part entière. Une balise légère n’est qu’une réf.
 
-# # Changement
+## Changement
 
-Un changement est l'unité à partir de laquelle un commit est scellé. Il porte un généré par le client
-UUIDv7, une base, les objets de superposition et de conflit. L'identifiant de changement réside dans
-le journal des opérations, pas dans les octets de validation, donc les validations restent pures et réimportées
-dédoublonner.
+Un changement est l'unité à partir de laquelle un commit est scellé. Il contient un UUIDv7 généré par le client, une base, les objets d’overlay et de conflit. L'identifiant de modification réside dans le journal des opérations, pas dans les octets de commit, donc les commits restent purs et les réimports sont dédoublonnés.
 
-Un commit est scellé uniquement à partir d’une arborescence propre. Chaque commit dans le graphe est donc
-vérifiables, exportables et fusionnables tels quels.
+Un commit est scellé uniquement à partir d’une arborescence propre. Chaque commit du graphe est donc extractible, exportable et fusionnable tel quel.
 
-# # Enveloppes de stockage
+## Enveloppes de stockage
 
-Le format 1 stocke exactement les octets hachés :
+Le format 1 stocke exactement les octets hachés :
 
 ```text
 raw = type || varint(payload_len) || payload
 ```
 
-Les formats 2 et 3 peuvent stocker le même objet dans une enveloppe compressée :
+Les formats 2 et 3 peuvent stocker le même objet dans une enveloppe compressée :
 
 ```text
 stored = 00 44 5a 01 || varint(len(raw)) || zstd_frame(raw)
 ```
 
-Le premier `00` n'est pas un type d'objet valide, donc un fichier brut ne peut jamais être confondu
-pour un compressé. La compression est un détail de stockage ; l'identifiant est toujours
-calculé sur `raw`. Un écrivain stocke l'enveloppe uniquement lorsqu'elle est strictement
-plus petit que les octets bruts ; les objets inférieurs à 256 octets restent bruts.
+Le premier `00` n'est pas un type d'objet valide, donc un fichier brut ne peut jamais être confondu avec un fichier compressé. La compression est un détail de stockage ; l'identifiant est toujours calculé sur `raw`. Un écrivain stocke l'enveloppe uniquement lorsqu'elle est strictement plus petite que les octets bruts ; les objets inférieurs à 256 octets restent bruts.
 
-Le format 3 peut également utiliser un dictionnaire zstd de `.etymon/dicts/<id>.dict`. Le
-Le fichier `dicts/current` nomme le dictionnaire utilisé pour les nouvelles images. Un cadre dont
-le dictionnaire n'est pas disponible est une erreur, pas une supposition.
+Le format 3 peut également utiliser un dictionnaire zstd de `.etymon/dicts/<id>.dict`. Le fichier `dicts/current` nomme le dictionnaire utilisé pour les nouvelles images. Une image dont le dictionnaire n'est pas disponible est une erreur, pas une supposition.
 
-# # Blobs fragmentés
+## Blobs fragmentés
 
-Un blob au format 3 de 1 Mio ou plus peut être stocké sous forme de manifeste :
+Un blob au format 3 de 1 Mio ou plus peut être stocké sous forme de manifeste :
 
 ```text
 stored = 00 43 4b 01 || varint(total_len) || varint(count)
          || count * (32-byte chunk_oid || varint(chunk_len))
 ```
 
-Les morceaux sont des objets blob ordinaires. Le lecteur vérifie chaque morceau par rapport à son
-identifiant, vérifie la longueur déclarée, concatène dans l'ordre manifeste, vérifie
-le total et vérifie l'identifiant externe. Les limites sont définies par le contenu
-FastCDC : minimum 64 Ko, objectif 256 Ko, maximum 1 Mio. La table d'engrenages est
-déterministe, donc les mêmes octets produisent les mêmes limites partout.
+Les morceaux sont des objets blob ordinaires. Le lecteur vérifie chaque morceau par rapport à son identifiant, vérifie la longueur déclarée, concatène dans l'ordre manifeste, vérifie le total et vérifie l'identifiant externe. Les limites sont FastCDC définies par le contenu : minimum 64 Kio, cible 256 Ko, maximum 1 Mio. La table d'engrenages est déterministe, donc les mêmes octets produisent les mêmes limites partout.
 
-# # Ce que `fsck` vérifie
+## Ce que `fsck` vérifie
 
-`etymon fsck` vérifie :
+`etymon fsck` vérifie :
 
-- chaque fichier objet hache son identifiant et décode canoniquement ;
-- chaque entrée d'arbre pointe vers le bon type d'objet ;
-- chaque parent de commit existe et est un commit ;
-- chaque référence, changement et reflog point d'entrée sur quelque chose qui existe ;
-- Les manifestes de morceaux sont complets et leurs morceaux sont présents.
+- chaque fichier objet est haché selon son identifiant et décode canoniquement ;
 
-Il signale également les objets qui ne sont ni ref, reflog, branche prête, modification, espace de travail ou
-l'époque atteint. Ce sont des choses en suspens, pas corrompues. `etymon gc --dry-run` répertorie ce qui
-une collection serait supprimée.
+Il signale également les objets qu'aucune référence, reflog, branche prête, changement, espace de travail ou époque n'atteint. Ce sont des choses en suspens, pas corrompues. `etymon gc --dry-run` répertorie ce qu'une collection supprimerait.

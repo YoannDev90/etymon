@@ -1,17 +1,13 @@
 ---
 title: "阅读代码图"
-description: "导出模块、文件、符号、导入和调用一个修订版或其重点部分。"
+description: "导出模块、文件、符号、导入和调用，适用于某个版本或其重点部分。"
 ---
 
-`etymon map` 将一个修订版转换为图。相同的图通过 
-a 版本化 JSON 文档向智能体提供信息，并通过独立的 HTML 视图向人类提供信息。
+`etymon map`将一个版本变成图表。同一图通过版本化的 JSON 文档向代理提供信息，并通过自包含的 HTML 视图向人类提供信息。
 
-仓库永远不需要该图。它源自每个 blob 提取，
- 在查询时连接。宏内部编写的调用是不可见的，通过值到达的方法
-是不可见的，无法解析的导入是
-无法猜测的。这些限制是答案的一部分。
+仓库从不需要这个图表。它由每个 blob 的提取推导，这些提取在查询时被连接起来。在宏中编写的调用是不可见的，通过某个值访问的方法是不可见的，无法解析的导入则不会被猜测。这些限制正是答案的一部分。
 
-# # 命令
+## 命令
 
 ```sh
 etymon map                    # HEAD, human summary
@@ -22,8 +18,7 @@ etymon map --around parse --depth 2 --direction callers
 etymon map --changed <old> <new>
 ```
 
-`REVISION` 默认为`HEAD`。人类可读形式打印修订版本，crate 名称
-，并按节点和边类型进行计数。
+`REVISION`默认为`HEAD`。人类形态打印修订版、箱子名称，并按节点和边缘类型计数。
 
 ```console
 $ etymon map HEAD
@@ -33,44 +28,40 @@ nodes: 4 crate, 19 module, 141 file, 1289 symbol, 212 test
 edges: 1549 contains, 46 import, 2101 call, 206 test
 ```
 
-# # 节点
+## 节点
 
-每个节点都有一个密集整数标识符，仅在一个文档内有效。
+每个节点都有一个稠密整数标识符，仅在一个文档内有效。
 
-|类型 |意义|重要字段|
-| ---| ---| ---|
-| `crate` |仓库根目录 | `name` |
-| `module` |模块路径如 `crate::parse` | `name`、`module` |
-| `file` |修订版中的路径 | `path` |
-| `symbol` |摘录的声明 | `name`、`path`、`line`、`end_line`、`symbol_kind` |
-| `test` | `tests/` 下的文件，位于其自己的 `test::` 模块中 | `name`、`path` |
+|Kind |含义 |重要领域 |
+|--- |--- |--- |
+|`crate` |仓库根目录 |`name` |
+|`module` |模块路径，例如 `crate::parse` |`name`，`module` |
+|`file` |修订中的一条路径 |`path` |
+|`symbol` |摘录声明 |`name`、`path`、`line`、`end_line`、`symbol_kind` |
+|`test` |一个属于`tests/`的文件，位于其独立`test::`模块中 |`name`，`path` |
 
-A 符号还带有 `module` 和 `language`。指纹不是 
- 导出的：它对于比较修订很有用，而不是用于绘制地图，并且它 
- 需要花费令牌而不帮助导航。
+符号本身也带有其`module`和`language`。指纹不会导出：它用于比较版本，不适合绘制地图，而且需要花费令牌，但无法帮助导航。
 
-# # Edges
+## 边
 
-|类型 |来自|至 |含义|
-| ---| ---| ---| ---|
-| `contains` |crate |模块、文件 | root 拥有每个模块和文件 |
-| `contains` |模块|文件 |一个文件代表该模块|
-| `contains` |文件 |符号|声明位于此文件 |
-| 中`contains` |模块|符号|该声明属于此模块 |
-| `import` |文件 |模块或符号|导入解析为该目标 |
-| `call` |符号|符号|调用者命名被调用者 |
-| `test` |测试符号|符号|测试调用库代码 |
+|Kind |来自 |致|含义 |
+|--- |--- |--- |--- |
+|`contains` |箱子 |模块，文件 |根目录拥有所有模块和文件 |
+|`contains` |模块 |文件 |文件代表此模块 |
+|`contains` |文件 |符号 |声明在此文件中 |
+|`contains` |模块 |符号 |声明属于此模块 |
+|`import` |文件 |模块或符号 |导入会解析到该目标 |
+|`call` |符号 |符号 |调用者会引用被调用者 |
+|`test` |测试符号 |符号 |测试调用库代码 |
 
-当源命名为 1 时，一条边带有 `line`，并且 `confidence`:
+当源头指定边时，边带有`line`，并且`confidence`：
 
-- `resolved`：提取器解析其文件中的名称，或者导入表 
- 将候选者解析为恰好一个符号；
-- `candidate`：名称已导入，但无法导入目标解决了。Edge
- 指向导入名称的模块，而不是猜测的符号。
+- `resolved`：提取器解析了文件中的名称，或导入表将候选对象解析为恰好一个符号;
+- `candidate`：名称已导入，但无法解析目标。边指向导入名称的模块，而不是猜测的符号。
 
-A 候选永远不会成为调用。错误的边比没有边更糟糕。
+候选人永远不会成为一个“召唤”。错误的边缘比没有边缘更糟。
 
-# # JSON
+## JSON
 
 ```json
 {
@@ -93,11 +84,9 @@ A 候选永远不会成为调用。错误的边比没有边更糟糕。
 }
 ```
 
-信封是每个 JSON 命令使用的信封：`schema`、`command`、`ok`.
- 特定于地图的字段为 `revision`、`nodes`、`edges` 和 `truncated`.
-`truncated` 在版本 1 中始终为 false；
+封装是每个 JSON 命令都会使用的封装：`schema`、`command`、`ok`。地图特有的字段有`revision`、`nodes`、`edges`和`truncated`。`truncated` 在版本 1 中总是为假;以后由令牌预算决定。
 
-# # 聚焦调用邻域
+## 聚焦调用邻域
 
 ```sh
 etymon map HEAD --around tokenize
@@ -105,54 +94,41 @@ etymon map HEAD --around tokenize --depth 3 --direction callers
 etymon map HEAD --around Parser::new --depth 1 --direction callees
 ```
 
-`--around` 仅保留符号的解析调用邻域，裸露或
- 限定。`--depth` 计算跳数，默认为 2。`--direction` 是 `callers`、
-`callees` 或 `both`。
+`--around`仅保留符号的解析调用邻域，无论是裸符号还是限定符号。`--depth` 计算跳数，默认为 2。`--direction`是`callers`、`callees`或`both`。
 
-A 重点文档添加了 `focus`、`depth` 和 `direction`；每个节点从种子中添加其
-`distance`。标识符被重新映射，因此焦点文档是 
- 仍然密集。
+聚焦文档会添加 `focus`、`depth` 和 `direction`；每个节点还会添加它到种子的 `distance`。标识符会重新映射，因此聚焦文档仍然密集。
 
-# # 已更改符号
+## 更改的符号
 
 ```sh
 etymon map --changed <old> <new>
 etymon map --changed <old> <new> --json
 ```
 
-这将保留两个版本之间的符号 `semantic-diff` 报告，以及新版本中的 
- 其直接调用者。更改的节点具有 `distance` 0 和 a
-`status`:
+这会保留 `semantic-diff` 在两个版本之间报告的符号，以及它们在新版本中的直接调用者。变更节点的 `distance` 为 0，并带有 `status`：
 
-|状态 |含义|
-| ---| ---|
-| `added` |该符号仅存在于新版本 |
-| 中`removed` |该符号仅存在于旧版本 |
-| 中`changed` |相同的路径和名称，不同的正文|
-| `moved` |相同的指纹，不同的路径|
-| `renamed` |相同的指纹，不同的名字|
+|状态 |含义 |
+|--- |--- |
+|`added` |该符号仅存在于新版本 |
+|`removed` |该符号仅存在于旧版本 |
+|`changed` |路径和名字相同，正文不同 |
+|`moved` |同一个指纹，不同的路径 |
+|`renamed` |同一个指纹，不同的名字 |
 
-A 调用者有`distance` 1，并且当边是测试边时有`test`。删除的 
- 符号保留旧版本中的路径和线条。该文件带有
-`base`和`revision`。仅保留已解析的调用和测试边；包含
-edges 不是，因为这个点是一个小答案。
+调用者的 `distance` 为 1，当边是测试边时带有 `test`。被移除的符号保留其在旧版本中的路径和行号。文档包含 `base` 和 `revision`。只保留已解析的调用边和测试边；包含边不保留，因为重点是给出一个小而精的答案。
 
-# # HTML
+## HTML
 
 ```sh
 etymon map HEAD --html map.html
 xdg-open map.html
 ```
 
-该文件包含图形 JSON，样式和渲染器。它不会从网络加载任何内容
-。有关控件，请参阅[搜索和导航地图](/etymon/zh/guides/map-search/)
-。
+该文件包含图表 JSON、样式和渲染器。它从网络中加载任何东西。有关控件，请参见[搜索并导航代码图](/etymon/zh/guides/map-search/)。
 
-# # 限制
+## 限制
 
-- 提取是语法性的。宏内部的调用和通过值的调用不会被解析。
-- 无法解析的导入会对模块产生 `candidate` 边，而不是对猜测符号的调用。
-- 测试文件不是符号索引的一部分，但调用图使用 
- `test::` 模块名称读取它，因此更改可以到达其测试。
-- 该图用于一次修订。使用`--changed`或`semantic-diff`来比较
-两者。
+- 提取是句法上的。宏内调用以及通过值进行的调用不会被解析。
+- 无法解析的导入会生成`candidate`边到某个模，而不是调用猜测的符号。
+- 测试文件不属于符号索引的一部分，但调用图会以`test::`模块名读取它，因此变更可以到达其测试阶段。
+- 这张图是针对一个版本的。用`--changed`或`semantic-diff`来比较两者。

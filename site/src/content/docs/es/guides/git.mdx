@@ -1,22 +1,19 @@
 ---
 title: "Importar y exportar Git"
-description: "Mueva un repositorio Git dentro y fuera a nivel de objeto, con un informe de fidelidad."
+description: "Importa y exporta un repositorio Git a nivel de objeto, con un informe de fidelidad."
 ---
 
-`etymon-git` es un puente de migración, no una implementación de protocolo por cable. se lee
-un almacén de objetos Git local y escribe el mismo historial en Etymon, y escribe
-El historial de Etymon vuelve a un árbol de trabajo de Git o a un repositorio vacío nuevo o vacío.
+`etymon-git` es un puente de migración, no una implementación de protocolo de transmisión. Lee un almacén de objetos Git local y escribe el mismo historial en etymon, y vuelve a escribir el historial de etymon en un árbol de trabajo Git nuevo o vacío o en un repositorio desnudo.
 
-# # Importar
+## Importación
 
-`etymon git import` no clona una URL. Clona con Git primero, luego importa el
-repositorio local en un repositorio Etymon vacío.
+`etymon git import` no clona una URL. Clona primero con Git y luego importa el repositorio local a un repositorio etymon vacío.
 
 ```sh
 # 1. Clone the Git source
 git clone https://github.com/YoannDev90/etymon source
 
-# 2. Create a separate Etymon repository
+# 2. Create a separate etymon repository
 mkdir target
 cd target
 etymon init
@@ -25,73 +22,59 @@ etymon init
 etymon git import ../source
 ```
 
-La primera importación requiere un repositorio Etymon vacío. Las imports posteriores actualizan el
-referencias que se movieron, agregar objetos que son nuevos y eliminar referencias de los registros secundarios
-pero la fuente ya no lo tiene.
+La primera importación requiere un repositorio etymon vacío. Las imports posteriores actualizan las referencias que se movieron, añaden objetos nuevos y eliminan referencias de los registros sidecar pero que la fuente ya no tiene.
 
 ```console
 $ etymon git import ../source
 import 1276 blobs, 1147 trees, 141 commits, 3 tags, 6 refs
 ```
 
-El informe humano es una línea, seguida de líneas `skipped ...` para cualquier cosa que
-El puente se negó. `--json` devuelve los mismos recuentos en el sobre versionado.
+El informe humano es una línea, seguida de `skipped ...` líneas para cualquier cosa que el puente rechazara. `--json` devuelve los mismos conteos en la envoltura versionada.
 
-# # Lo que se conserva
+## Lo que se conserva
 
-- objetos sueltos y empaquetados: blob, árbol, commit y etiqueta anotada;
-- índice de paquetes v1 y v2, PACK v2 y v3, cadenas `OFS_DELTA` y `REF_DELTA`;
-- Identificadores SHA-1 y SHA-256, seleccionados de la configuración del repositorio;
-- modos de archivo, ejecutable, enlace simbólico, subárbol y gitlink;
+- objetos sueltos y empaquetados: blob, tree, commit y etiqueta anotada;
+- pack index v1 y v2, PACK v2 y v3, cadenas `OFS_DELTA` y `REF_DELTA`;
+- Identificadores SHA-1 y SHA-256, seleccionados desde la configuración del repositorio;
+- modos de archivo, ejecutable, symlink, subtree y gitlink;
 - referencias bajo `refs/`, `packed-refs` y referencias simbólicas;
-- `HEAD`, simbólico o independiente;
-- encabezados de etiquetas y commits desconocidos, conservados como campos Etymon `extra`;
-- un informe de fidelidad nombrando cada árbitro u objeto que el puente rechazó.
+- `HEAD`, simbólicos o desapegados;
+- encabezados de commit y tag desconocidos, conservados como campos etymon `extra`;
+- un informe de fidelidad nombrando cada referencia u objeto que el puente rechazó.
 
-Los enlaces Git se conservan sin recuperar el submódulo: el identificador Git sin formato es
-almacenado al inicio del identificador de la entrada del árbol Etymon, con el resto cero.
-Export lo lee con el ancho del repositorio.
+Los gitlinks se conservan sin necesidad de recuperar el submódulo: el identificador Git en bruto se almacena al inicio del identificador de la entrada del árbol etymon, con el resto cero. Exportar lo lee de nuevo con el ancho del repositorio.
 
-# # Lo que se rechaza
+## Lo que se rechaza
 
-- almacenes de objetos alternativos: una base que existe sólo en `objects/info/alternates`
-  falta, no se busca en silencio;
-- Expansión del puntero LFS, recuperación de submódulos, injertos y reemplazo de semántica;
-- exportar a un archivo empaquetado (Git puede empaquetar los objetos sueltos por sí mismo);
-- un modo o referencia no compatible, que aparece en el informe y se omite;
-- un árbitro cuyo objeto no se puede resolver a partir de un objeto suelto o de un paquete local.
+- almacenes alternativos de objetos: falta una base que existe solo en `objects/info/alternates`, no se recupera silenciosamente;
+- Expansión de punteros LFS, obtención de submódulos, injertos y semántica de reemplazo;
+- exportar a un archivo paquete (Git puede empaquetar los objetos sueltos él mismo);
+- un modo o ref no soportado, que aparece en el informe y se omite;
+- una ref cuyo objeto no puede resolverse desde un objeto suelto o un paquete local.
 
-Los objetos escritos antes de un fallo posterior permanecen en el almacén como objetos inalcanzables.
-`etymon fsck` los enumera y `etymon gc` puede eliminarlos.
+Los objetos escritos antes de un fallo posterior permanecen en la tienda como objetos inaccesibles. `etymon fsck` los enumera y `etymon gc` puede eliminarlos.
 
-# # Importación incremental
+## Importación incremental
 
-Una importación se puede reanudar sin un diario. Cada objeto está dirigido al contenido y
-escrito atómicamente, por lo que volver a ejecutar una caminata interrumpida omite lo que está presente y
-continúa con lo que falta. Una actualización de referencia se aplica sólo después de todo su
-Los objetos están escritos, por lo que una falla deja un prefijo válido, no una media referencia.
+Una importación es reanudable sin un diario. Cada objeto está dirigido al contenido y escrito de forma atómica, por lo que repetir un recorrido interrumpido omite lo que está presente y continúa con lo que falta. Una actualización de referencia se aplica solo después de que todos sus objetos estén escritos, por lo que un bloqueo deja un prefijo válido, no una media referencia.
 
-Un repositorio sin cambios no agrega nada. Una segunda importación lo comprueba, y una
-La referencia modificada o eliminada comprueba la ruta incremental:
+Un repositorio sin cambios no añade nada. Una segunda importación marca eso, y una referencia modificada o eliminada comprueba la ruta incremental:
 
 ```sh
 etymon git import ../source
 etymon git import ../source   # no new log entry
 ```
 
-El formato del objeto se lee desde `objectformat` en `[extensions]` en Git.
-config, de forma predeterminada SHA-1. La importación lo registra en `.etymon/git`:
+El formato de objeto se lee desde `objectformat` bajo `[extensions]` en la configuración de Git, configurando por defecto SHA-1. La importación lo registra en `.etymon/git`:
 
 ```text
 etymon-git: 1
 hash: sha1
 ```
 
-Export lee el sidecar y escribe la configuración de Git correspondiente. Un formato desconocido es
-rechazado y se envía un identificador cuya longitud no coincide con el formato configurado.
-mal formado, no adivinado.
+Export lee el sidecar y escribe la configuración Git correspondiente. Se rechaza un formato desconocido y se deforma incorrectamente un identificador cuya longitud no coincide con el formato configurado, no se adivina.
 
-# # Exportar
+## Exportación
 
 ```sh
 mkdir ../exported
@@ -101,21 +84,15 @@ git fsck --full
 git log --oneline -5
 ```
 
-El objetivo puede estar ausente, un árbol de trabajo de Git vacío (`git init` sin objetos,
-refs o reflogs), o un repositorio vacío. Un objetivo que ya tiene objetos.
-o refs se rechaza en lugar de mezclarse con el historial exportado.Export reconstruye cada objeto Git desde su par Etymon en lugar de leer un lado
-mesa. Los blobs son idénticos en bytes, los árboles usan el orden de sufijos de directorio de Git y
-la ortografía del modo, y las commits y etiquetas recrean las líneas de encabezado de Git. Desconocido
-Los encabezados se escriben en el mismo orden en que se importaron, después del estándar.
-encabezados. Esto es exacto para el orden canónico de commit y encabezado de etiqueta de Git.
+El objetivo puede estar ausente, un árbol de trabajo Git vacío (`git init` sin objetos, referencias ni reflogs), o un repositorio desnudo vacío. Un objetivo que ya tiene objetos o referencias es rechazado en lugar de mezclarse con el historial exportado.
 
-Un objeto escrito a mano que intercala un encabezado no estándar antes de `author` o
-`committer` está normalizado; su identificador de objeto puede cambiar, por lo que el puente no
-No pretendo exactitud para ese objeto.
+Export reconstruye cada objeto Git desde su par de etymon en lugar de leer una tabla lateral. Los blobs son idénticos en bytes, los árboles usan el orden de sufijo de directorio y la ortografía de modo de Git, y los commits y etiquetas recrean las líneas de encabezado de Git. Los encabezados desconocidos se escriben en el mismo orden en que se importaron, después de los encabezados estándar. Esto es exacto para el orden canónico de commit y etiquetas de Git.
 
-Las referencias internas de la colección `refs/etymon/*` no se exportan.
+Un objeto escrito a mano que entrelaza un encabezado no estándar antes de `author` o `committer` está normalizado; Su identificador de objeto puede cambiar, por lo que el puente no reclama exactitud para ese objeto.
 
-# # Cheque de ida y vuelta
+Las referencias internas de `refs/etymon/*` recopilación no se exportan.
+
+## Comprobación de ida y vuelta
 
 El criterio de salida es:
 
@@ -123,7 +100,7 @@ El criterio de salida es:
 export(import(repo)) reproduces every reachable object id of the source repository
 ```
 
-Una comprobación práctica de su propio repositorio:
+Una comprobación práctica en tu propio repositorio:
 
 ```sh
 etymon git import ../source
@@ -133,9 +110,7 @@ git -C ../roundtrip rev-list --objects --all | sort > /tmp/roundtrip.txt
 diff -u /tmp/source.txt /tmp/roundtrip.txt
 ```
 
-Los identificadores de objetos deben coincidir. Los identificadores de Etymon no: Etymon utiliza
-BLAKE3 y su propia codificación canónica. El puente conserva los identificadores de Git.
-dentro de las entradas del árbol y confirme los encabezados donde sean necesarios para la exportación.
+Los identificadores de objetos deberían coincidir. Los identificadores de etymon no lo harán: etymon utiliza BLAKE3 y su propia codificación canónica. El puente conserva los identificadores Git dentro de las entradas del árbol y los encabezados de commit donde se necesitan para exportar.
 
 ## JSON
 
@@ -144,14 +119,11 @@ etymon git import ../source --json
 etymon git export ../roundtrip --json
 ```
 
-El informe tiene `blobs`, `trees`, `commits`, `tags`, `refs`, `skipped` y
-`clean`. `clean` es verdadero cuando no se omitió nada.
+El informe tiene `blobs`, `trees`, `commits`, `tags`, `refs`, `skipped` y `clean`. `clean` es cierto cuando no se saltó nada.
 
-# # Errores comunes
+## Errores comunes
 
-- Pasar una URL a `etymon git import`. Clonar primero; el argumento es un camino.
-- Ejecutar el comando fuera de un repositorio de Etymon. Descubre `.etymon/repo`
-  del directorio actual.
-- Clonación en un directorio que ya contiene un archivo llamado `etymon`. Elige
-  un destino explícito: `git clone URL source`.
-- Exportar a un repositorio Git no vacío. El puente se niega a mezclar historias.
+- Pasar una URL a `etymon git import`. Clonar primero; El argumento es un camino.
+- Ejecutar el comando fuera de un repositorio de etymon. Detecta `.etymon/repo` a partir del directorio actual.
+- Clonación en un directorio que ya contiene un archivo llamado `etymon`. Elige un destino explícito: `git clone URL source`.
+- Exportar a un repositorio Git no vacío. El puente se niega a mezclar historiales.
