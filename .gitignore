@@ -7,3 +7,6 @@
 /site/node_modules/
 /site/dist/
 /site/.astro/
+
+# CycloneDX output from `cargo cyclonedx`
+crates/*/sbom.json

@@ -1,0 +1,27 @@
+class Etymon < Formula
+  desc "Version control that understands your code"
+  homepage "https://github.com/YoannDev90/etymon"
+  version "@@VERSION@@"
+  license "Unlicense"
+  depends_on :linux
+
+  on_linux do
+    on_arm do
+      url "https://github.com/YoannDev90/etymon/releases/download/v@@VERSION@@/etymon-v@@VERSION@@-linux-aarch64.tar.gz"
+      sha256 "@@AARCH64_SHA@@"
+    end
+    on_intel do
+      url "https://github.com/YoannDev90/etymon/releases/download/v@@VERSION@@/etymon-v@@VERSION@@-linux-x86_64.tar.gz"
+      sha256 "@@X86_64_SHA@@"
+    end
+  end
+
+  def install
+    bin.install "etymon", "etyemond"
+    generate_completions_from_executable(bin/"etymon", "completion")
+  end
+
+  test do
+    assert_match "etymon", shell_output("#{bin}/etymon --version")
+  end
+end

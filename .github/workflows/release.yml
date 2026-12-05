@@ -5,46 +5,123 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux-x86_64:
-    name: Linux x86_64
-    runs-on: ubuntu-latest
+  build:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            deb_arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            deb_arch: arm64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --locked
       - name: Build
-        run: cargo build --release --locked -p etymon-cli -p etymon-daemon
+        run: cargo build --release --locked --target "${{ matrix.target }}" -p etymon-cli -p etymon-daemon
       - name: Package
         shell: bash
         run: |
           set -euo pipefail
-          stage="etymon-${GITHUB_REF_NAME}-linux-x86_64"
+          stage="etymon-${GITHUB_REF_NAME}-linux-${{ matrix.arch }}"
           mkdir -p "dist/${stage}"
-          cp target/release/etymon "dist/${stage}/etymon"
-          cp target/release/etyemond "dist/${stage}/etyemond"
+          cp "target/${{ matrix.target }}/release/etymon" "dist/${stage}/etymon"
+          cp "target/${{ matrix.target }}/release/etyemond" "dist/${stage}/etyemond"
           cp README.md LICENSE CHANGELOG.md "dist/${stage}/"
           tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
           (cd dist && sha256sum "${stage}.tar.gz" > "${stage}.tar.gz.sha256")
+          packaging/deb/build.sh "dist/${stage}" "${{ matrix.deb_arch }}" "$GITHUB_REF_NAME" "dist/${stage}.deb"
+          (cd dist && sha256sum "${stage}.deb" > "${stage}.deb.sha256")
+      - name: SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --manifest-path crates/etymon-cli/Cargo.toml \
+            --format json --spec-version 1.5 --override-filename sbom
+          stage="etymon-${GITHUB_REF_NAME}-linux-${{ matrix.arch }}"
+          mv crates/etymon-cli/sbom.json "dist/${stage}.cdx.json"
+          find crates -name sbom.json -delete
+          (cd dist && sha256sum "${stage}.cdx.json" > "${stage}.cdx.json.sha256")
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="etymon-${GITHUB_REF_NAME}-linux-${{ matrix.arch }}"
+          cosign sign-blob --yes --bundle "dist/${stage}.tar.gz.bundle" "dist/${stage}.tar.gz"
+          cosign sign-blob --yes --bundle "dist/${stage}.deb.bundle" "dist/${stage}.deb"
+          cosign sign-blob --yes --bundle "dist/${stage}.cdx.json.bundle" "dist/${stage}.cdx.json"
+          (cd dist && sha256sum *.bundle > "${stage}.bundles.sha256")
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/*.deb
+            dist/*.deb.sha256
+            dist/*.cdx.json
+            dist/*.cdx.json.sha256
+            dist/*.bundle
+            dist/*.bundles.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Render Homebrew formula
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          x86="dist/etymon-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
+          arm="dist/etymon-${GITHUB_REF_NAME}-linux-aarch64.tar.gz.sha256"
+          packaging/homebrew/render.sh "$version" \
+            "$(awk '{print $1}' "$x86")" \
+            "$(awk '{print $1}' "$arm")" \
+            "dist/etymon.rb"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          stage="etymon-${GITHUB_REF_NAME}-linux-x86_64"
           prerelease=""
           case "$GITHUB_REF_NAME" in
             *-rc.*|*-beta.*|*-alpha.*) prerelease="--prerelease" ;;
           esac
-          gh release create "$GITHUB_REF_NAME" \
-            "dist/${stage}.tar.gz" "dist/${stage}.tar.gz.sha256" \
+          gh release create "$GITHUB_REF_NAME" dist/* \
             --title "etymon $GITHUB_REF_NAME" \
             --generate-notes $prerelease
