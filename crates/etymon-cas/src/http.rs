@@ -5,11 +5,12 @@
 //! identifier is the `ETag`. Every response closes the connection, which keeps
 //! the parser small and makes resumption explicit rather than implicit.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use etymon_auth::{Authority, Principal, Scope};
 use etymon_core::oid::Oid;
+use etymon_storage::atomic_write;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{
@@ -30,6 +32,15 @@ const MAX_HEAD: usize = 64 * 1024;
 
 /// Largest HTTP response body accepted by the client.
 const MAX_RESPONSE: usize = MAX_OBJECT_SIZE as usize;
+
+/// Largest refs document accepted by either side.
+const MAX_REFS: usize = 1 << 20;
+
+/// File, under the store root, that holds the refs a remote advertises.
+const REFS_FILE: &str = "refs";
+
+/// Header line of the refs document.
+const REFS_HEADER: &str = "etymon-refs 1";
 
 /// Environment variable naming the object-plane request rate limit.
 const RATE_LIMIT_ENV: &str = "ETYMON_CAS_RATE_LIMIT";
@@ -84,6 +95,30 @@ pub enum Error {
     /// The principal sent too many requests in its window.
     #[error("rate limit exceeded")]
     RateLimited,
+}
+
+/// The refs a remote advertises, with the version they were read at.
+///
+/// The document is deliberately small and canonical: a header line followed by
+/// sorted `<oid> <ref>` lines. The ETag is the BLAKE3 digest of those bytes, and
+/// a push must present the ETag it read before it may replace them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteRefs {
+    /// Full ref names and their targets.
+    pub refs: BTreeMap<String, Oid>,
+    /// Version of the document this value was read from.
+    pub etag: String,
+}
+
+impl RemoteRefs {
+    /// Builds a value for a document whose ETag is already known.
+    #[must_use]
+    pub fn new(refs: BTreeMap<String, Oid>, etag: impl Into<String>) -> Self {
+        Self {
+            refs,
+            etag: etag.into(),
+        }
+    }
 }
 
 /// HTTP method understood by the object plane.
@@ -366,6 +401,61 @@ impl Client {
         self
     }
 
+    /// Reads the refs the remote advertises.
+    pub fn refs(&self) -> Result<RemoteRefs, Error> {
+        let response = self.request_target(Method::Get, "/refs", &[], &[])?;
+        if response.status != 200 {
+            return Err(Error::Status {
+                status: response.status,
+                message: response.text(),
+            });
+        }
+        if response.body.len() > MAX_REFS {
+            return Err(Error::TooLarge);
+        }
+        let refs = decode_refs(&response.body)?;
+        let etag = response
+            .header("etag")
+            .ok_or_else(|| Error::Malformed("refs answer has no etag".to_string()))?
+            .to_string();
+        Ok(RemoteRefs { refs, etag })
+    }
+
+    /// Replaces the remote refs, provided the remote is still at `if_match`.
+    ///
+    /// A stale precondition answers `409`, which the caller resolves by reading
+    /// the refs again, applying its change to the new value and retrying.
+    pub fn put_refs(
+        &self,
+        refs: &BTreeMap<String, Oid>,
+        if_match: &str,
+    ) -> Result<RemoteRefs, Error> {
+        let body = encode_refs(refs);
+        if body.len() > MAX_REFS {
+            return Err(Error::TooLarge);
+        }
+        let response = self.request_target(
+            Method::Put,
+            "/refs",
+            &[("if-match".to_string(), if_match.to_string())],
+            &body,
+        )?;
+        if !matches!(response.status, 200 | 201) {
+            return Err(Error::Status {
+                status: response.status,
+                message: response.text(),
+            });
+        }
+        let etag = response
+            .header("etag")
+            .ok_or_else(|| Error::Malformed("refs update has no etag".to_string()))?
+            .to_string();
+        Ok(RemoteRefs {
+            refs: refs.clone(),
+            etag,
+        })
+    }
+
     /// Returns whether the complete object exists.
     pub fn has(&self, oid: Oid) -> Result<bool, Error> {
         Ok(matches!(self.status(oid)?, UploadStatus::Complete { .. }))
@@ -629,6 +719,16 @@ impl Client {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<HttpResponse, Error> {
+        self.request_target(method, &format!("/objects/{}", oid.to_hex()), headers, body)
+    }
+
+    fn request_target(
+        &self,
+        method: Method,
+        target: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<HttpResponse, Error> {
         let mut headers = headers.to_vec();
         if let Some(token) = &self.token {
             headers.push(("authorization".to_string(), format!("Bearer {token}")));
@@ -646,9 +746,9 @@ impl Client {
 
         write!(
             stream,
-            "{} /objects/{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
             method.as_str(),
-            oid.to_hex(),
+            target,
             self.addr,
             body.len()
         )?;
@@ -1023,6 +1123,9 @@ fn route<R: BufRead>(
     if !rate.allow(key) {
         return Err(Error::RateLimited);
     }
+    if head.target == "/refs" {
+        return route_refs(store, head, reader);
+    }
     let oid = oid_from_target(&head.target)?;
     let etag = format!("\"{}\"", oid.to_hex());
     match head.method {
@@ -1082,6 +1185,158 @@ fn route<R: BufRead>(
             }
         }
     }
+}
+
+fn route_refs<R: BufRead>(
+    store: &Store,
+    head: &RequestHead,
+    reader: &mut R,
+) -> Result<Reply, Error> {
+    match head.method {
+        Method::Get | Method::Head => {
+            let current = read_refs(store)?;
+            let body = if head.method == Method::Head {
+                Vec::new()
+            } else {
+                encode_refs(&current.refs)
+            };
+            Ok(Reply::new(200, body)
+                .header("etag", current.etag)
+                .header("cache-control", "no-store"))
+        }
+        Method::Put => {
+            if head.content_length.unwrap_or(0) > MAX_REFS as u64 {
+                return Err(Error::TooLarge);
+            }
+            let body = read_body(reader, head)?;
+            if body.len() > MAX_REFS {
+                return Err(Error::TooLarge);
+            }
+            let refs = decode_refs(&body)?;
+            for oid in refs.values() {
+                if !store.has(*oid) {
+                    return Err(Error::Malformed(format!(
+                        "ref target {oid} is not in the store"
+                    )));
+                }
+            }
+            let current = read_refs(store)?;
+            if let Some(expected) = head.header("if-match")
+                && expected != "*"
+                && trim_etag(expected) != trim_etag(&current.etag)
+            {
+                return Ok(Reply::new(409, current.etag.clone().into_bytes())
+                    .header("etag", current.etag)
+                    .header("cache-control", "no-store"));
+            }
+            let bytes = encode_refs(&refs);
+            let path = refs_path(store);
+            atomic_write(&path, &bytes)?;
+            let etag = refs_etag(&bytes);
+            Ok(Reply::new(201, Vec::new())
+                .header("etag", etag)
+                .header("cache-control", "no-store"))
+        }
+        _ => Ok(error_reply(405, "method not allowed on refs")),
+    }
+}
+
+fn refs_path(store: &Store) -> PathBuf {
+    store.root().join(REFS_FILE)
+}
+
+fn refs_etag(bytes: &[u8]) -> String {
+    format!("\"{}\"", blake3::hash(bytes).to_hex())
+}
+
+fn trim_etag(value: &str) -> &str {
+    value.trim_matches('"')
+}
+
+fn read_refs(store: &Store) -> Result<RemoteRefs, Error> {
+    let bytes = match fs::read(refs_path(store)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => encode_refs(&BTreeMap::new()),
+        Err(error) => return Err(Error::Io(error)),
+    };
+    if bytes.len() > MAX_REFS {
+        return Err(Error::TooLarge);
+    }
+    Ok(RemoteRefs {
+        refs: decode_refs(&bytes)?,
+        etag: refs_etag(&bytes),
+    })
+}
+
+fn encode_refs(refs: &BTreeMap<String, Oid>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(REFS_HEADER.as_bytes());
+    out.push(b'\n');
+    for (name, oid) in refs {
+        out.extend_from_slice(oid.to_hex().as_bytes());
+        out.push(b' ');
+        out.extend_from_slice(name.as_bytes());
+        out.push(b'\n');
+    }
+    out
+}
+
+fn decode_refs(bytes: &[u8]) -> Result<BTreeMap<String, Oid>, Error> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Error::Malformed("refs document is not UTF-8".to_string()))?;
+    let mut lines = text.split('\n');
+    if lines.next() != Some(REFS_HEADER) {
+        return Err(Error::Malformed("unknown refs document".to_string()));
+    }
+    let mut refs = BTreeMap::new();
+    let mut previous: Option<String> = None;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (raw_oid, name) = line
+            .split_once(' ')
+            .ok_or_else(|| Error::Malformed("ref line has no separator".to_string()))?;
+        let oid = Oid::from_hex(raw_oid)
+            .map_err(|_| Error::Malformed(format!("invalid ref target {raw_oid:?}")))?;
+        if oid.to_hex() != raw_oid {
+            return Err(Error::Malformed(format!(
+                "non-canonical ref target {raw_oid}"
+            )));
+        }
+        validate_ref_name(name)?;
+        if previous.as_deref().is_some_and(|value| value >= name) {
+            return Err(Error::Malformed(
+                "refs are not sorted and unique".to_string(),
+            ));
+        }
+        previous = Some(name.to_string());
+        if refs.insert(name.to_string(), oid).is_some() {
+            return Err(Error::Malformed(format!("duplicate ref {name}")));
+        }
+    }
+    Ok(refs)
+}
+
+fn validate_ref_name(name: &str) -> Result<(), Error> {
+    if !name.starts_with("refs/")
+        || name.len() > 1024
+        || name.ends_with('/')
+        || name.contains("//")
+        || name.contains("..")
+        || name.contains('\\')
+        || name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+    {
+        return Err(Error::Malformed(format!("invalid ref name {name:?}")));
+    }
+    for part in name.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(Error::Malformed(format!("invalid ref name {name:?}")));
+        }
+    }
+    Ok(())
 }
 
 fn authorize(
@@ -1175,7 +1430,7 @@ fn head_reply(
             .header("cache-control", "public, max-age=31536000, immutable"));
     }
     if store.has(oid) {
-        let length = store.size(oid)?;
+        let length = store.get(oid)?.len() as u64;
         Ok(Reply::new(200, Vec::new())
             .header("etag", etag)
             .header("cache-control", "public, max-age=31536000, immutable")
@@ -1693,6 +1948,29 @@ mod tests {
         assert!(parse_range("bytes=0-1,3-4").is_err());
     }
     #[test]
+    fn refs_round_trip_and_stale_preconditions_are_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
+        let client = Client::new(server.addr());
+        let (oid, bytes) = blob(b"tagged\n");
+        client.put(oid, &bytes).expect("put");
+
+        let empty = client.refs().expect("empty refs");
+        assert!(empty.refs.is_empty());
+
+        let mut refs = std::collections::BTreeMap::new();
+        refs.insert("refs/heads/main".to_string(), oid);
+        refs.insert("refs/tags/v1".to_string(), oid);
+        let updated = client.put_refs(&refs, &empty.etag).expect("put refs");
+        assert_eq!(updated.refs, refs);
+        assert_eq!(client.refs().expect("read refs").refs, refs);
+
+        let stale = client.put_refs(&refs, &empty.etag);
+        assert!(matches!(stale, Err(Error::Status { status: 409, .. })));
+        server.shutdown();
+    }
+
+    #[test]
     fn a_chunked_object_round_trips_over_http() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut server = Server::bind(Store::open(dir.path()), "127.0.0.1:0").expect("bind");
@@ -1710,6 +1988,7 @@ mod tests {
 
         client.put(oid, &bytes).expect("put");
         assert_eq!(client.get(oid).expect("get"), bytes);
+        assert_eq!(client.download(oid).expect("download"), bytes);
         assert_eq!(
             client.get_from(oid, 10).expect("range"),
             bytes[10..].to_vec()

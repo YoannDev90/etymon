@@ -10,5 +10,5 @@
 pub mod http;
 mod store;
 
-pub use http::{Client, Server, UploadStatus};
+pub use http::{Client, RemoteRefs, Server, UploadStatus};
 pub use store::{Error, MAX_CHUNK_SIZE, MAX_OBJECT_SIZE, Store, Upload};
