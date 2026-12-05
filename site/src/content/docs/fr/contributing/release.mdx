@@ -1,0 +1,116 @@
+---
+title: "Processus de publication"
+description: "Augmentez la version, mettez à jour le journal des modifications, marquez et laissez le flux de travail publier l'archive."
+---
+
+Les versions sont découpées à partir d'une balise. La balise est la version : le workflow est construit, testé,
+les packages et les publications, il n'y a donc pas d'étape de téléchargement distincte.
+
+# # Gestion des versions
+
+Les outils de ligne de commande utilisent le versionnage sémantique. L'en-tête du dépôt conserve son
+propre version de format, indépendante de la version du package.
+
+- une version de correctif corrige le comportement sans changer le format ou la CLI ;
+- une version mineure ajoute des commandes, des drapeaux ou des champs de sortie de manière compatible ;
+- une version majeure modifie le format, le schéma JSON ou supprime une commande.
+
+Le schéma JSON possède son propre entier (`schema: 1`). Un changement qui supprime ou
+renomme un champ est un changement de schéma, même lorsque la version du package est mineure.
+
+# # Avant le tag
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+npm --prefix site run build
+```
+
+Alors:
+
+1. Déplacez la section `[Unreleased]` de `CHANGELOG.md` sous la nouvelle version et
+date.
+2. Placez `version` dans `Cargo.toml` pour l'espace de travail et les deux binaires.
+3. Mettez à jour toute version du site ou le README qui nomme la version actuelle.
+4. Validez avec un message qui nomme la version.
+5. Marquez le commit :
+
+```sh
+git tag -a v0.2.0 -m "etymon 0.2.0"
+git push origin main
+git push origin v0.2.0
+```
+
+Une balise préliminaire contenant `-rc.`, `-beta.` ou `-alpha.` est publiée sous forme de
+Pré-version de GitHub. Le même flux de travail le construit.
+
+# # Ce que fait le workflow
+
+`.github/workflows/release.yml` s'exécute sur `push` d'une balise correspondant à `v*` :
+
+1. vérifie la balise ;
+2. installe la chaîne d'outils Rust stable ;
+3. exécute `cargo test --workspace --locked` ;
+4. construit `etymon-cli` et `etymon-daemon` en mode version ;
+5. étapes :
+
+```text
+etymon-v0.2.0-linux-x86_64/
+  etymon
+  etyemond
+  README.md
+  LICENSE
+  CHANGELOG.md
+```
+
+6. crée `etymon-v0.2.0-linux-x86_64.tar.gz` et son `.sha256` ;
+7. crée la version GitHub avec les notes générées.
+
+Le workflow a `contents: write` et utilise le jeton du dépôt. Pas d'externe
+le secret est requis.
+
+# # Après le tag
+
+```sh
+# Verify the published asset
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+tar -tzf etymon-v0.2.0-linux-x86_64.tar.gz
+```
+
+Ensuite, installez-le et effectuez un test de fumée :
+
+```sh
+tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
+./etymon-v0.2.0-linux-x86_64/etymon --version
+mkdir /tmp/etymon-release-smoke && cd /tmp/etymon-release-smoke
+/path/to/etymon init
+/path/to/etymon status
+/path/to/etymon fsck
+```
+
+# # Si le workflow échoue
+
+La version n'existe qu'une fois le flux de travail réussi. En cas d'échec :
+
+- résoudre le problème sur `main` ;
+- supprimer le tag localement et à distance ;
+- marquez à nouveau le commit corrigé.
+
+```sh
+git tag -d v0.2.0
+git push origin :refs/tags/v0.2.0
+```
+
+Ne déplacez pas une balise dont la version est publiée : les consommateurs disposent peut-être déjà de la
+archive et sa somme de contrôle.
+
+# # Publication de la documentation
+
+Le site est publié par le workflow Pages de `main`, et non par la version
+étiquette. Publier le site avant ou après la balise est très bien ; le site décrit le
+actuel `main`. Si une version modifie une commande, mettez à jour le site dans le même pull
+demande qui modifie la commande, donc les documents publiés et la version sont d'accord.

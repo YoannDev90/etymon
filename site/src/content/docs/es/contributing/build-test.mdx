@@ -1,0 +1,130 @@
+---
+title: "Compilar y probar"
+description: "La cadena de herramientas, los comandos de prueba, los vectores dorados y las pelusas que deben pasar."
+---
+
+# # Cadena de herramientas
+
+El espacio de trabajo utiliza Rust edición 2024 y `rust-version = "1.89"`. Un `rustup`
+La cadena de herramientas es suficiente:
+
+```sh
+rustup toolchain install 1.89
+cargo +1.89 build --workspace --locked
+```
+
+`mise.toml` enumera las herramientas que utilizan los mantenedores. Si `mise` está disponible:
+
+```sh
+mise trust
+mise install
+```
+
+# # Construir
+
+```sh
+cargo build --workspace
+cargo build --release --locked
+```
+
+El perfil de lanzamiento es lo que empaqueta el flujo de trabajo de lanzamiento. La compilación de depuración es
+suficiente para las pruebas.
+
+# # Prueba
+
+```sh
+cargo test --workspace
+```
+
+La suite completa es la fuente de la verdad. Un bucle local más rápido:
+
+```sh
+cargo test -p etymon-core
+cargo test -p etymon-semantic
+cargo test -p etymon-cli
+cargo test -p etymon-cli --test cli map_writes_a_self_contained_html_view
+```
+
+Las pruebas de integración CLI crean repositorios temporales y ejecutan el binario real.
+Son más lentas que las pruebas unitarias pero ejercitan las rutas que siguen los usuarios.
+
+# # Vectores dorados
+
+`crates/etymon-core/tests/vectors/vectors.txt` está registrado. Fija el
+codificación canónica:
+
+- un cambio en un codificador debe actualizar los vectores en la misma commit;
+- la diferencia de los vectores es la revisión;
+- un decodificador debe rechazar toda forma no canónica, no sólo aceptar la canónica
+  uno.
+
+```sh
+cargo test -p etymon-core --test vectors
+```
+
+Nunca regenere los vectores para pasar una prueba fallida. Decide de qué lado está
+Lo primero que se equivoca es: el codificador o la expectativa.
+
+# # Pelusas
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
+```
+
+Se deniega `unsafe` en todo el espacio de trabajo. La única excepción es la restauración del CLI del
+Comportamiento predeterminado de `SIGPIPE`, marcado con `#[allow(unsafe_code)]` y un comentario.
+`missing_docs` es una advertencia; un nuevo elemento público debe tener un comentario de documento.
+
+`cargo deny` verifica licencias, avisos, dependencias duplicadas y fuentes.
+La configuración está en `deny.toml`.
+
+# # Documentación
+
+El sitio es un proyecto Astro/Starlight bajo `site/`:
+
+```sh
+npm --prefix site install
+npm --prefix site run build
+npm --prefix site run dev
+```
+
+La compilación escribe `site/dist/`. El flujo de trabajo de GitHub Pages lo publica desde
+`main`. Consulte [Documentación y wiki](/etymon/es/contributing/docs-wiki/).
+
+# # Puntos de referencia
+
+`benches/daemon.sh` mide los agentes que se hacen commit a la vez. Los números medidos viven
+en `docs/BENCHMARKS.md`, con la forma de lo medido. Actualizar el documento
+cuando cambia una medida; nunca cites un número sin él.
+
+# # CI
+
+El flujo de trabajo de CI ejecuta:
+
+- `cargo fmt --all -- --check`;
+- `cargo clippy --workspace --all-targets -- -D warnings`;
+- `cargo test --workspace`;
+- `cargo deny check`;
+- la compilación de MSRV con Rust 1.89;
+- el trabajo btrfs condicional cuando se configura `ETYMON_TEST_BTRFS` y un volumen btrfs
+  está disponible.
+
+Un cambio que se aprueba localmente pero falla en CI suele ser una diferencia de plataforma:
+API exclusivas de Linux, una herramienta opcional faltante o una prueba que supone un hogar grabable
+directorio.
+
+# # Una lista de verificación previa al empujón
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+npm --prefix site run build
+```
+
+Si el cambio toca el formato, actualiza `docs/FORMAT.md` y los vectores. si es
+toca un comando, actualiza la página del sitio y la fuente wiki. Si cambia un
+Medición, actualización `docs/BENCHMARKS.md`.

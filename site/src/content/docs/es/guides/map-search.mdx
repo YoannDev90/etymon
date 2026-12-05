@@ -1,0 +1,190 @@
+---
+title: "Buscar y navegar por el mapa"
+description: "Utilice la vista HTML con capacidad de búsqueda: consulta, filtros, selección, personas que llaman y destinatarios."
+---
+
+El mapa HTML es un archivo único e independiente. Contiene el grafo, los estilos.
+y el renderizador; no carga nada de la red.
+
+```sh
+etymon map HEAD --html map.html
+xdg-open map.html
+```
+
+Para un repositorio grande, todo el grafo es demasiado denso para leerlo solo como puntos. el
+El panel izquierdo es la parte que lo hace utilizable: búsqueda, filtros, una lista de resultados y un
+panel de detalles.
+
+# # El diseño
+
+| Área | Qué hace |
+| --- | --- |
+| Cuadro de búsqueda | Filtra símbolos por nombre, ruta o módulo |
+| Lista de resultados | Haga clic en un resultado para seleccionarlo; `Enter` selecciona el primero |
+| `tests` | Mostrar u ocultar nodos de prueba |
+| `hide isolated` | Ocultar símbolos sin límite de llamada (activado de forma predeterminada) |
+| `rotate` | Activar o desactivar la rotación automática lenta |
+| Seleccionar módulo | Mantenga un módulo o todos los módulos |
+| Panel de detalles | Símbolo seleccionado, sus llamantes y sus destinatarios |
+| Lienzo | Arrastra para rotar, rueda para hacer zoom, haz doble clic para restablecer |
+
+# # Buscar
+
+Escriba un fragmento del nombre de un símbolo, una ruta o un módulo:
+
+```text
+parse
+crates/etymon-cli/src/semantic.rs
+crate::etymon-daemon::server
+```
+
+La coincidencia no distingue entre mayúsculas y minúsculas y cubre los tres campos. Los resultados están ordenados:
+
+1. nombre exacto;
+2. prefijo de nombre;
+3. el nombre contiene;
+4. la ruta contiene;
+5. todo lo demás;
+6. por número de llamadas.
+
+El grafo atenúa todos los nodos que no coinciden y dibuja un anillo amarillo alrededor de cada coincidencia.
+Sólo las primeras coincidencias obtienen una etiqueta de texto; la lista de resultados es la confiable
+lugar para leer nombres.
+
+Presione `/` en cualquier lugar fuera del cuadro de búsqueda para enfocarlo. `Enter` selecciona el primero
+resultado. `Esc` borra la búsqueda y la selección.
+
+# # Seleccione un símbolo
+
+Haga clic en un resultado o haga clic en un nodo del lienzo. La selección:
+
+- vuelve el nodo blanco;
+- atenúa todos los nodos que no sean vecinos directos;
+- colorea los bordes de las llamadas salientes cian y los bordes de las llamadas entrantes ámbar;
+- llena el panel de detalles.
+
+El panel de detalles muestra:
+
+```text
+Daemon::handle_authorized
+kind        method
+module      crate::crates::etymon-daemon::server
+path        crates/etymon-daemon/src/server.rs:203
+calls       37
+language    rust
+callers (3)
+  ← Daemon::handle_as
+  ← Daemon::handle_peer
+  ← Daemon::connection_tls
+callees (34)
+  → Daemon::advance
+  → Daemon::append
+  → Daemon::tree
+  ...
+```
+
+Al hacer clic en una persona que llama o en una persona llamada, se selecciona para que pueda recorrer el grafo sin tener que ir.
+volver al cuadro de búsqueda. Los sitios de llamadas duplicadas están colapsados en la lista: un símbolo
+que llama a `denied` doce veces aparece una vez.
+
+# # Filtros
+
+`tests` está activado de forma predeterminada. Desactívelo para ver sólo los símbolos de la biblioteca.
+
+`hide isolated` está activado de forma predeterminada. Un símbolo sin borde de llamada es un punto que no puede
+llevar a cualquier parte del grafo de llamadas; ocultarlo hace que el mapa sea mucho más pequeño. Gíralo
+desactivado para ver todas las declaraciones, incluidos los archivos sin llamadas.
+
+La selección de módulo mantiene un módulo. Esta es la forma más rápida de hacer un grafo grande.
+legible:
+
+```text
+all modules
+crate::crates::etymon-cas
+crate::crates::etymon-cas::http
+crate::crates::etymon-daemon
+crate::crates::etymon-daemon::server
+...
+```
+
+Los recuentos en el encabezado se actualizan a `visible / total symbols` y `visible calls`.
+
+# # Girar y hacer zoom
+
+- Arrastrar: rotar.
+- Rueda: zoom entre 0,25x y 8x.
+- Doble clic: restablecer la rotación y el zoom.
+- `rotate`: rotación automática lenta. Está desactivado de forma predeterminada y se detiene cuando usted
+  seleccione un símbolo.
+
+El mapa es una nube 3D: los módulos se colocan alrededor de una esfera, sus símbolos en una
+pequeña nube alrededor de cada módulo. El tamaño del nodo crece con el número de llamadas. Color
+se deriva del nombre del módulo, por lo que el mismo módulo mantiene el mismo color.
+
+# # Teclado
+
+| Clave | Acción |
+| --- | --- |
+| `/` | centrar el cuadro de búsqueda |
+| `Enter` | seleccione el primer resultado |
+| `Esc` | borrar la búsqueda y selección |
+| `Tab` | mover el foco entre controles |
+
+# # Recetas
+
+## # Encuentra quién llama a una función
+
+```sh
+etymon map HEAD --html map.html
+```
+
+Busque el nombre de la función, selecciónela, lea `callers` en el panel de detalles.
+
+## # Empezar desde un cambio
+
+```sh
+etymon map --changed <old> <new> --html changed.html
+```Los símbolos cambiados son las semillas. Sus interlocutores directos en la nueva revisión son
+incluido, por lo que el mapa responde "¿qué toca este cambio a continuación?".
+
+## # Explora una dirección
+
+```sh
+etymon map HEAD --around parse --depth 3 --direction callers --html callers.html
+etymon map HEAD --around parse --depth 3 --direction callees --html callees.html
+```
+
+Un documento enfocado es mucho más pequeño y ya lleva `distance`; la vista HTML
+utiliza la misma búsqueda y detalles.
+
+## # Mantenga un módulo
+
+Elija el módulo en el select. Esto es útil cuando un crate tiene cientos de
+archivos y sólo te importa un subsistema.
+
+# # Solución de problemas
+
+* *La página está en blanco.** El lienzo necesita un tamaño distinto de cero. Un navegador que bloquea
+Los scripts de archivos locales pueden necesitar un servidor local:
+
+```sh
+python3 -m http.server 8000
+# open http://localhost:8000/map.html
+```
+
+* *El grafo es demasiado denso.** Mantenga el `hide isolated` encendido, apague el `tests` o seleccione
+un módulo. Luego busque el símbolo que desee.
+
+* *Falta una llamada.** La extracción es sintáctica. Llamadas dentro de macros y llamadas.
+a través de variables no se resuelven. Verifique `etymon callers <name>` para ver lo mismo
+respuesta.
+
+* *Falta una etiqueta.** Las etiquetas se dibujan solo para la selección, la que se encuentra sobre el cursor.
+nodo y las primeras coincidencias de búsqueda. La lista de resultados siempre tiene el nombre.
+
+# # Tamaño
+
+El archivo crece con el número de nodos y aristas. Un repositorio de 2.000 símbolos
+produce un archivo de alrededor de 1 MiB; un repositorio de 20.000 símbolos son varios MiB. es
+Todavía hay un archivo y se abre sin un servidor. Para un documento más pequeño, utilice
+`--around`, `--changed` o `--json` y renderiza sólo lo que necesitas.

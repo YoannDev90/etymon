@@ -1,0 +1,133 @@
+---
+title: "Almacenamiento direccionado por contenido"
+description: "Sirve, recupera y publica objetos inmutables a través de HTTP."
+---
+
+El plano de objetos mueve objetos inmutables entre tiendas. es deliberadamente
+pequeño: HTTP/1.1 sobre TCP, un objeto por URL, sin sesiones. Cada objeto es
+verificado con el identificador en la URL antes de escribirse.
+
+# # Servir a una tienda
+
+```sh
+etymon cas serve
+etymon cas serve --listen 127.0.0.1:8080
+etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080
+```
+
+`--listen` tiene como valor predeterminado `127.0.0.1:0`, que elige un puerto efímero. `--root`
+El valor predeterminado es el directorio `.etymon` del repositorio. El servidor imprime la dirección que
+atado.
+
+La raíz de una tienda tiene dos directorios:
+
+```text
+objects/    the object database, two-hex fanout
+partials/   interrupted uploads, keyed by object id
+```
+
+Un archivo parcial es solo de prueba: nunca es visible como objeto hasta que se aplica un hash
+correctamente. Las cargas parciales aún no se recolectan como basura.
+
+# # Buscar un objeto
+
+```sh
+etymon cas fetch <oid> --server 127.0.0.1:8080
+etymon cas fetch <oid> --server host:443 --tls-ca ca.pem --tls-server-name host
+```
+
+`--root` selecciona la tienda local. `--tls-ca` fija el certificado del servidor y
+requiere `--tls-server-name`. El objeto se verifica con su identificador antes
+Está escrito en la tienda local.
+
+# # Publicar un objeto
+
+```sh
+etymon cas publish <oid> --server 127.0.0.1:8080
+```
+
+El objeto ya debe existir en la tienda local. El servidor verifica el objeto.
+antes de aceptarlo.
+
+# # Protocolo
+
+| Método | Significado |
+| --- | --- |
+| `GET /objects/{oid}` | recuperar el objeto o un rango de bytes con `Range: bytes=start-end` |
+| `HEAD /objects/{oid}` | 200 con la longitud, o 404 con `X-Partial-Length` |
+| `PUT /objects/{oid}` | publicar un objeto completo |
+| `PATCH /objects/{oid}` | agregue un fragmento, con `Content-Range: bytes start-end/total` |
+| `POST /objects/{oid}` | finaliza un parcial totalmente recibido, con `X-Total` |
+
+El `ETag` es el identificador de objeto citado. Una respuesta de rango es `206` con
+`Content-Range`; un rango más allá del final es `416`. Una carga completa es `201`; un
+La carga parcial es `202` con `X-Received`. Un fragmento con el desplazamiento incorrecto es `409`
+con `X-Expected-Offset`, que es cómo un cliente repara una respuesta perdida.
+
+# # Integridad
+
+Un put decodifica el objeto, el tipo de hash, la longitud y la carga útil, y vuelve a codificar el
+carga útil para comprobar la forma canónica. Una falta de coincidencia, un objeto con formato incorrecto y una
+Los objetos no canónicos se rechazan antes de que se cree un archivo de objeto. Un trozo final
+se verifica de la misma manera antes de cambiarle el nombre a `objects/`; un fallido
+La verificación elimina el archivo parcial en lugar de dejar una carga envenenada.
+
+La respuesta se envía solo después de que se haya sincronizado el directorio de objetos. un parcial
+El fragmento se sincroniza antes de su `202`, por lo que un reintento puede confiar en el desplazamiento del servidor.
+informes. El cliente espera hasta cinco minutos por la respuesta; una escritura tiene un
+Tiempo de espera de dos minutos para el socket.
+
+Los límites son 1 GiB por objeto y 64 MiB por cuerpo de solicitud. Un objeto más grande debe ser
+publicado con fragmentos `PATCH`.
+
+# # Autenticación
+
+`etymon cas serve` acepta tokens al portador cuando se configura `ETYMON_AUTH_SECRET`. una ficha
+de `etymon token` lleva `read` o `append`:
+
+- `GET` y `HEAD` requieren `read`;
+- `PUT`, `PATCH` y `POST` requieren `append` (o `admin`);
+- el cliente lee `ETYMON_TOKEN`.
+
+```sh
+export ETYMON_AUTH_SECRET='...'
+export ETYMON_TOKEN="$(etymon token --principal agent-7 --scope read --scope append)"
+etymon cas serve --listen 127.0.0.1:8080
+```
+
+Sin un secreto, el servidor está abierto, que es lo que el desarrollo y las pruebas de loopback
+uso. El plano de objetos habla HTTP simple; colóquelo detrás de un terminador TLS antes
+exponiéndolo más allá de una red confiable.
+
+# # Límite de tasa
+
+`ETYMON_CAS_RATE_LIMIT` limita las solicitudes del plano de objetos por segundo por principal, en
+Ventanas fijas de un segundo. Cero o desarmado es ilimitado; un valor no válido detiene el
+servidor. La clave es el principal del token al portador, o `anonymous` cuando el servidor
+no tiene autoridad. Una solicitud por encima del límite obtiene `429` sin tocar la tienda.
+
+# # Ejemplo: mover un objeto
+
+```sh
+# On the source repository
+etymon hash-object README.md --write
+# prints the object id
+
+# Serve the source store
+etymon cas serve --listen 127.0.0.1:8080
+
+# On the destination repository
+etymon cas fetch <oid> --server 127.0.0.1:8080
+etymon cat-file <oid> --pretty
+```
+
+# # Ejemplo: un caché compartido de solo lectura
+
+```sh
+# A server with a large store
+etymon cas serve --root /srv/etymon-cache --listen 0.0.0.0:8080
+
+# Clients fetch only what they need
+etymon cas fetch <oid> --server cache.internal:8080
+```El avión no tiene sesiones ni negociaciones: un objeto está presente y
+correcto, o no lo es. Eso es lo que hace que sea seguro compartir un caché.

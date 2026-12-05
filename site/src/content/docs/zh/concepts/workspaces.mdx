@@ -1,0 +1,112 @@
+---
+title: "工作区"
+description: "一个目录、一个基础提交和一个覆盖层，因此许多智能体可以在不复制仓库的情况下工作。"
+---
+
+A 工作区是一个值，而不是仓库的副本：
+
+```text
+workspace = (base commit, overlay, leases, sandbox spec)
+```
+
+覆盖仅记录与基础不同的路径。因此，一个工作区
+需要一个小的状态文件而不是完整的签出，并且几个
+工作区可以共享一个仓库，而无需记账`git worktree`
+需要。
+
+## 创建一个
+
+```sh
+mkdir ../feature
+etymon checkout feature ../feature
+```
+
+`checkout`将提交写入目录，创建标记，并记录 
+ `.etymon/workspaces/<id>/` 下的工作区。目标必须不存在或
+为空；checkout 永远不会破坏工作。
+
+标记告诉 `etymon` 该目录是一个工作区以及它属于哪个 
+ 仓库。工作区可能位于仓库之外；那么标记
+是找到它的唯一方法。
+
+## 从一个
+
+```sh
+cd ../feature
+etymon status
+etymon commit -m "Add the feature"
+```
+
+`commit`提交记录覆盖，将其折叠到基础上，密封提交并
+推进分支。之后工作区就干净了。如果在编辑时分支移动了 
+，则提交将被拒绝：基础不再是提示，并且 
+ 折叠到新提示上会覆盖其他人的工作。
+
+# # 覆盖和逻辑删除
+
+覆盖是更改的 Blob 路径的映射，其中包含逻辑删除删除了
+路径。它以原子方式持久保存。树仅在密封时折叠，并且 
+ 冲突标记仅在物化时渲染。冲突永远不会到达
+对象存储。
+
+# # 统计缓存
+
+每个工作区在其覆盖旁边保留一个`stats`文件。它记录每个物化文件的大小、mtime
+ 和 inode，包括 
+ 文件的 mtime 与快照的 mtime 匹配的“干净”情况。如果没有它，`status` 将在每次运行时重新散列整个 
+ 工作树。仅当文件系统编号仍然匹配并且文件 
+ 比扫描更旧时，
+
+A 标记才受信任。缓存写入无`fsync`，读取宽松，
+绝不会出错。
+
+# # Backends
+
+`checkout --backend`选择基础树如何物化：
+
+|后端|它有什么作用 |要求|
+| ---| ---| ---|
+| `copy` |复制或重新链接每个文件 |默认;无处不在|
+| `overlayfs` |每次提交一棵较低的树，每个工作区一个空的上部树 | `CAP_SYS_ADMIN`；从不隐含|
+| `btrfs` |每次提交一个基本子卷，每个工作区一个快照 | btrfs 和 `btrfs` 工具；从不隐含|
+
+`ETYMON_WORKSPACE_BACKEND` 设置默认值。当文件系统支持时，复制后端使用 
+`copy_file_range` 或引用链接。两个 
+ 写时复制挂载后端是选择加入的，因为它们需要主机权限或 
+ 特定文件系统。
+
+# # 列出、删除、执行
+
+```sh
+etymon workspace list
+etymon workspace remove <id>
+etymon workspace exec <id> -- cargo test
+etymon workspace exec <id> --timeout 60 --memory-mb 512 --procs 128 -- cargo test
+```
+
+`workspace list` 显示每个工作区及其基础、分支、智能体、上次使用情况以及
+是否处于活动状态或陈旧状态。当工作区的进程或标记 
+ 消失时，该工作区已过时。`workspace remove` 仅删除标记和状态，从不删除文件或 
+ 对象，并拒绝活动工作区，除非给出 `--force`。
+
+`workspace exec` 以工作区根目录作为其工作目录 
+ 运行命令，并设置 `ETYMON_WORKSPACE`、`ETYMON_AGENT`、`ETYMON_BASE` 和`ETYMON_BRANCH`.
+它传播子进程的退出状态。它是一个运行程序，而不是沙箱：`--sandbox`
+ 委托给 `bwrap`，并且资源标志需要主机设施。
+
+# # 限制
+
+`ETYMON_WORKSPACE_MAX` 限制每个 `ETYMON_AGENT` 的活动工作区（64 由
+默认）。每个智能体工作区配额与对象存储配额
+ 和日志条目限制是分开的。
+
+# # 带有标记的嵌套工作区
+
+对其父目录的扫描会跳过该目录。因此，嵌套的 
+ 工作区永远不会泄漏到父提交中，并且标记文件本身 
+ 是元数据而不是内容。
+
+# # Cleanup
+
+`workspace remove` 卸载覆盖，然后删除状态。`etymon gc`
+ 保留工作区状态仍然引用的基础较低树和 btrfs 基础子卷，并收集没有引用的内容。对象本身由普通可达性规则保存或收集。

@@ -1,0 +1,167 @@
+---
+title: "Votre premier dépôt"
+description: "Créez un dépôt, validez un fichier, inspectez le journal et ouvrez un espace de travail."
+---
+
+Cette page est une première séance complète. Chaque commande est exécutée à partir du répertoire
+qui contient les fichiers que vous souhaitez suivre.
+
+# # Créer le dépôt
+
+```sh
+mkdir hello-etymon
+cd hello-etymon
+etymon init
+```
+
+`init` écrit `.etymon/` avec un en-tête de dépôt, un magasin d'objets vide et un
+initiale `HEAD`. Cela ne crée pas de commit.
+
+```console
+$ ls -la .etymon
+HEAD
+objects/
+repo
+```
+
+`HEAD` est une référence symbolique. Jusqu'au premier commit, il pointe vers la branche
+nom `main`, qui n’a pas encore d’objet.
+
+# # Écrivez quelque chose
+
+```sh
+cat > lib.rs <<'RS'
+pub fn add(left: u64, right: u64) -> u64 {
+    left + right
+}
+
+pub fn double(value: u64) -> u64 {
+    add(value, value)
+}
+RS
+```
+
+`status` compare le répertoire de travail avec la pointe de la branche. Sur un nouveau dépôt
+la pointe est vide, donc chaque fichier est nouveau :
+
+```console
+$ etymon status
+A lib.rs
+```
+
+# # Commettre
+
+```sh
+etymon commit -m "Add add and double"
+```
+
+Un commit est une entrée de journal contenant `change.created`, `change.sealed` et
+`ref.updated`. Le commit et le mouvement de référence qui le publie ne peuvent pas être en désaccord.
+
+```console
+$ etymon log --limit 1
+commit 2f3a...
+Author: you <you@example.com> 1760000000 +0000
+
+    Add add and double
+```
+
+L'identifiant est BLAKE3 sur les octets de validation canoniques. Ce n'est pas un SHA-1 ou
+SHA-256 Identifiant Git. Le pont Git conserve l'identifiant Git d'origine lorsqu'il
+importe l’historique.
+
+# # Changer un fichier
+
+```sh
+cat >> lib.rs <<'RS'
+
+pub fn triple(value: u64) -> u64 {
+    add(double(value), value)
+}
+RS
+etymon status
+etymon commit -m "Add triple"
+```
+
+`status` affiche le chemin tel que modifié. Un deuxième commit qui touche un fichier
+réécrit un fichier et réutilise chaque sous-arbre inchangé par identifiant.
+
+# # Lire le journal
+
+```sh
+etymon log
+etymon log --limit 2
+etymon log --json
+```
+
+`log` accompagne les parents de `HEAD` par défaut. `--limit 0` signifie aucune limite, ce qui est
+également la valeur par défaut. `--json` émet l'enveloppe versionnée décrite dans
+[Sortie JSON](/etymon/fr/reference/json/).
+
+# # Créer une branche
+
+```sh
+etymon branch feature
+etymon branch
+```
+
+`branch feature` commence au commit que `HEAD` suit. C'est idempotent : demander
+encore une fois pour la même cible réussit, demander une cible différente est refusé
+plutôt que de déplacer silencieusement la réf.
+
+# # Ouvrir un espace de travail
+
+`checkout` écrit un commit dans un répertoire. La cible doit être absente ou vide.
+
+```sh
+mkdir ../hello-feature
+etymon checkout feature ../hello-feature
+cd ../hello-feature
+etymon status
+```
+
+Le nouveau répertoire porte un marqueur d'espace de travail. `commit` de l'intérieur, il enregistre un
+overlay, le plie sur la base, scelle le commit et fait avancer la branche. Le
+l'espace de travail est à nouveau propre après la validation.
+
+```sh
+cat > notes.md <<'MD'
+# Notes
+MD
+etymon commit -m "Add notes"
+etymon log --limit 1
+```
+
+# # Demandez au code ce qu'il contient
+
+```sh
+etymon symbols lib.rs
+etymon callers add
+etymon impact add
+etymon map HEAD --json > map.json
+etymon map HEAD --html map.html
+xdg-open map.html
+```
+
+`symbols` lit un fichier. `callers` et `impact` lisent le graphe lors d'une révision.
+`map` exporte l'intégralité du graphe ; `--html` écrit une page autonome avec recherche,
+des filtres et un panneau de détails.
+
+# # Vérifier le dépôt
+
+```sh
+etymon fsck
+```
+
+`fsck` vérifie chaque objet, référence et modification, et signale les objets inaccessibles.
+Un objet inaccessible n'est pas une corruption : c'est un objet qu'aucune référence, reflog,
+branche prête, changement, espace de travail ou époque atteint. `etymon gc --dry-run` montre
+ce qu'une collection supprimerait.
+
+# # Où aller ensuite
+
+- [Flux de travail quotidien](/etymon/fr/start/everyday-workflow/) pour les branches, la révision et
+intégration.
+- [Objets et identité](/etymon/fr/concepts/objects/) pour le modèle derrière le
+identifiants.
+- [Lire la carte du code](/etymon/fr/guides/code-map/) pour le format graphe.

@@ -1,0 +1,76 @@
+---
+title: "分支和引用"
+description: "如何表示分支、标签、HEAD、reflog 和就绪列表。"
+---
+
+A ref 是对象的名称。分支和标签位于 `refs/` 下；`HEAD` 是命名当前分支或分离提交的 
+ 符号引用。
+
+# # 分支
+
+```sh
+etymon branch                  # list
+etymon branch feature          # create at HEAD
+etymon branch feature <oid>    # create at a commit
+etymon branch --contains <oid> # list branches that contain a commit
+```
+
+`branch NAME START` 对于同一目标是幂等的。请求不同的 
+ 目标会被拒绝，而不是默默地移动参考。要移动分支，请进行 
+ 提交；日志记录比较和交换。
+
+# # HEAD
+
+`HEAD` 存储为符号引用，例如 `ref: refs/heads/main`。A
+detached `HEAD` 存储对象标识符。`etymon checkout` 将 
+ 提交具体化到目录中并创建工作区；它不会移动 
+ 仓库中的 `HEAD`。
+
+# # 标签
+
+A 轻量级标签是 `refs/tags/` 下的引用。带注释的标签是指向另一个对象的标签对象
+。Git 桥保留了两者。
+
+# # Reflog
+
+```sh
+etymon reflog
+etymon reflog main
+```
+
+Reflog 是 `ref.updated` 条目的投影，​​最新的在前。即使在分支移动后，它也可以保持 a
+commit 可以用于收集目的。它不是一个可以从日志中漂移的 
+ 单独的仅附加文件。
+
+# # 就绪分支
+
+`.etymon/ready` 持有审阅者标记为就绪的分支：
+
+```text
+<commit-hex> <branch> [blocked]
+```
+
+提交被记录，而不仅仅是名称，因为批准是关于变更。
+A 标记后移动的分支不再被批准。`blocked` 记录 
+ 合并已停止。
+
+`etymon approve <branch>` 添加一个条目。`etymon approve --drop <branch>` 删除 
+it。`etymon integrate --all` 按顺序消耗列表，在每次 
+ 合并后重写它，并标记它停止的条目。不解析的行将被跳过：
+该文件是审阅者留给自己的注释。
+
+## 内部引用
+
+`refs/etymon/*`是收集器使用的集合引用。它们不会导出到 Git。`fsck` 将它们视为根；`gc` 保留其到达的内容。
+
+# # 查找修订版
+
+大多数命令接受：
+
+- `HEAD`;
+- 分支名称，解析为 `refs/heads/<name>`;
+- 标签名称，解析为`refs/tags/<name>`;
+- 完整的 64 字符对象标识符。
+
+Ancestry 语法（例如 `HEAD~1`）未实现。使用 `etymon log` 查找 
+ 父标识符，然后显式传递它。

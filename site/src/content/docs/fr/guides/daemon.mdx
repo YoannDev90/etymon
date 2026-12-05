@@ -1,0 +1,190 @@
+---
+title: "Exécuter le daemon"
+description: "Un rédacteur pour le journal, un observateur pour l'arborescence de travail et des baux pour les agents simultanés."
+---
+
+Les objets sont adressés par le contenu et immuables, donc n'importe quel processus peut les écrire. Le
+log est le seul état mutable partagé, et le daemon existe pour lui donner exactement un état
+écrivain.
+
+Le daemon est facultatif. Sans cela, un client ajoute lui-même au journal, ce qui est
+ce dont un agent a besoin. Avec lui, les séquences sont assignées en un seul endroit, et une référence qui
+quelqu'un détient un bail sur lequel personne d'autre ne peut avancer.
+
+# # Démarrer et arrêter
+
+```sh
+etymon daemon
+etyemond [path]          # same thing, separate binary
+etymon daemon --stop
+```
+
+`etymon daemon` sert le dépôt actuel. `etyemond [path]` sert le
+dépôt sur `path` (ou celui actuel). La prise est :
+
+```text
+<repo>/.etymon/etyemond.sock
+```
+
+Le socket est supprimé lorsque le daemon s’arrête proprement. Si un daemon est tué, le
+le fichier restant oblige le client à revenir à un ajout local avec un avertissement,
+parce que rien n'écoute et donc rien ne se coordonne.
+
+Un commit démarre un daemon lorsqu'il n'en trouve aucun, donc l'index existe par défaut.
+`ETYMON_NO_DAEMON` se désinscrit ; alors rien n'écrit l'index et ne valide l'analyse.
+`ETYMON_DAEMON_IDLE` est le nombre de secondes de silence que le daemon s'autorise
+avant son départ (600 par défaut ; 0 signifie rester).
+
+# # TLS distant
+
+```sh
+etymon daemon --listen 0.0.0.0:7443 \
+  --tls-cert server.pem \
+  --tls-key server.key
+```
+
+Le même protocole est servi sur TLS. Il n'y a pas d'informations d'identification homologues Unix à ce sujet
+transport, donc chaque demande doit transporter un jeton de porteur et `ETYMON_AUTH_SECRET` est
+requis. Le daemon ne fait jamais confiance à un acteur fourni par le client : il enregistre le
+principal le noyau ou les noms de jetons.
+
+# # Jetons
+
+```sh
+ETYMON_AUTH_SECRET=... etymon token --principal agent-7 --scope append --ttl 600
+```
+
+Un jeton est de courte durée et nomme un principal et une ou plusieurs étendues. Le même
+la politique est appliquée lors de l'ajout et lors du PUT à partir de la même source. Un jeton ne peut pas être
+utilisé pour faire avancer une référence ou arrêter le daemon à moins qu'il n'ait la portée correspondante.
+
+# # Baux
+
+Un bail est une promesse, pas un verrou. Il indique qui peut proposer un nom pendant un certain temps, et
+il expire tout seul, donc un client qui meurt ne peut pas coincer le dépôt.
+
+```sh
+etymon lease acquire main --ttl 60 --holder agent-7
+etymon lease list
+etymon lease release <token>
+```
+
+- L'acquisition d'un nom qu'un autre titulaire détient est refusée.
+- L'acquisition d'un nom que vous détenez déjà renvoie le même jeton et l'étend.
+- Un append touchant une référence louée est refusé sauf s'il porte le token.
+- Un bail expire après sa durée de vie ; aucun processus de nettoyage n’est nécessaire.
+
+# # Revendications de chemin
+
+Les réclamations sont des préfixes de chemin consultatif. Ils ne bloquent jamais une écriture ; ils sont vérifiés
+lorsqu'un changement est intégré et qu'un chevauchement devient un objet de conflit.
+
+```sh
+etymon claim take src/parser --ttl 120 --holder agent-7
+etymon claim list
+etymon claim release <token>
+```
+
+Une réclamation est une indication pour les autres agents, pas un mutex. Une fusion qui trouve des chevauchements
+Les revendications rapportent le conflit au lieu de choisir silencieusement un camp.
+
+# # Je regarde l'arbre
+
+`etyemond` surveille l'arbre de travail avec inotify et répond :
+
+- `Watching` — son heure de début et sa version ;
+- `Dirty` — chemins touchés après une version.
+
+L'index enregistre la paire sous laquelle il a été construit. Quand la paire ne correspond plus
+(daemon redémarré, observateur déarêteé, pas de daemon), le commit analyse à la place. Les deux
+les chemins doivent produire le même arbre, ce que comparent les tests.
+
+Les espaces de travail sont surveillés sur demande : `Watching` et `Dirty` portent la racine de l'arbre en
+le corps du cadre, vide signifiant le propre répertoire du dépôt. `Watches` suit le rythme
+à 64 arbres, les moins récemment demandés ont été supprimés en premier.
+
+Les tampons et marqueurs d'un espace de travail se trouvent dans `.etymon/workspaces/<id>/stats` et sont
+écrit par le client, car ce fichier a un rédacteur par construction. Seul le
+shared `.etymon/index` appartient au daemon.
+
+# # L'index est celui du daemon
+
+Le daemon possède `.etymon/index`. Les clients envoient des timbres avec `Record`, et seulement le
+le daemon écrit le fichier, car lui seul peut attester que l'observateur marque les tampons
+ont été pris en charge. Un commit démarre donc un daemon lorsqu’il n’en trouve aucun.
+
+# # Cadrage et limites
+
+Une demande par connexion. Un cadre est une longueur décimale, une nouvelle ligne, puis exactement
+autant d'octets :
+
+```text
+<length>\n<payload>
+```
+
+`ETYMON_MAX_FRAME_BYTES` limite une image avant qu'elle ne soit allouée ; la valeur par défaut est
+16 Mio. Le daemon lit une trame par connexion et y répond avant d'accepter
+la prochaine connexion, il s'agit donc également de la limite de mémoire par connexion. La télécommande
+le client lit la même variable pour le cadre de réponse.
+
+`ETYMON_RATE_LIMIT` limite les requêtes par seconde par principal en une seconde fixe
+fenêtres. `0` ou non défini signifie illimité. Le contrôle s'exécute après l'authentification et
+avant l'envoi, donc un appelant dépassant la limite reçoit `rate limit exceeded` sans
+toucher le journal ou les baux. Une valeur non valide arrête le daemon.
+
+# # Sondes
+
+Après authentification :
+
+| Sonde | Réponse |
+| --- | --- |
+| `ping` | `pong` |
+| `leader` | identifiant actuel du chef de radeau |
+| `epoch` | époque actuelle du bail |
+
+Ces trois éléments constituent la surface d'observabilité de la v1, avec les diagnostics stderr et le
+Sortie JSON versionnée des commandes. Il n'y a pas d'exportateur ni de trace de métriques
+collectionneur.
+
+# # Ce que le daemon ne fait pas
+
+Il ne calcule pas les commits, les arbres ou les fusions. Les clients le font localement, car
+ce sont de pures fonctions de la base de données d'objets, et les faire passer par un
+Le processus ferait du daemon un goulot d'étranglement sans gain.
+
+# # Une configuration multi-agents
+
+```sh
+# One daemon for the repository
+etymon daemon
+
+# Each agent takes a lease before moving a branch
+etymon lease acquire feature/a --ttl 300 --holder agent-a
+
+# Each agent works in its own workspace
+etymon checkout feature/a ../work-a
+etymon workspace exec <id> -- cargo test
+
+# Commit and release
+etymon commit -m "Agent A change"
+etymon lease release <token>
+```
+
+`ETYMON_AGENT` nomme l'agent dans les limites et les tampons de l'espace de travail.
+`ETYMON_WORKSPACE_MAX` limite les espaces de travail actifs par agent (64 par défaut).
+
+# # Dépannage
+
+* *`etymon: not a repository`.** Le daemon et le client découvrent `.etymon/repo`
+du répertoire courant. Exécuté depuis l'intérieur du dépôt ou de l'un de ses
+espaces de travail.
+
+* *Un socket obsolète.** Le client revient à un ajout local avec un avertissement. Arrêter
+l'ancien processus, supprimez le socket si aucun processus ne le possède et démarrez le daemon
+encore une fois.
+
+* *Le daemon part après dix minutes.** Réglez `ETYMON_DAEMON_IDLE=0` pour le conserver,
+ou `ETYMON_DAEMON_IDLE=<seconds>` pour un délai d'inactivité différent.
+
+* *Une requête à distance est refusée.** Vérifiez `ETYMON_AUTH_SECRET`, le numéro du token
+le principal et les étendues, ainsi que le certificat et la clé TLS.

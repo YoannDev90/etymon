@@ -1,0 +1,420 @@
+---
+title: "命令概述"
+description: "每个 etymon 命令、它的参数和一个简短的示例。"
+---
+
+`etymon` 是命令行客户端。`--json`到处都被解析，但是只有
+一些命令实现了；这些发出 
+[JSON 输出](/etymon/zh/reference/json/) 中描述的版本化信封。`-h` 和 `--help` 随处可用。
+
+# # 命令图
+
+|命令 |它的作用 |
+| ---| ---|
+| `init` |创建一个空仓库|
+| `hash-object` |将文件哈希为 blob |
+| `cat-file` |检查对象|
+| `write-tree` |将目录折叠成树 |
+| `commit-tree` |从树 |
+| 创建提交`commit` |将工作目录记录为提交 |
+| `sync` |将排队的离线提交发送到守护进程 |
+| `git` |导入或导出 Git 仓库 |
+| `cas` |服务、获取或发布内容寻址对象 |
+| `token` |发行短期不记名代币|
+| `branch` |创建一个分支，或列出它们|
+| `snapshot` |写入持久快照并压缩日志|
+| `log` |遍历提交图 |
+| `reflog` |显示裁判如何移动 |
+| `integrate` |将另一个分支合并到当前分支 |
+| `approve` |将分支标记为就绪，或收回标记 |
+| `status` |显示此工作区 |
+| 中发生的更改`symbols` |列出源文件声明的符号|
+| `map` |导出模块、文件、符号和调用 |
+| `semantic-diff` |以符号 |
+| 报告两个修订版之间发生的变化`conflicts` |报告两个分支对相同符号做了什么 |
+| `review` |在终端 |
+| 中按符号查看更改`callers` |列出调用名称 |
+| 的符号`impact` |列出更改可能达到的每个符号 |
+| `fsck` |验证对象、引用和更改 |
+| `backup` |将持久状态备份到经过验证的目录 |
+| `restore` |恢复已验证的备份 |
+| `gc` |删除无法访问的对象 |
+| `dictionary` |检查、训练、应用或修剪 zstd 字典 |
+| `repack` |重新压缩每个对象 |
+| `daemon` |服务此仓库 |
+| `lease` |取得、列出或解除租约 |
+| `claim` |采取、列出或发布咨询路径声明 |
+| `workspace` |在工作区 |
+| 中列出、删除或执行`checkout` |将提交写入目录 |
+
+# # 仓库命令
+
+## # `etymon init`
+
+```sh
+etymon init
+etymon init /path/to/repo
+```
+
+使用仓库标头、对象存储和 `HEAD` 创建 `.etymon/`。它确实
+不创建提交。`PATH` 默认为 `.`.
+
+## # `etymon status`
+
+```sh
+etymon status
+etymon status --json
+```
+
+将工作目录与分支提示进行比较。报告补充、
+修改和删除。使用守护程序的统计缓存（如果可用），否则使用 
+ 完整扫描。需要 
+
+## # `etymon commit`
+
+```sh
+etymon commit -m "Add parser"
+etymon commit -m "Queue this" --offline
+etymon commit -m "Advance a branch" --branch feature
+```
+
+`-m/--message`。`-b/--branch` 推进指定分支，而不是 `HEAD` 后面的分支 
+。`--offline` 将发件箱中的条目排队，而不是 
+ 现在将其追加。
+
+## # `etymon sync`
+
+```sh
+etymon sync
+```
+
+将排队的脱机提交发送到 daemon.
+
+## # `etymon branch`
+
+```sh
+etymon branch
+etymon branch feature
+etymon branch feature <oid>
+etymon branch --contains <oid>
+```
+
+在 `START` 创建分支，或列出分支。`--contains` 列出了 
+ 包含修订的分支。
+
+## # `etymon log`
+
+```sh
+etymon log
+etymon log --limit 10
+etymon log <oid>
+etymon log --json
+```
+
+从 `HEAD` 或给定的提交中遍历父级。`--limit 0` 表示没有限制。
+
+## # `etymon reflog`
+
+```sh
+etymon reflog
+etymon reflog main
+```
+
+显示引用如何移动，最新的在前。
+
+## # `etymon snapshot`
+
+```sh
+etymon snapshot
+```
+
+写入持久快照并压缩操作日志。
+
+## # `etymon fsck`
+
+```sh
+etymon fsck
+etymon fsck --limit 20
+etymon fsck --json
+```
+
+验证每个对象、引用和更改以及报告无法到达的对象。A
+悬挂对象未损坏。
+
+## 历史命令
+
+## # `etymon integrate`
+
+```sh
+etymon integrate feature
+etymon integrate --all
+etymon integrate feature --force
+```
+
+将分支、标记或提交合并到当前分支中。`--all` 按顺序合并 `.etymon/ready` 中的每个 
+ 分支。即使分支 
+ 不同意某个符号，`--force` 也会合并。
+
+## # `etymon approve`
+
+```sh
+etymon approve feature
+etymon approve --drop feature
+```
+
+将分支标记为就绪，或获取标记 back.
+
+## # `etymon checkout`
+
+```sh
+etymon checkout feature
+etymon checkout feature ../work
+etymon checkout <oid> ../work --backend btrfs
+```
+
+将提交写入不存在或空目录并创建工作区。
+后端默认为`ETYMON_WORKSPACE_BACKEND`；接受`copy`、`overlayfs`、`overlay`
+和`btrfs`。
+
+## # `etymon workspace`
+
+```sh
+etymon workspace list
+etymon workspace remove <id>
+etymon workspace exec <id> -- cargo test
+```
+
+列出工作区、删除工作区或在其中运行命令。`exec` 接受
+`--timeout`、`--memory-mb`、`--procs` 和 `--sandbox`.
+
+## # `etymon lease`
+
+```sh
+etymon lease acquire main --ttl 60 --holder agent-7
+etymon lease list
+etymon lease release <token>
+```
+
+对名字的独家、即将到期的承诺。对租用引用的提交需要 `ETYMON_LEASE` 中的 
+ 令牌。
+
+## # `etymon claim`
+
+```sh
+etymon claim take src/parser --ttl 120 --holder agent-7
+etymon claim list
+etymon claim release <token>
+```
+
+咨询路径前缀。声明永远不会阻止写入；重叠在集成时会产生冲突。
+
+# # 语义命令
+
+## # `etymon symbols`
+
+```sh
+etymon symbols src/lib.rs
+```
+
+列出一个源的声明 file.
+
+## # `etymon map`
+
+```sh
+etymon map
+etymon map HEAD --json
+etymon map HEAD --html map.html
+etymon map HEAD --around parse --depth 3 --direction callers
+etymon map --changed <old> <new>
+```
+
+导出一个修订版、聚焦调用邻域或两个修订版之间更改的符号 
+ 的图。请参阅[阅读代码图](/etymon/zh/guides/code-map/)。
+
+## # `etymon semantic-diff`
+
+```sh
+etymon semantic-diff <old> <new>
+etymon semantic-diff <old> <new> --limit 20 --json
+```
+
+按指纹、路径和名称配对符号，然后按相似度配对。报告 `moved`、
+`renamed`、`shifted`、`modified`、`added` 和 `removed`.
+
+## # `etymon callers`
+
+```sh
+etymon callers parse
+etymon callers crate::parse::Parser::new HEAD --json
+```
+
+列出修订中名称的直接调用者。
+
+## # `etymon impact`
+
+```sh
+etymon impact parse
+etymon impact parse HEAD --json
+```
+
+列出更改可能到达的每个符号，首先，标记最近的测试。
+
+## # `etymon conflicts`
+
+```sh
+etymon conflicts main feature
+etymon conflicts main feature --base <oid>
+```
+
+报告两个分支对相同符号所做的操作。当分支不共享时，`--base` 提供公共 
+ 祖先。
+
+## # `etymon review`
+
+```sh
+etymon review
+etymon review <old> <new>
+etymon review --once --view changes <old> <new>
+etymon review --once --json <old> <new>
+```
+
+打开终端审核屏幕。`--view` 为 `impact`、`changes` 或 `queue`。
+`--once` 打印一帧；`--json` 需要它。
+
+# # 存储命令
+
+## # `etymon hash-object`
+
+```sh
+etymon hash-object file.txt
+etymon hash-object --stdin
+etymon hash-object file.txt --write
+```
+
+H 灰化一个 blob，可选择存储它。`--stdin` 读取标准输入。
+
+## # `etymon cat-file`
+
+```sh
+etymon cat-file <oid>
+etymon cat-file <oid> --type
+etymon cat-file <oid> --size
+etymon cat-file <oid> --pretty
+```
+
+检查对象。如果没有模式，则打印有效负载。
+
+## # `etymon write-tree`
+
+```sh
+etymon write-tree
+etymon write-tree src
+```
+
+将目录折叠到树对象中并打印其 identifier.
+
+## # `etymon commit-tree`
+
+```sh
+etymon commit-tree <tree> -m "Message"
+etymon commit-tree <tree> -p <parent> -m "Message"
+```
+
+从树创建提交。`-p` 可能会重复。
+
+## # `etymon backup` 和 `etymon restore`
+
+```sh
+etymon backup /backups/repo
+etymon backup --stop-daemon /backups/repo
+etymon restore /backups/repo /restored
+etymon restore /backups/repo /restored --no-verify
+```
+
+请参见【备份、恢复和 verify](/etymon/zh/guides/backup-restore/)。
+
+## # `etymon gc`
+
+```sh
+etymon gc --dry-run
+etymon gc
+etymon gc epoch open
+etymon gc epoch list
+etymon gc epoch close <id>
+```
+
+删除没有根到达的对象。参见
+[垃圾回收与重新打包](/etymon/zh/guides/gc-repack/)。
+
+## # `etymon repack`
+
+```sh
+etymon repack --dry-run
+etymon repack --progress
+etymon repack --prune
+```
+
+使用当前格式和字典重新压缩每个对象。
+
+## # `etymon dictionary`
+
+```sh
+etymon dictionary --train
+etymon dictionary --train --size 32768 --apply
+etymon dictionary --apply
+etymon dictionary --prune
+```
+
+训练、应用或修剪用于压缩的 zstd 字典。
+
+## 网络命令
+
+## # `etymon git`
+
+```sh
+etymon git import ../source
+etymon git export ../exported
+etymon git import ../source --json
+```
+
+参见【导入导出 Git](/etymon/zh/guides/git/)。
+
+## # `etymon cas`
+
+```sh
+etymon cas serve
+etymon cas serve --listen 127.0.0.1:8080
+etymon cas fetch <oid> --server host:8080
+etymon cas publish <oid> --server host:8080
+```
+
+参见[内容寻址存储](/etymon/zh/guides/cas/)。
+
+## # `etymon daemon`
+
+```sh
+etymon daemon
+etymon daemon --stop
+etymon daemon --listen 0.0.0.0:7443 --tls-cert server.pem --tls-key server.key
+```
+
+参见[运行守护进程](/etymon/zh/guides/daemon/)。
+
+## # `etymon token`
+
+```sh
+etymon token --principal agent-7 --scope read --scope append --ttl 600
+```
+
+颁发短期不记名令牌`ETYMON_AUTH_SECRET`.
+
+# # 常用选项
+
+|选项 |含义|
+| ---| ---|
+| `--json` |发出版本化 JSON 结果，命令在其中实现它 |
+| `-h`、`--help` |打印帮助|
+| `-V`、`--version` |打印版本 |
+
+`--json` 需要 `review` 上的 `--once`。`--html` 和 `--json` 不能组合在 `map` 上。没有 JSON 形式的命令返回 `unsupported_json`；请参阅[JSON 输出](/etymon/zh/reference/json/)中的
+支持表。

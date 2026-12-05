@@ -1,0 +1,118 @@
+---
+title: "Installer"
+description: "Obtenez les binaires etymon et etyemond, vérifiez la version et vérifiez la chaîne d'outils."
+---
+
+# # Plateformes prises en charge
+
+Le workflow de publication crée actuellement une archive Linux x86-64. Le daemon et le
+les backends de l'espace de travail utilisent des fonctionnalités Linux : sockets Unix, `inotify`, `btrfs`
+sous-volumes et `overlayfs`. D'autres systèmes Unix peuvent construire le client, mais le
+Le daemon et les backends de copie sur écriture n'y sont pas promis.
+
+La version minimale de Rust prise en charge est **1.89**. C'est la version utilisée par le
+Travail MSRV CI, et c'est la version qui a fourni pour la première fois l'API de verrouillage de fichiers et
+let-chains que le dépôt utilise.
+
+# # Télécharger une version
+
+```sh
+mkdir -p ~/bin
+cd /tmp
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
+install -m 0755 etymon-v0.2.0-linux-x86_64/etymon ~/bin/etymon
+install -m 0755 etymon-v0.2.0-linux-x86_64/etyemond ~/bin/etyemond
+```
+
+Vérifiez les deux binaires :
+
+```console
+$ etymon --version
+etymon 0.2.0
+$ etyemond --version
+etyemond 0.2.0
+```
+
+L'archive contient également `README.md`, `CHANGELOG.md`, `LICENSE` et le
+notes de version. Conservez le fichier de somme de contrôle si vous installez les binaires quelque part
+partagé; c'est la seule chose qui lie l'archive à la version.
+
+# # Construire à partir des sources
+
+```sh
+git clone https://github.com/YoannDev90/etymon
+cd etymon
+cargo build --release --locked
+./target/release/etymon --version
+```
+
+L'espace de travail utilise Rust édition 2024 et `rust-version = "1.89"`. Si vous utilisez
+`rustup` :
+
+```sh
+rustup toolchain install 1.89
+cargo +1.89 build --release --locked
+```
+
+`mise.toml` répertorie les outils utilisés par les responsables, mais un simple `rustup`
+la chaîne d'outils suffit. `unsafe` est refusé dans tout l’espace de travail ; la seule exception est
+la restauration `SIGPIPE` de la CLI, marquée d'un `allow` et d'un commentaire.
+
+# # Où se trouvent les binaires
+
+`etymon` trouve le dépôt en remontant du répertoire actuel et
+je recherche `.etymon/repo`. Un espace de travail peut vivre en dehors de son dépôt ; le
+le marqueur d'espace de travail est alors le seul moyen de le trouver.
+
+Le socket du daemon est :
+
+```text
+<repo>/.etymon/etyemond.sock
+```
+
+# # Achèvement du shell
+
+La CLI ne fournit pas encore de scripts de complétion. `etymon <command> --help` et
+Les `etymon help` sont la référence. Un alias shell utile lors de l'apprentissage :
+
+```sh
+alias em='etymon'
+alias ems='etymon status'
+```
+
+# # Premiers contrôles
+
+```sh
+etymon --help
+etymon init /tmp/etymon-smoke
+cd /tmp/etymon-smoke
+etymon status
+etymon fsck
+```
+
+`fsck` sur un nouveau dépôt ne devrait signaler aucune erreur. Si c'est le cas, conservez le
+dépôt et sortie ; c'est un rapport de bug avec tout le nécessaire pour
+le reproduire.
+
+# # Mise à niveau
+
+Remplacez les deux binaires ensemble. `etymon` et `etyemond` parlent le même contrôle
+protocole et sont versionnés ensemble. Un daemon a été exécuté à partir d'une ancienne version
+doit être arrêté avant la mise à niveau :
+
+```sh
+etymon daemon --stop
+```
+
+Installez ensuite les nouveaux binaires et exécutez :
+
+```sh
+etymon fsck
+```
+
+Le format sur disque est versionné indépendamment de la version du package. Le
+l'en-tête actuel est au format 3. Un dépôt écrit dans un format plus ancien est ouvert
+avec le décodeur compatible ; `repack` réécrit les objets avec le format actuel.

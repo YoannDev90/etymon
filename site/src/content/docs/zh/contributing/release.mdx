@@ -1,0 +1,116 @@
+---
+title: "发布流程"
+description: "升级版本、更新变更日志、标记并让工作流程发布存档。"
+---
+
+Releases 是从标签上剪下来的。标签就是发布：工作流程构建、测试、
+打包和发布，因此没有单独的上传步骤。
+
+# # 版本控制
+
+命令行工具使用语义版本控制。仓库标头保留其 
+ 自己的格式版本，与软件包版本无关。
+
+- 补丁版本修复行为而不更改格式或 CLI；
+ - 次要版本以兼容的方式添加命令、标志或输出字段；
+ - 主要版本更改格式、JSON 模式或删除命令。
+
+JSON 模式有自己的整数 (`schema: 1`)。删除或
+重命名字段的更改是架构更改，即使包版本较小也是如此。
+
+# # 在标记之前
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+npm --prefix site run build
+```
+
+然后：
+
+1。将 `CHANGELOG.md` 的 `[Unreleased]` 部分移至新版本和 
+ 日期。
+2 下。将 `version` 映射到 `Cargo.toml` 中以获取工作区和两个二进制文件。
+3。更新站点或自述文件中命名当前版本的任何版本。
+4。提交一条名为 version.
+5 的消息。标记提交：
+
+```sh
+git tag -a v0.2.0 -m "etymon 0.2.0"
+git push origin main
+git push origin v0.2.0
+```
+
+包含 `-rc.`、`-beta.` 或 `-alpha.` 的预发布标签作为 
+GitHub 预发布发布。使用相同的工作流程构建它。
+
+# # 工作流程的作用
+
+`.github/workflows/release.yml` 在与 `v*`:
+
+1 匹配的标签的 `push` 上运行。检查标签；
+2。安装稳定的 Rust 工具链；
+3。运行 `cargo test --workspace --locked`；
+4。在发布模式下构建 `etymon-cli` 和 `etymon-daemon`；
+5。阶段：
+
+```text
+etymon-v0.2.0-linux-x86_64/
+  etymon
+  etyemond
+  README.md
+  LICENSE
+  CHANGELOG.md
+```
+
+6。创建 `etymon-v0.2.0-linux-x86_64.tar.gz` 及其 `.sha256`;
+7。使用生成的注释创建 GitHub 版本。
+
+工作流程具有 `contents: write` 并使用仓库令牌。不需要外部
+secret。
+
+## 标记后
+
+```sh
+# Verify the published asset
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+tar -tzf etymon-v0.2.0-linux-x86_64.tar.gz
+```
+
+然后安装它并运行冒烟测试：
+
+```sh
+tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
+./etymon-v0.2.0-linux-x86_64/etymon --version
+mkdir /tmp/etymon-release-smoke && cd /tmp/etymon-release-smoke
+/path/to/etymon init
+/path/to/etymon status
+/path/to/etymon fsck
+```
+
+## 如果工作流程失败
+
+工作流成功后才存在发布。如果失败：
+
+- 修复`main`上的问题；
+- 本地和远程删除标签；
+- 再次标记修复的提交。
+
+```sh
+git tag -d v0.2.0
+git push origin :refs/tags/v0.2.0
+```
+
+不要移动已发布版本的标签：消费者可能已经拥有
+存档及其 checksum.
+
+# # 文档发布
+
+该网站是由 `main` 的页面工作流程发布的，而不是从 release
+tag 发布的。在标签之前或之后发布网站都可以；该网站描述了
+当前的`main`。如果版本更改了命令，请在更改命令的同一个 pull
+ 请求中更新站点，以便发布的文档和版本一致。

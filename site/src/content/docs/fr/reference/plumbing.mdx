@@ -1,0 +1,129 @@
+---
+title: "Commandes de bas niveau"
+description: "Hachez des objets, inspectez-les, écrivez des arborescences et créez des validations sans les commandes du répertoire de travail."
+---
+
+Les commandes de plomberie constituent la petite couche explicite sous `commit` et `status`.
+Ils sont utiles pour les scripts, pour comprendre le format et pour créer un
+engagez-vous à la main lorsque vous voulez voir chaque étape.
+
+# # Hachez un blob
+
+```sh
+etymon hash-object README.md
+etymon hash-object --stdin < README.md
+etymon hash-object README.md --write
+```
+
+Sans `--write`, la commande imprime l'identifiant et ne stocke rien. Avec
+`--write`, le blob est écrit dans le magasin d'objets.
+
+```console
+$ printf 'hello\n' | etymon hash-object --stdin
+8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
+```
+
+L'identifiant est `BLAKE3(type || varint(length) || payload)`. Ce n'est pas un SHA-1
+ou identifiant Git SHA-256.
+
+# # Inspecter un objet
+
+```sh
+etymon cat-file <oid>
+etymon cat-file <oid> --type
+etymon cat-file <oid> --size
+etymon cat-file <oid> --pretty
+```
+
+| Mode | Sortie |
+| --- | --- |
+| aucun | la charge utile |
+| `--type` | `blob`, `tree`, `commit` ou `tag` |
+| `--size` | longueur de la charge utile |
+| `--pretty` | un formulaire lisible pour les commits et les tags |
+
+`cat-file` vérifie l'objet par rapport à son identifiant avant de l'imprimer. Un
+un objet corrompu est une erreur, pas un décodage au mieux.
+
+# # Pliez un répertoire dans une arborescence
+
+```sh
+etymon write-tree
+etymon write-tree src
+```
+
+La commande parcourt le répertoire, écrit un blob pour chaque fichier, crée des sous-arbres
+de bas en haut et imprime l'identifiant de l'arborescence racine. Il respecte les modes fichiers et
+liens symboliques. Un marqueur d'espace de travail imbriqué est ignoré, donc un espace de travail à l'intérieur d'un
+le dépôt ne s'infiltre pas dans l'arborescence de son parent.
+
+```console
+$ etymon write-tree
+4f2a...
+```
+
+# # Créer un commit
+
+```sh
+etymon commit-tree <tree> -m "Message"
+etymon commit-tree <tree> -p <parent> -m "Message"
+etymon commit-tree <tree> -p <parent-a> -p <parent-b> -m "Merge"
+```
+
+`-p/--parent` peut se répéter, dans l'ordre. La commande écrit un objet de validation et
+imprime son identifiant. Cela ne déplace pas une réf; utilisez `etymon branch` ou un
+`commit` pour ça.
+
+```sh
+tree=$(etymon write-tree)
+commit=$(etymon commit-tree "$tree" -m "Hand-built commit")
+etymon branch hand-built "$commit"
+```
+
+# # Un flux entièrement construit à la main
+
+```sh
+# 1. Write a blob
+blob=$(printf 'hello\n' | etymon hash-object --stdin --write)
+
+# 2. Build a tree by hand is not exposed as a command; use write-tree.
+mkdir -p /tmp/hand
+printf 'hello\n' > /tmp/hand/hello.txt
+tree=$(etymon write-tree /tmp/hand)
+
+# 3. Create the commit
+commit=$(etymon commit-tree "$tree" -m "Add hello")
+
+# 4. Point a branch at it
+etymon branch hand "$commit"
+
+# 5. Inspect
+etymon log hand --limit 1
+etymon cat-file "$commit" --pretty
+```
+
+# # Pourquoi la plomberie existe
+
+Les commandes de haut niveau sont pratiques, mais elles masquent le modèl'objet. Le
+La couche de plomberie rend le modèle visible :
+
+- un blob est contenu, adressé par BLAKE3 ;
+- un arbre est une liste triée de noms, de modes et d'identifiants ;
+- un commit est un arbre, des parents, des identités et un message ;
+- une référence est le nom d'un commit.
+
+Lorsqu'une commande de haut niveau se comporte de manière inattendue, `write-tree`, `commit-tree` et
+Le `cat-file` vous permet de reproduire le même état, un objet à la fois.
+
+## JSON
+
+Les commandes de plomberie n'implémentent pas `--json`. Chacun imprime un identifiant ou
+une charge utile sur la sortie standard, donc un script lit cette seule ligne :
+
+```sh
+tree=$(etymon write-tree)
+commit=$(etymon commit-tree "$tree" -m "Hand-built commit")
+```
+
+Voir [Sortie JSON](/etymon/fr/reference/json/) pour les commandes qui renvoient un
+enveloppe.

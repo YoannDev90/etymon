@@ -1,0 +1,95 @@
+---
+title: "操作日志"
+description: "持久、有序的更改、参考和收藏时代记录。"
+---
+
+操作日志是仓库中唯一共享的可变状态。对象是
+不可变的并且是内容寻址的，因此任何进程都可以写入它们。参考不是 
+ 单独的数据库：它们是日志的投影。
+
+# # 日志中包含的内容
+
+日志仅包含必须在崩溃中幸存并达成一致的内容：
+
+- `change.created`
+- `change.sealed`
+- `ref.updated`
+- 集合纪元
+
+租赁、工作区和对象写入不参与。租约是短暂的，并由 
+ 领导者时代所限制。工作区是本地值。对象已由 
+ 其内容寻址。
+
+# # 条目
+
+条目是一个标头块，后跟一个主体：
+
+```text
+version: 3
+sequence: 42
+actor: uid:1000
+timestamp: 1795000000
+change.created: <uuid> <base-oid> <branch>
+change.sealed: <uuid> <tree-oid>
+ref.updated: refs/heads/main <old-oid> <new-oid>
+
+<optional body>
+```
+
+未知操作将被拒绝，而不是跳过。读者永远不会默默地忽略它不理解的 
+ 状态。
+
+# # 原子批次
+
+A 提交是一个将 `change.created`、`change.sealed` 和 
+`ref.updated` 一起承载的条目。要么每个操作都生效，要么状态保持
+不变。这就是提交和发布它的引用移动 
+ 不可能不一致的原因。
+
+Ref 移动是比较和交换：旧值与 
+ 当前值不匹配的更新将被拒绝。并发集成无需锁定即可安全。
+
+# # 段和碰撞安全
+
+段是以下帧：
+
+```text
+varint length || payload || 8-byte BLAKE3 checksum
+```
+
+打开时，撕裂的尾部在最后一个良好帧处被截断。崩溃最多花费 
+ 正在写入的条目。读取器仅在其本身可以获取段
+锁时才会截断。
+
+# # 一个写入器
+
+`etyemond`在其生命周期内持有段锁。找不到守护进程 
+ 的客户端会按追加锁定 (`append_exclusive`)。这为常见情况 one
+writer 和无守护程序情况提供了安全的后备。
+
+`etymon commit --offline` 写入发件箱而不是附加。`etymon sync`
+ 通过守护进程发送排队条目。
+
+# # 快照
+
+`etymon snapshot` 写入日志状态的持久快照并压缩
+ 操作日志。快照本身就是内容寻址的；可以从中重播日志
+。`fsck` 验证投影和条目是否一致。
+
+# # 引用是投影
+
+`refs/heads/main`、`refs/tags/v0.2.0` 和 `HEAD` 是通过重播 
+ 日志计算的。`etymon reflog`首次展示同历史最新款。没有任何内容独立于条目写入 ref
+ 文件。
+
+# # 检查日志
+
+```sh
+etymon log --limit 20
+etymon log --json
+etymon reflog main
+etymon snapshot
+```
+
+`log` 从 `HEAD` 步行提交；`reflog` 走裁判动作。他们回答不同的
+问题：“历史是什么？”以及“这个名字是怎么来的？”。

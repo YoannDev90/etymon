@@ -1,0 +1,189 @@
+---
+title: "Revisar un cambio"
+description: "Leer un cambio por símbolo en tres pantallas: impacto, cambios y cola."
+---
+
+`etymon review` lee un cambio como código, no como un parche. Se abre con la pregunta a
+El crítico realmente tiene: ¿qué rompe esto?
+
+```sh
+etymon review                  # the queue of branches waiting to be read
+etymon review <old> [new]      # one change, on its impact
+etymon review --once           # one frame, as text
+etymon review --once --view changes <old> <new>
+```
+
+# # Claves
+
+| Clave | Acción |
+| --- | --- |
+| `1` `2` `3` | impacto, cambios, cola |
+| `Tab`, `Shift-Tab` | pantalla siguiente o anterior |
+| `j` `k`, flechas | moverse |
+| `Enter` | cola: abre el cambio debajo del cursor |
+| `a` | marcar la rama lista o retirar la marca |
+| `q`, `Esc` | dejar |
+
+# # Impacto
+
+Todo lo que alcanza el cambio a través del grafo de llamadas, el más cercano primero, sangrado por
+qué tan lejos está. Las pruebas están marcadas porque son los archivos que desea un revisor.
+conocer primero y los que una simple diferencia esconde entre el resto.
+
+```text
+┌ Impact  Changes  Queue ───────────────────┐┌ Detail ─────────────────────────────────────────────┐
+│modified function parse                    ││function parse                                       │
+│  <- render  src/render.rs:4               ││                                                     │
+│    <- test_render  tests/render.rs:4  test││the body changed, the name did not                   │
+│modified function render                   ││                                                     │
+│  <- test_render  tests/render.rs:4  test  ││called by 1                                          │
+│                                           ││  render  src/render.rs:4                            │
+└───────────────────────────────────────────┘└─────────────────────────────────────────────────────┘
+q quit   1/2/3 view   tab next   j/k move   1/5   3 reached, 1 test file(s)
+```
+
+La caminata da tres pasos y se detiene: un grafo de llamadas no es un árbol, y el alcance de
+un nombre muy utilizado es el programa completo. Lo que encuentra es lo que el extractor podría
+Mira, entonces falta una llamada dentro de una macro y la pantalla no puede decirlo. un vacío
+impacto significa "nada que el extractor de este repositorio pueda seguir", no "nada".
+
+Un símbolo que se llama a sí mismo no figura como alcanzado por su propio cambio.
+
+# # Cambios
+
+Se imprime la misma lista `semantic-diff`, agrupada por archivo, con el cuerpo del símbolo debajo
+el cursor.
+
+```text
+┌ Changes ──────────────────────────────────┐┌ Detail ─────────────────────────────────────────────┐
+│src/lib.rs  2                              ││function parse                                       │
+│  modified function parse                  ││                                                     │
+│  added    function new_helper             ││the body changed, the name did not                   │
+│src/render.rs  1                           ││                                                     │
+│  modified function render                 ││called by 1                                          │
+│                                           ││  render  src/render.rs:4                            │
+│                                           │└─────────────────────────────────────────────────────┘
+│                                           │┌ Body ───────────────────────────────────────────────┐
+│                                           ││- pub fn parse(input: &str) -> usize {               │
+│                                           ││-     tokenize(input) * 2                            │
+│                                           ││+ pub fn parse(input: &str, twice: bool) -> usize {  │
+│                                           ││+     let tokens = tokenize(input);                  │
+│                                           ││+     if twice {                                     │
+│                                           ││+         tokens * 2                                 │
+│                                           ││+     } else {                                       │
+│                                           ││+         tokens                                     │
+│                                           ││+     }                                              │
+│                                           ││  }                                                  │
+└───────────────────────────────────────────┘└─────────────────────────────────────────────────────┘
+q quit   j/k move   2/5
+```
+
+# # Listo
+
+`a` en una rama en espera lo marca como listo y la cola lo dice con una marca verde.
+La rama pasa a la parte superior de la cola: lo que sucede a continuación va primero. `a` otra vez
+retira la marca.
+
+```text
+│✓ feature            1 ahead             ││feature                                              │
+│  other              2 ahead  !1         ││1 commit the older revision does not have            │
+│                                           ││ready: integrate --all will take it                  │
+```
+
+Marcar e integrar están separados porque son decisiones diferentes.
+La marca dice "este cambio es correcto"; integrar archivos de movimientos en un espacio de trabajo y
+puede fallar en una fusión. Un crítico que lee una docena de ramas de agentes quiere decir que
+Lo primero rápidamente y deja que lo segundo suceda una vez.
+
+```sh
+etymon approve feature        # mark, the same as pressing a
+etymon approve --drop feature # take the mark back
+etymon integrate --all        # merge every ready branch into main, in order
+```
+
+`integrate --all` se fusiona con `main` en el orden en que se marcaron las ramas, se imprime
+una línea por combinación y reescribe la lista después de cada una, por lo que una ejecución interrumpida
+no rehace lo que terminó. Se detiene en la primera rama que no se puede fusionar.
+y lo deja, y todo lo que sigue, listo: una fusión fallida es una pregunta para un
+persona.
+
+# # Cuando se detiene una fusión
+
+La rama que se detuvo está marcada como `blocked` en la lista y la cola la coloca
+primero:
+
+```text
+│✗ feature-b            1 ahead             ││feature-b                                            │
+│✓ feature-a            1 ahead             ││1 commit the older revision does not have            │
+│  other                2 ahead  !1         ││                                                     │
+│                                           ││blocked: src/lib.rs lines 2-2                        │
+│                                           ││                                                     │
+│                                           ││enter opens the file it stopped on                   │
+```
+
+`✗` en rojo, no `✓` en verde: es lo único en la cola que no puede esperar.
+El detalle dice qué archivo y qué líneas del resultado combinado no están de acuerdo, y
+`Enter` abre el cambio en ese archivo con el cursor en su primer cambio.
+
+Las líneas se resuelven nuevamente cada vez que se dibuja la pantalla, ejecutando la combinación
+sin escribir nada (`history::blockers`), no volver a leer de la lista: el
+enumera los registros que se detuvo una fusión, la fusión dice dónde. Una rama que se mueve después
+fue bloqueado ya no está bloqueado sino esperando: la aprobación que llevaba nombrada
+el viejo consejo, y una aprobación se trata de un cambio.
+
+Al volver a marcar la sucursal se elimina el bloqueo: así es como se ofrece una sucursal fija
+Otro intento, y `integrate --all` lo marca nuevamente si se detiene nuevamente.
+
+# # La lista lista
+
+La lista se encuentra en `.etymon/ready`, una línea por entrada:
+
+```text
+<commit hex> <branch> [blocked]
+```Se registra el compromiso, no solo el nombre, porque una aprobación se trata de un cambio.
+Una rama que se mueve después de haber sido marcada ya no está aprobada: `integrate --all`
+lo dice, descarta la entrada y espera a que se vuelva a leer el cambio. una línea que
+no analiza, se omite: el archivo es una nota que un revisor dejó para sí mismo y
+Una mala línea no debería costar la lista.
+
+# # Cola
+
+Cada sucursal que tiene compromisos `main` no tiene, el más antiguo primero, con cuántos,
+y con lo que comparte con los demás. El pedido está por lo que no puede esperar: bloqueado
+primero, luego lo que estaba marcado como listo, luego el resto. `Enter` abre el que está debajo del
+cursor, y la cola permanece a una pulsación de tecla de distancia.
+
+```text
+┌ Impact  Changes  Queue ───────────────────┐┌ Detail ─────────────────────────────────────────────┐
+│a                    1 ahead  !2           ││a                                                    │
+│b                    1 ahead  !2           ││1 commit the older revision does not have            │
+│c                    1 ahead  !2           ││                                                     │
+│d                    1 ahead               ││1 symbol also touched by b                           │
+│                                           ││1 symbol also touched by c, 1 structural             │
+│                                           ││                                                     │
+│                                           ││enter opens it                                       │
+└───────────────────────────────────────────┘└─────────────────────────────────────────────────────┘
+q quit   1/2/3 view   tab next   j/k move   1/4   4 waiting, 3 conflicting
+```
+
+## JSON
+
+```sh
+etymon review --once --json <old> <new>
+```
+
+`--json` requiere `--once`; devuelve el mismo marco de texto de tamaño fijo el `--once`
+impresiones de pantalla, por lo que una prueba o un trabajo de CI puede comparar una pantalla como texto.
+
+# # Comandos relacionados
+
+```sh
+etymon semantic-diff <old> <new>
+etymon conflicts main feature
+etymon callers parse
+etymon impact parse
+```
+
+`semantic-diff` son los datos detrás de la pantalla de Cambios. `conflicts` compara dos
+ramas por símbolo. `callers` y `impact` son el mismo grafo en la pantalla Impact
+camina.

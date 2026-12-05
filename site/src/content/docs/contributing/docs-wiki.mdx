@@ -12,15 +12,17 @@ write.
 
 ```text
 site/
-  astro.config.mjs        Starlight config, sidebar, site URL
+  astro.config.mjs        Starlight config, locale list, site URL
+  src/nav.mjs             sidebar groups and their translations
   package.json            build, wiki:export, wiki:import, wiki:publish
-  src/content/docs/       the source: one MDX file per page
+  src/content/docs/       the source: English at the root
     index.mdx
     start/
     concepts/
     guides/
     reference/
     contributing/
+    fr/ es/ zh/           translated copies, same slugs
   src/styles/custom.css
   scripts/
     wiki-lib.mjs          shared frontmatter and page-name helpers
@@ -57,10 +59,14 @@ The `slug` is the path under `src/content/docs/` without the extension:
 ## Add a page
 
 1. Create the MDX file in the right directory.
-2. Add it to the `sidebar` array in `site/astro.config.mjs`:
+2. Add it to the `GROUPS` array in `site/src/nav.mjs`, with its translations:
 
 ```js
-{ label: 'Search and navigate the map', slug: 'guides/map-search' },
+{ label: 'Search and navigate the map',
+  translations: { fr: 'Rechercher et naviguer dans la carte',
+                  es: 'Buscar y navegar por el mapa',
+                  zh: '搜索和导航代码图' },
+  slug: 'guides/map-search' },
 ```
 
 3. Run the build:
@@ -73,7 +79,7 @@ npm --prefix site run build
 
 ```sh
 npm --prefix site run wiki:export
-git add site/src/content/docs site/wiki site/astro.config.mjs
+git add site/src/content/docs site/wiki site/src/nav.mjs
 ```
 
 A missing sidebar slug is a build error, not a warning. That is deliberate: a
@@ -106,6 +112,34 @@ Every internal link uses the base explicitly:
 That is what makes the same content work at `YoannDev90.github.io/etymon/` and
 under a custom domain later.
 
+## Translations
+
+English is the default locale and lives at the root of `src/content/docs/`.
+French, Spanish and Chinese live under `fr/`, `es/` and `zh/`, with the same slug.
+Starlight serves them at `/etymon/fr/`, `/etymon/es/` and `/etymon/zh/`.
+
+Declare the locales in `site/astro.config.mjs`:
+
+```js
+locales: {
+  root: { label: 'English', lang: 'en' },
+  fr: { label: 'Français', lang: 'fr' },
+  es: { label: 'Español', lang: 'es' },
+  zh: { label: '中文', lang: 'zh-CN' },
+},
+```
+
+Each translated page has its own frontmatter, and internal links carry the
+locale prefix:
+
+```md
+[Lire la carte du code](/etymon/fr/guides/code-map/)
+```
+
+Sidebar labels live in `site/src/nav.mjs`; every group and item has a
+`translations` map. The wiki export reads only the English root, so the wiki
+stays a single-language mirror while the site carries every translation.
+
 ## Publish the site
 
 `.github/workflows/pages.yml` builds `site/` and deploys `site/dist/` to GitHub
@@ -129,7 +163,7 @@ npm --prefix site run wiki:export
 
 The export:
 
-- reads every MDX file and its frontmatter;
+- reads every MDX file under the English root and its frontmatter;
 - derives the wiki page name from the title (`What is etymon?` becomes
   `What-is-etymon`, `index.mdx` becomes `Home`);
 - converts `/etymon/<slug>/` links to wiki page links;
@@ -225,7 +259,7 @@ source authoritative and treat the wiki as a mirror.
 npm --prefix site run build
 npm --prefix site run wiki:export
 git status --short site
-git add site/src/content/docs site/wiki site/astro.config.mjs
+git add site/src/content/docs site/wiki site/src/nav.mjs
 git commit -m "docs: ..."
 git push
 npm --prefix site run wiki:publish

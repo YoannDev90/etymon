@@ -1,0 +1,157 @@
+---
+title: "Importar y exportar Git"
+description: "Mueva un repositorio Git dentro y fuera a nivel de objeto, con un informe de fidelidad."
+---
+
+`etymon-git` es un puente de migración, no una implementación de protocolo por cable. se lee
+un almacén de objetos Git local y escribe el mismo historial en Etymon, y escribe
+El historial de Etymon vuelve a un árbol de trabajo de Git o a un repositorio vacío nuevo o vacío.
+
+# # Importar
+
+`etymon git import` no clona una URL. Clona con Git primero, luego importa el
+repositorio local en un repositorio Etymon vacío.
+
+```sh
+# 1. Clone the Git source
+git clone https://github.com/YoannDev90/etymon source
+
+# 2. Create a separate Etymon repository
+mkdir target
+cd target
+etymon init
+
+# 3. Import the local Git repository
+etymon git import ../source
+```
+
+La primera importación requiere un repositorio Etymon vacío. Las imports posteriores actualizan el
+referencias que se movieron, agregar objetos que son nuevos y eliminar referencias de los registros secundarios
+pero la fuente ya no lo tiene.
+
+```console
+$ etymon git import ../source
+import 1276 blobs, 1147 trees, 141 commits, 3 tags, 6 refs
+```
+
+El informe humano es una línea, seguida de líneas `skipped ...` para cualquier cosa que
+El puente se negó. `--json` devuelve los mismos recuentos en el sobre versionado.
+
+# # Lo que se conserva
+
+- objetos sueltos y empaquetados: blob, árbol, commit y etiqueta anotada;
+- índice de paquetes v1 y v2, PACK v2 y v3, cadenas `OFS_DELTA` y `REF_DELTA`;
+- Identificadores SHA-1 y SHA-256, seleccionados de la configuración del repositorio;
+- modos de archivo, ejecutable, enlace simbólico, subárbol y gitlink;
+- referencias bajo `refs/`, `packed-refs` y referencias simbólicas;
+- `HEAD`, simbólico o independiente;
+- encabezados de etiquetas y commits desconocidos, conservados como campos Etymon `extra`;
+- un informe de fidelidad nombrando cada árbitro u objeto que el puente rechazó.
+
+Los enlaces Git se conservan sin recuperar el submódulo: el identificador Git sin formato es
+almacenado al inicio del identificador de la entrada del árbol Etymon, con el resto cero.
+Export lo lee con el ancho del repositorio.
+
+# # Lo que se rechaza
+
+- almacenes de objetos alternativos: una base que existe sólo en `objects/info/alternates`
+  falta, no se busca en silencio;
+- Expansión del puntero LFS, recuperación de submódulos, injertos y reemplazo de semántica;
+- exportar a un archivo empaquetado (Git puede empaquetar los objetos sueltos por sí mismo);
+- un modo o referencia no compatible, que aparece en el informe y se omite;
+- un árbitro cuyo objeto no se puede resolver a partir de un objeto suelto o de un paquete local.
+
+Los objetos escritos antes de un fallo posterior permanecen en el almacén como objetos inalcanzables.
+`etymon fsck` los enumera y `etymon gc` puede eliminarlos.
+
+# # Importación incremental
+
+Una importación se puede reanudar sin un diario. Cada objeto está dirigido al contenido y
+escrito atómicamente, por lo que volver a ejecutar una caminata interrumpida omite lo que está presente y
+continúa con lo que falta. Una actualización de referencia se aplica sólo después de todo su
+Los objetos están escritos, por lo que una falla deja un prefijo válido, no una media referencia.
+
+Un repositorio sin cambios no agrega nada. Una segunda importación lo comprueba, y una
+La referencia modificada o eliminada comprueba la ruta incremental:
+
+```sh
+etymon git import ../source
+etymon git import ../source   # no new log entry
+```
+
+El formato del objeto se lee desde `objectformat` en `[extensions]` en Git.
+config, de forma predeterminada SHA-1. La importación lo registra en `.etymon/git`:
+
+```text
+etymon-git: 1
+hash: sha1
+```
+
+Export lee el sidecar y escribe la configuración de Git correspondiente. Un formato desconocido es
+rechazado y se envía un identificador cuya longitud no coincide con el formato configurado.
+mal formado, no adivinado.
+
+# # Exportar
+
+```sh
+mkdir ../exported
+etymon git export ../exported
+cd ../exported
+git fsck --full
+git log --oneline -5
+```
+
+El objetivo puede estar ausente, un árbol de trabajo de Git vacío (`git init` sin objetos,
+refs o reflogs), o un repositorio vacío. Un objetivo que ya tiene objetos.
+o refs se rechaza en lugar de mezclarse con el historial exportado.Export reconstruye cada objeto Git desde su par Etymon en lugar de leer un lado
+mesa. Los blobs son idénticos en bytes, los árboles usan el orden de sufijos de directorio de Git y
+la ortografía del modo, y las commits y etiquetas recrean las líneas de encabezado de Git. Desconocido
+Los encabezados se escriben en el mismo orden en que se importaron, después del estándar.
+encabezados. Esto es exacto para el orden canónico de commit y encabezado de etiqueta de Git.
+
+Un objeto escrito a mano que intercala un encabezado no estándar antes de `author` o
+`committer` está normalizado; su identificador de objeto puede cambiar, por lo que el puente no
+No pretendo exactitud para ese objeto.
+
+Las referencias internas de la colección `refs/etymon/*` no se exportan.
+
+# # Cheque de ida y vuelta
+
+El criterio de salida es:
+
+```text
+export(import(repo)) reproduces every reachable object id of the source repository
+```
+
+Una comprobación práctica de su propio repositorio:
+
+```sh
+etymon git import ../source
+etymon git export ../roundtrip
+git -C ../source rev-list --objects --all | sort > /tmp/source.txt
+git -C ../roundtrip rev-list --objects --all | sort > /tmp/roundtrip.txt
+diff -u /tmp/source.txt /tmp/roundtrip.txt
+```
+
+Los identificadores de objetos deben coincidir. Los identificadores de Etymon no: Etymon utiliza
+BLAKE3 y su propia codificación canónica. El puente conserva los identificadores de Git.
+dentro de las entradas del árbol y confirme los encabezados donde sean necesarios para la exportación.
+
+## JSON
+
+```sh
+etymon git import ../source --json
+etymon git export ../roundtrip --json
+```
+
+El informe tiene `blobs`, `trees`, `commits`, `tags`, `refs`, `skipped` y
+`clean`. `clean` es verdadero cuando no se omitió nada.
+
+# # Errores comunes
+
+- Pasar una URL a `etymon git import`. Clonar primero; el argumento es un camino.
+- Ejecutar el comando fuera de un repositorio de Etymon. Descubre `.etymon/repo`
+  del directorio actual.
+- Clonación en un directorio que ya contiene un archivo llamado `etymon`. Elige
+  un destino explícito: `git clone URL source`.
+- Exportar a un repositorio Git no vacío. El puente se niega a mezclar historias.

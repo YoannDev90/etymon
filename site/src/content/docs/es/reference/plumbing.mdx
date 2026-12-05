@@ -1,0 +1,129 @@
+---
+title: "Comandos de bajo nivel"
+description: "Hash objetos, inspecciónelos, escriba árboles y cree commits sin los comandos del directorio de trabajo."
+---
+
+Los comandos de plomería son la capa pequeña y explícita debajo de `commit` y `status`.
+Son útiles para guiones, para comprender el formato y para crear un
+Comprométete manualmente cuando quieras ver cada paso.
+
+# # Hash un blob
+
+```sh
+etymon hash-object README.md
+etymon hash-object --stdin < README.md
+etymon hash-object README.md --write
+```
+
+Sin `--write`, el comando imprime el identificador y no almacena nada. con
+`--write`, el blob se escribe en el almacén de objetos.
+
+```console
+$ printf 'hello\n' | etymon hash-object --stdin
+8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
+```
+
+El identificador es `BLAKE3(type || varint(length) || payload)`. No es un SHA-1
+o identificador Git SHA-256.
+
+# # Inspeccionar un objeto
+
+```sh
+etymon cat-file <oid>
+etymon cat-file <oid> --type
+etymon cat-file <oid> --size
+etymon cat-file <oid> --pretty
+```
+
+| Modo | Salida |
+| --- | --- |
+| ninguno | la carga útil |
+| `--type` | `blob`, `tree`, `commit` o `tag` |
+| `--size` | longitud de carga útil |
+| `--pretty` | un formulario legible para commits y etiquetas |
+
+`cat-file` verifica el objeto con su identificador antes de imprimirlo. un
+El objeto corrupto es un error, no una decodificación de mejor esfuerzo.
+
+# # Doblar un directorio en un árbol
+
+```sh
+etymon write-tree
+etymon write-tree src
+```
+
+El comando recorre el directorio, escribe un blob para cada archivo, crea subárboles
+de abajo hacia arriba e imprime el identificador del árbol raíz. Respeta los modos de archivo y
+enlaces simbólicos. Se omite un marcador de espacio de trabajo anidado, por lo que un espacio de trabajo dentro de un
+El repositorio no se filtra al árbol de su padre.
+
+```console
+$ etymon write-tree
+4f2a...
+```
+
+# # Crear una commit
+
+```sh
+etymon commit-tree <tree> -m "Message"
+etymon commit-tree <tree> -p <parent> -m "Message"
+etymon commit-tree <tree> -p <parent-a> -p <parent-b> -m "Merge"
+```
+
+`-p/--parent` puede repetirse, en orden. El comando escribe un objeto de commit y
+imprime su identificador. No mueve un árbitro; use `etymon branch` o un normal
+`commit` por eso.
+
+```sh
+tree=$(etymon write-tree)
+commit=$(etymon commit-tree "$tree" -m "Hand-built commit")
+etymon branch hand-built "$commit"
+```
+
+# # Un flujo completo hecho a mano
+
+```sh
+# 1. Write a blob
+blob=$(printf 'hello\n' | etymon hash-object --stdin --write)
+
+# 2. Build a tree by hand is not exposed as a command; use write-tree.
+mkdir -p /tmp/hand
+printf 'hello\n' > /tmp/hand/hello.txt
+tree=$(etymon write-tree /tmp/hand)
+
+# 3. Create the commit
+commit=$(etymon commit-tree "$tree" -m "Add hello")
+
+# 4. Point a branch at it
+etymon branch hand "$commit"
+
+# 5. Inspect
+etymon log hand --limit 1
+etymon cat-file "$commit" --pretty
+```
+
+# # Por qué existe la plomería
+
+Los comandos de alto nivel son convenientes, pero ocultan el modelo de objetos. el
+La capa de plomería hace que el modelo sea visible:
+
+- un blob está contenido, abordado por BLAKE3;
+- un árbol es una lista ordenada de nombres, modos e identificadores;
+- una commit es un árbol, padres, identidades y un mensaje;
+- un árbitro es un nombre para una commit.
+
+Cuando un comando de alto nivel se comporta inesperadamente, `write-tree`, `commit-tree` y
+`cat-file` le permite reproducir el mismo estado un objeto a la vez.
+
+## JSON
+
+Los comandos de plomería no implementan `--json`. Cada uno imprime un identificador o
+una carga útil en la salida estándar, por lo que un script lee esa única línea:
+
+```sh
+tree=$(etymon write-tree)
+commit=$(etymon commit-tree "$tree" -m "Hand-built commit")
+```
+
+Consulte [Salida JSON](/etymon/es/reference/json/) para conocer los comandos que devuelven un
+sobre.

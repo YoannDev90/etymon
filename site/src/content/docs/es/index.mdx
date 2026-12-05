@@ -1,0 +1,65 @@
+---
+title: "¿Qué es etymon?"
+description: "Un sistema de control de versiones que comprende el código, creado para humanos y muchos agentes paralelos."
+---
+
+etymon es un sistema de control de versiones que almacena el historial como contenido dirigido
+objetos, registra el estado duradero en un registro de operaciones replicado y crea un
+índice semántico sobre el código que almacena. Está diseñado para repositorios que son
+lo suficientemente grande como para que "revisar todo y grep" deje de ser una estrategia, y por
+flujos de trabajo donde varios agentes se hacen commit al mismo tiempo.
+
+Los dos binarios son:
+
+| Binario | Propósito |
+| --- | --- |
+| `etymon` | El cliente de línea de comandos. Todo lo que ejecuta una persona o un agente. |
+| `etyemond` | El daemon local. Es propietario del bloqueo del repositorio, supervisa el árbol de trabajo y presta servicios a escritores simultáneos. |
+
+# # ¿Qué lo hace diferente?
+
+- **Los objetos son canónicos.** Un valor lógico tiene exactamente un byte
+representación. Un decodificador rechaza cualquier otra cosa.
+- **El registro es la verdad duradera.** Las referencias son una proyección del registro de operaciones.
+no es una base de datos mutable separada.
+- **Un espacio de trabajo es un valor.** Un espacio de trabajo es un directorio, una commit base y un
+superposición. Varios espacios de trabajo pueden compartir un repositorio sin copiarlo.
+- **El índice entiende el código.** Los archivos, módulos, símbolos, imports y llamadas son
+extraído por blob y consultado en la revisión que solicita.
+- **Git es un puente, no el formato.** `etymon git import` y `etymon git
+export` mueve el historial dentro y fuera sin convertir a Git en el modelo en disco.
+
+# # Un recorrido de cinco minutos
+
+```sh
+# Create a repository
+mkdir demo && cd demo
+etymon init
+
+# Write a file and commit it
+printf 'pub fn greet() {}\n' > lib.rs
+etymon status
+etymon commit -m "Add greet"
+
+# Look at the history
+etymon log --limit 5
+
+# Ask what the code contains
+etymon symbols lib.rs
+etymon map HEAD --json
+
+# Render a searchable map
+etymon map HEAD --html map.html
+xdg-open map.html
+```
+
+# # Adónde ir a continuación
+
+- Nuevo en la herramienta: [Instalar](/etymon/es/start/install/) y
+[Tu primer repositorio](/etymon/es/start/first-repository/).
+- Quiere el modelo: [Objetos e identidad](/etymon/es/concepts/objects/) y
+[El registro de operaciones](/etymon/es/concepts/log/).
+- Quiere navegar por una base de código grande: [Lea el mapa del código](/etymon/es/guides/code-map/)
+y [Buscar y navegar por el mapa](/etymon/es/guides/map-search/).
+- Procedente de Git: [Importar y exportar Git](/etymon/es/guides/git/).
+- Contribuyendo: [Construir y probar](/etymon/es/contributing/build-test/).

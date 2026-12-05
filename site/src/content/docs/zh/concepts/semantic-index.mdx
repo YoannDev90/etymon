@@ -1,0 +1,156 @@
+---
+title: "语义索引"
+description: "etymon 如何提取符号、导入和调用、按 blob 缓存它们以及回答影响问题。"
+---
+
+仓库不需要语义索引来存储历史记录。
+ 语言没有提取器或解析失败的文件仍会提交、合并并检查 
+out。提取购买了说“此函数已移动”而不是“这些
+行已更改”的能力。
+
+## 什么是符号
+
+在 blob 中找到的声明，及其跨越的行和指纹：
+
+```text
+struct    Parser        1-3
+impl      Parser        5-9
+method    Parser::new   6-8
+function  walk         11-13
+```
+
+名称由封闭类型，特征或模块限定，所以 `Parser::new` 和 
+a 免费的 `new` 是分开的。
+
+# # 语言
+
+每种语言都与树保姆一起阅读。语法传送 `tags.scm` 查询，
+ 为其声明命名；`etymon-semantic` 运行该查询，然后遍历树进行 
+ 调用和导入。Rust 保持了手写的细化，因为 `impl` 范围是 
+ 语言的一部分。
+
+内置语法涵盖 Rust、Python、JavaScript、TypeScript、Go、Java、C、
+C、C#、Ruby、PHP、Bash、Lua、Swift、Scala、Zig、Elixir、Haskell、Dart、Kotlin、
+Agda、Julia、OCaml 和 Verilog/SystemVerilog。CSS、ERB/EJS、HTML、JSDoc、JSON 和 
+Regex 被解析和缓存，但不产生符号：它们具有规则、元素或 
+ 键，而不是声明。列表之外的 
+
+语法需要一个 `Language` 值，而不是新的提取器：名称、
+ 扩展、语法函数以及可选的 `TAGS_QUERY` 和回退
+声明。`for_path` 然后通过扩展名选择它。
+
+# # 节点令牌的指纹
+
+A 哈希，注释已删除且布局无关。以下是 
+ 的两件事：
+
+- 空格和注释不算在内，因此重新格式化不会报告任何内容；
+ - 符号自己的名称不算在内，因此重命名保留其指纹，并且 is
+ 报告为重命名，而不是删除加添加。
+
+A 正文编辑更改指纹。这就是草图的用途。
+
+# # 草图
+
+Eeach 符号携带其主体的最小令牌哈希：
+ 十六个值的 bottom-k 草图。比较两个草图估计其 
+ 令牌集的 Jaccard 相似度，而不存储集合。低于百分之六十的相似度，或低于 
+ 八个不同的标记，两个符号不配对：小符号偶然类似于其他 
+。
+
+# # 缓存
+
+提取存储在：
+
+```text
+.etymon/semantic/<language>-v<version>/<oid>
+```
+
+关键是 blob 标识符。该语言将字节读取分为两种方式，
+ 提取器版本意味着语法升级无法重用旧答案。A
+changed 文件是不同的 blob，因此它是不同的密钥；旧条目不是 
+ 陈旧的，它只是另一个条目。
+
+树摘要通过 
+`etymon_repo::TreeCache` 缓存在 `.etymon/trees-v<version>/<oid>` 下：每个文件的路径、blob 和模式，由树 
+ 标识符键入。共享子树是从其摘要中读取的，而不是再次走
+。两个缓存都是缓存：丢失或损坏的缓存会花费一次树遍历，而不会出现 
+ 错误。
+
+E 提取是针对每个 blob 的，并且是纯的。任何需要其他文件（导入、
+ 模块路径）的操作都会在 CLI 中查询时发生。每个 blob 缓存绝不能保存依赖于它未读取的文件的 
+ 答案。
+
+# # 比较两个修订版本
+
+```sh
+etymon semantic-diff <old> <new>
+```
+
+该命令提取两个树的每个受支持的文件，然后在 
+ 三个通道中对符号进行配对：
+
+1。**通过指纹**，文件更改后唯一能幸存的准确信号；
+2。**按种类、路径和名称**，将更改的主体转换为修改；
+3。**通过相似性**，无论剩下什么，识别移动和更改的符号
+的唯一方法。
+
+```text
+moved     function walk      src/lib.rs → src/walk.rs (81% similar)
+modified  function render    src/lib.rs
+added     module walk        src/lib.rs
+```
+
+相似性对首先分配最好，因此访问顺序永远不会决定答案。
+Kind 是故意的第二个键的一部分：`pub mod walk;`和`fn walk`共享 a
+name，并将它们配对会将声明报告为函数的修改。
+
+# # 当被调用者解析为同一文件中声明的符号时，会记录调用图
+
+A 调用：
+`self.method()`到封闭的 impl，逐字`Type::method`和裸`name`
+ 首先到封闭的 impl，然后到顶层。通过变量的 
+
+A 调用被删除。提取器无法判断 
+ 变量持有什么类型，错误的边比没有边更糟糕。文件 
+ 无法解析的裸名称保留为候选名称，并且仓库传递会再次尝试通过 
+ 文件的 `use` 声明。这就是提取内容保留在每个 blob 中的原因：一个 blob
+ 无法看到另一个 blob。
+
+E 每个文件都会被赋予它代表的模块（`src/lib.rs` 是 `crate`，
+`src/parse.rs` 是 `crate::parse`），并且每个符号都在 
+`module::name` 下进行索引。文件中的候选 `tokenize` 表示 `use crate::tokenize;`
+ 成为 crate 根的 `tokenize` 的边。遵循 `self::`、`super::` 和 
+ 别名；glob 不是。
+
+有两个限制很重要：
+
+- 在宏内编写的调用是不可见的（`format!`、`println!`、`vec!`）；
+- 通过特征对象或动态分派方法的调用不会解析，除非语法命名类型。因此，
+
+空影响意味着“此仓库的提取器无法解析任何内容”。跟随”，
+不是“无”。
+
+## 测试文件
+
+测试文件不是符号索引的一部分：`module_of`跳过`tests/`。call
+graph 仍然会读取它们，模块名称为 `test::<path>`，并且导入的第一个 
+ 段是尝试为 `crate::` 的包名称。这就是更改到达其
+测试的方式。
+
+# # 查询
+
+```sh
+etymon symbols src/lib.rs
+etymon callers parse
+etymon impact parse
+etymon map HEAD --json
+etymon map HEAD --around parse --depth 3 --direction callers
+etymon map --changed <old> <new>
+etymon conflicts main feature
+```
+
+`callers` 列出直接调用者。`impact` 遍历调用图并列出更改可能到达的每个 
+ 符号（首先是最近的符号），标记测试。`map` 导出 
+ 整个图或重点邻域。`conflicts` 使用相同的符号模型将两个分支
+对相同符号进行的比较。

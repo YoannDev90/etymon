@@ -1,0 +1,165 @@
+---
+title: "Objets et identité"
+description: "Comment l'étymon nomme les blobs, les arbres, les commits, les balises et les modifications, et pourquoi l'encodage est canonique."
+---
+
+Tout ce qui est durable dans Etymon est un objet. Un objet a un type, une charge utile et un
+identifiant calculé à partir des deux. Le magasin d'objets est adressé par contenu : l'écriture du
+le même objet deux fois est la même écriture.
+
+# # Identité
+
+```text
+oid = BLAKE3(type || varint(payload_len) || payload)
+```
+
+`type` est un octet :
+
+| Valeur | Tapez |
+| --- | --- |
+| 0 | enveloppe de stockage réservée |
+| 1 | goutte |
+| 2 | arbre |
+| 3 | commettre |
+| 4 | étiquette |
+
+Le type et la longueur de la charge utile font partie du hachage, donc un blob et un arbre avec
+les octets identiques ne peuvent pas entrer en collision. L'identifiant est affiché sous forme de 64 hexadécimaux minuscules
+personnages. Les interfaces peuvent le tronquer à 16 caractères, mais la valeur complète est
+l'identité.
+
+Le hachage est BLAKE3. Il est enregistré dans l'en-tête du dépôt ; le changer est un
+changement de format, jamais de changement silencieux.
+
+# # Encodage canonique
+
+Une valeur logique a exactement un octet de représentation. Un décodeur rejette
+autre chose. Il n'y a pas de cartes à moins qu'elles ne soient triées, pas de virgule flottante et
+pas de formatage dépendant des paramètres régionaux. C'est pourquoi un vecteur doré peut être enregistré et
+examiné comme source.
+
+# # Goutte
+
+Une charge utile blob correspond au contenu du fichier octet par octet. Pas de conversion de nouvelle ligne, non
+normalisation, aucune estimation d'encodage. Un lien symbolique est un blob dont la charge utile est la cible
+chemin.
+
+# # Arbre
+
+Une charge utile d'arborescence est une séquence d'entrées :
+
+```text
+entry = mode name NUL oid
+```
+
+| Mode | Signification |
+| --- | --- |
+| 0 | fichier régulier, `0644` |
+| 1 | exécutable, `0755` |
+| 2 | lien symbolique |
+| 3 | gitlink (sous-module) |
+| 4 | répertoire (sous-arbre) |
+
+Les entrées sont triées par nom sous forme d'octets non signés. Les noms sont uniques et peuvent ne pas l'être
+vide, `.`, `..` ou contient `/` ou NUL. Un arbre sans entrée est valide et est
+la racine d'un dépôt vide.
+
+Les modes 5 à 255 sont réservés et rejetés. Une entrée en mode 4 pointe vers un arbre ;
+tous les autres modes pointent vers un blob. Un décodeur ne peut pas vérifier cela sans une recherche,
+c'est ce que fait `fsck`.
+
+# # Commettre
+
+Un commit est un bloc d'en-tête et un corps :
+
+```text
+tree: <oid>
+parent: <oid>
+parent: <oid>
+author: Ada <ada@example.com> 1795000000 +0100
+committer: Ada <ada@example.com> 1795000000 +0100
+
+The message, verbatim.
+```
+
+`tree`, `author` et `committer` sont requis. `parent` peut se répéter, dans l'ordre. Un
+commit sans parent est une racine. Les en-têtes inconnus sont conservés dans leur original
+ordre et réémis inchangé. C'est ce qui rend l'aller-retour Git exact et
+permet aux métadonnées de croître sans changement de format.
+
+# # Étiqueter
+
+Une balise nomme un autre objet :
+
+```text
+object: <oid>
+type: blob | tree | commit | tag
+tag: v0.2.0
+tagger: Ada <ada@example.com> 1795000000 +0100
+
+Release notes.
+```
+
+Une balise annotée est un objet à part entière. Une balise légère n’est qu’une réf.
+
+# # Changement
+
+Un changement est l'unité à partir de laquelle un commit est scellé. Il porte un généré par le client
+UUIDv7, une base, les objets de superposition et de conflit. L'identifiant de changement réside dans
+le journal des opérations, pas dans les octets de validation, donc les validations restent pures et réimportées
+dédoublonner.
+
+Un commit est scellé uniquement à partir d’une arborescence propre. Chaque commit dans le graphe est donc
+vérifiables, exportables et fusionnables tels quels.
+
+# # Enveloppes de stockage
+
+Le format 1 stocke exactement les octets hachés :
+
+```text
+raw = type || varint(payload_len) || payload
+```
+
+Les formats 2 et 3 peuvent stocker le même objet dans une enveloppe compressée :
+
+```text
+stored = 00 44 5a 01 || varint(len(raw)) || zstd_frame(raw)
+```
+
+Le premier `00` n'est pas un type d'objet valide, donc un fichier brut ne peut jamais être confondu
+pour un compressé. La compression est un détail de stockage ; l'identifiant est toujours
+calculé sur `raw`. Un écrivain stocke l'enveloppe uniquement lorsqu'elle est strictement
+plus petit que les octets bruts ; les objets inférieurs à 256 octets restent bruts.
+
+Le format 3 peut également utiliser un dictionnaire zstd de `.etymon/dicts/<id>.dict`. Le
+Le fichier `dicts/current` nomme le dictionnaire utilisé pour les nouvelles images. Un cadre dont
+le dictionnaire n'est pas disponible est une erreur, pas une supposition.
+
+# # Blobs fragmentés
+
+Un blob au format 3 de 1 Mio ou plus peut être stocké sous forme de manifeste :
+
+```text
+stored = 00 43 4b 01 || varint(total_len) || varint(count)
+         || count * (32-byte chunk_oid || varint(chunk_len))
+```
+
+Les morceaux sont des objets blob ordinaires. Le lecteur vérifie chaque morceau par rapport à son
+identifiant, vérifie la longueur déclarée, concatène dans l'ordre manifeste, vérifie
+le total et vérifie l'identifiant externe. Les limites sont définies par le contenu
+FastCDC : minimum 64 Ko, objectif 256 Ko, maximum 1 Mio. La table d'engrenages est
+déterministe, donc les mêmes octets produisent les mêmes limites partout.
+
+# # Ce que `fsck` vérifie
+
+`etymon fsck` vérifie :
+
+- chaque fichier objet hache son identifiant et décode canoniquement ;
+- chaque entrée d'arbre pointe vers le bon type d'objet ;
+- chaque parent de commit existe et est un commit ;
+- chaque référence, changement et reflog point d'entrée sur quelque chose qui existe ;
+- Les manifestes de morceaux sont complets et leurs morceaux sont présents.
+
+Il signale également les objets qui ne sont ni ref, reflog, branche prête, modification, espace de travail ou
+l'époque atteint. Ce sont des choses en suspens, pas corrompues. `etymon gc --dry-run` répertorie ce qui
+une collection serait supprimée.

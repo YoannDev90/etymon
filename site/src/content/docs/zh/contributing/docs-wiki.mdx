@@ -1,0 +1,264 @@
+---
+title: "文档和 wiki"
+description: "编辑 MDX 源代码、构建网站并同步 GitHub wiki，而无需伪造事实。"
+---
+
+该文档有一个真实来源：
+`site/src/content/docs/` 下的 MDX 文件。该网站是由它们构建的，GitHub wiki 是由它们生成的。wiki 是一个发布目标，而不是第二个地方要
+写。
+
+## 布局
+
+```text
+site/
+  astro.config.mjs        Starlight 配置、语言列表、站点 URL
+  src/nav.mjs             侧边栏分组及其翻译
+  package.json            build、wiki:export、wiki:import、wiki:publish
+  src/content/docs/       源文件：英语位于根目录
+    index.mdx
+    start/
+    concepts/
+    guides/
+    reference/
+    contributing/
+    fr/ es/ zh/           翻译副本，slug 相同
+  src/styles/custom.css
+  scripts/
+    wiki-lib.mjs          shared frontmatter and page-name helpers
+    wiki-export.mjs       MDX -> wiki Markdown
+    wiki-import.mjs       wiki Markdown -> MDX
+    publish-wiki.sh       clone, copy, commit, push
+  wiki/                   generated wiki pages, checked in
+```
+
+## 写一个页面
+
+每个页面都以 frontmatter:
+
+```mdx
+---
+title: Read the code map
+description: Export modules, files, symbols, imports and calls for one revision.
+---
+
+The body starts here.
+```
+
+`title` 成为页面标题和 wiki 页面名称。`description`
+成为元描述和侧边栏摘要。引用
+包含冒号的描述：
+
+```yaml
+description: "Use the map: search, filters and details."
+```
+
+，其中`slug`是`src/content/docs/`下不带扩展名的路径：
+`guides/code-map.mdx`是`guides/code-map`。`index.mdx` 是主页。
+
+# # 添加页面
+
+1. 在正确的目录中创建 MDX 文件。
+2. 将其添加到 `site/src/nav.mjs` 的 `GROUPS` 数组，并补全 `translations`：
+
+```js
+{ label: 'Search and navigate the map',
+  translations: { fr: 'Rechercher et naviguer dans la carte',
+                  es: 'Buscar y navegar por el mapa',
+                  zh: '搜索和导航代码图' },
+  slug: 'guides/map-search' },
+```
+
+3. 运行构建：
+
+```sh
+npm --prefix site run build
+```
+
+4. 重新生成 wiki，并提交两者：
+
+```sh
+npm --prefix site run wiki:export
+git add site/src/content/docs site/wiki site/src/nav.mjs
+```
+
+缺少侧边栏 slug 是构建错误，而不是警告。这是故意的：从侧边栏无法访问的页面，
+没有人会找到。
+
+# # 构建站点
+
+```sh
+npm --prefix site install
+npm --prefix site run build
+npm --prefix site run preview
+```
+
+`build`写入`site/dist/`。`preview` 在本地提供该目录。`dev`启动
+用于写入的热重载服务器。
+
+站点 URL 配置为：
+
+```js
+site: 'https://YoannDev90.github.io',
+base: '/etymon',
+```
+
+每个内部链接显式使用基础：
+
+```md
+[Read the code map](/etymon/zh/guides/code-map/)
+```
+
+这就是使相同内容在`YoannDev90.github.io/etymon/`上工作的原因
+ 稍后在自定义域下。
+
+# # 发布站点
+
+`.github/workflows/pages.yml` 构建 `site/` 并将 `site/dist/` 部署到 GitHub`site/dist/` 每次推送到触及的 `main` 时`site/`.
+
+第一次，在仓库设置中启用页面并选择 **GitHub
+Actions** 作为源。该工作流程需要`pages: write`和`id-token: write`；
+均在文件中声明。
+
+发布的 URL 为：
+
+```text
+https://YoannDev90.github.io/etymon/
+```
+
+# # 生成 wiki
+
+```sh
+npm --prefix site run wiki:export
+```
+
+导出：
+
+- 读取每个 MDX 文件及其前文；
+- 从标题中导出 wiki 页面名称（`What is etymon?`变为
+ `What-is-etymon`，`index.mdx`变为`Home`）；
+- 将`/etymon/<slug>/`链接转换为 wiki 页面链接;
+- 写入`site/wiki/<Page-Name>.md`;
+- 写入`_Sidebar.md`和`_Footer.md`;
+- 向每个页面添加隐藏的`<!-- etymon-source: <slug>.mdx -->`标记。
+
+标记是导入如何知道 wiki 页面属于哪个 MDX 文件 to.
+
+# # 发布 wiki
+
+wiki 是一个单独的 Git 仓库：
+
+```text
+https://github.com/YoannDev90/etymon.wiki.git
+```
+
+仅在启用 wiki 且至少存在一个页面后才存在。在 **Settings → Features → Wikis** 下启用 
+，或使用 API：
+
+```sh
+gh api -X PATCH repos/YoannDev90/etymon -F has_wiki=true
+```
+
+在 Web UI 中创建一个页面，以便 GitHub 初始化仓库，然后：
+
+```sh
+npm --prefix site run wiki:publish
+```
+
+该脚本导出页面，将 wiki 克隆到临时目录中，复制
+`site/wiki/*.md`，提交并推送。它使用环境 Git 凭据。设置
+`ETYMON_WIKI_REMOTE`以使用不同的遥控器，或设置`ETYMON_REPO`以更改用于构建默认 URL 的
+`owner/repo`。
+
+## 导入在 wiki 上进行的编辑
+
+A wiki 编辑有时对于拼写错误或屏幕截图更快。导入将其
+带回 MDX：
+
+```sh
+git clone https://github.com/YoannDev90/etymon.wiki.git /tmp/etymon-wiki
+cp /tmp/etymon-wiki/*.md site/wiki/
+npm --prefix site run wiki:import
+```
+
+导入：
+
+- 读取`site/wiki/*.md`;
+- 查找`<!-- etymon-source: ... -->`标记;
+- 剥离生成的页眉和页脚;
+- 将 wiki 页面链接转换回`/etymon/<slug>/`;
+- 替换匹配的 MDX 文件的主体，保留其前面的内容。
+
+查看差异。导入不会更改标题、侧边栏条目或 
+ 没有标记的页面。
+
+# # 冲突规则
+
+不要同时在两个位置编辑同一页面。
+
+安全顺序是：
+
+1。导入任何 wiki 编辑；
+2。编辑 MDX;
+3。导出并发布 wiki。
+
+如果双方都发生更改，则导入会使用 wiki 正文覆盖 MDX 正文。
+ 是有意为之的：wiki 是进行快速编辑的地方，而 MDX 是保存 
+ 的地方。如果 wiki 编辑错误，请使用 `git checkout -- site/src` 丢弃它。
+
+# # wiki 不能携带的内容 
+
+- MDX 组件和导入：源不使用任何内容，导出不会翻译它们。
+- `title` 之外的 Starlight 特定 frontmatter 和`description`.
+- 站点的搜索索引、主题和导航：wiki 有自己的侧边栏。
+- MDX 文件之间的相对链接：使用 `/etymon/<slug>/`，以便导出可以 
+ 转换它们。
+
+# # wiki 添加的内容
+
+- 与
+- 无需签出即可进行编辑。
+- 相同内容的第二个 URL。
+
+权衡是 wiki 不由 CI 审核。MDX 版本是。保持
+来源的权威性，并将 wiki 视为镜像。
+
+## 清单
+
+```sh
+npm --prefix site run build
+npm --prefix site run wiki:export
+git status --short site
+git add site/src/content/docs site/wiki site/astro.config.mjs
+git commit -m "docs: ..."
+git push
+npm --prefix site run wiki:publish
+```
+
+如果 `wiki:publish` 无法克隆，则 wiki 未启用或没有首页。
+启用它，创建页面，然后再次运行命令。
+
+# # 翻译
+
+英语是默认语言，位于 `src/content/docs/` 的根目录。法语、西班牙语和中文位于
+`fr/`、`es/`、`zh/`，使用相同的 slug。Starlight 在 `/etymon/fr/`、
+`/etymon/es/` 和 `/etymon/zh/` 提供这些页面。
+
+在 `site/astro.config.mjs` 中声明语言：
+
+```js
+locales: {
+  root: { label: 'English', lang: 'en' },
+  fr: { label: 'Français', lang: 'fr' },
+  es: { label: 'Español', lang: 'es' },
+  zh: { label: '中文', lang: 'zh-CN' },
+},
+```
+
+每个翻译页面有自己的 frontmatter，内部链接带有语言前缀：
+
+```md
+[阅读代码图](/etymon/zh/guides/code-map/)
+```
+
+侧边栏标签位于 `site/src/nav.mjs`；每个分组和条目都有 `translations` 映射。
+wiki 导出只读取英文根目录，因此 wiki 保持单语言镜像，翻译由站点承载。

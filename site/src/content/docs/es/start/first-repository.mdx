@@ -1,0 +1,167 @@
+---
+title: "Tu primer repositorio"
+description: "Cree un repositorio, confirme un archivo, inspeccione el registro y abra un espacio de trabajo."
+---
+
+Esta página es una primera sesión completa. Cada comando se ejecuta desde el directorio.
+que contiene los archivos que desea rastrear.
+
+# # Crea el repositorio
+
+```sh
+mkdir hello-etymon
+cd hello-etymon
+etymon init
+```
+
+`init` escribe `.etymon/` con un encabezado de repositorio, un almacén de objetos vacío y un
+inicial `HEAD`. No crea un compromiso.
+
+```console
+$ ls -la .etymon
+HEAD
+objects/
+repo
+```
+
+`HEAD` es una referencia simbólica. Hasta el primer compromiso apunta a la rama.
+nombre `main`, que aún no tiene objeto.
+
+# # Escribe algo
+
+```sh
+cat > lib.rs <<'RS'
+pub fn add(left: u64, right: u64) -> u64 {
+    left + right
+}
+
+pub fn double(value: u64) -> u64 {
+    add(value, value)
+}
+RS
+```
+
+`status` compara el directorio de trabajo con la sugerencia de rama. En un nuevo repositorio
+la sugerencia está vacía, por lo que cada archivo es nuevo:
+
+```console
+$ etymon status
+A lib.rs
+```
+
+# # Comprometerse
+
+```sh
+etymon commit -m "Add add and double"
+```
+
+Una commit es una entrada de registro que contiene `change.created`, `change.sealed` y
+`ref.updated`. El compromiso y el movimiento del árbitro que lo publica no pueden estar en desacuerdo.
+
+```console
+$ etymon log --limit 1
+commit 2f3a...
+Author: you <you@example.com> 1760000000 +0000
+
+    Add add and double
+```
+
+El identificador es BLAKE3 sobre los bytes de commit canónicos. No es un SHA-1 o
+Identificador Git SHA-256. El puente Git mantiene el identificador Git original cuando
+Historial de imports.
+
+# # Cambiar un archivo
+
+```sh
+cat >> lib.rs <<'RS'
+
+pub fn triple(value: u64) -> u64 {
+    add(double(value), value)
+}
+RS
+etymon status
+etymon commit -m "Add triple"
+```
+
+`status` muestra la ruta modificada. Una segunda commit que toca un archivo.
+reescribe un archivo y reutiliza cada subárbol sin cambios por identificador.
+
+# # Leer el registro
+
+```sh
+etymon log
+etymon log --limit 2
+etymon log --json
+```
+
+`log` aleja a los padres de `HEAD` de forma predeterminada. `--limit 0` significa sin límite, lo cual es
+también el predeterminado. `--json` emite la envolvente versionada descrita en
+[Salida JSON](/etymon/es/reference/json/).
+
+# # Crea una rama
+
+```sh
+etymon branch feature
+etymon branch
+```
+
+`branch feature` comienza en el compromiso que sigue a `HEAD`. Es idempotente: preguntar
+nuevamente para el mismo objetivo tiene éxito, se rechaza pedir un objetivo diferente
+en lugar de mover silenciosamente al árbitro.
+
+# # Abrir un espacio de trabajo
+
+`checkout` escribe una commit en un directorio. El objetivo debe estar ausente o vacío.
+
+```sh
+mkdir ../hello-feature
+etymon checkout feature ../hello-feature
+cd ../hello-feature
+etymon status
+```
+
+El nuevo directorio lleva un marcador de espacio de trabajo. `commit` desde su interior registra un
+superposición, lo dobla sobre la base, sella el compromiso y avanza la rama. el
+El espacio de trabajo vuelve a estar limpio después de la commit.
+
+```sh
+cat > notes.md <<'MD'
+# Notes
+MD
+etymon commit -m "Add notes"
+etymon log --limit 1
+```
+
+# # Pregunta al código qué contiene
+
+```sh
+etymon symbols lib.rs
+etymon callers add
+etymon impact add
+etymon map HEAD --json > map.json
+etymon map HEAD --html map.html
+xdg-open map.html
+```
+
+`symbols` lee un archivo. `callers` y `impact` leen el grafo en una revisión.
+`map` exporta el grafo completo; `--html` escribe una página independiente con búsqueda,
+filtros y un panel de detalles.
+
+# # Verificar el repositorio
+
+```sh
+etymon fsck
+```
+
+`fsck` verifica cada objeto, referencia y cambio, e informa sobre objetos inalcanzables.
+Un objeto inalcanzable no es corrupción: es un objeto que no puede ref, reflog,
+rama lista, cambio, espacio de trabajo o alcances de época. Muestra `etymon gc --dry-run`
+lo que una colección eliminaría.
+
+# # Adónde ir a continuación
+
+- [Flujo de trabajo diario](/etymon/es/start/everyday-workflow/) para ramas, revisión y
+integración.
+- [Objetos e identidad](/etymon/es/concepts/objects/) para el modelo detrás del
+identificadores.
+- [Lea el mapa del código](/etymon/es/guides/code-map/) para conocer el formato del grafo.

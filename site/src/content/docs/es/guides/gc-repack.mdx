@@ -1,0 +1,144 @@
+---
+title: "Recolección de basura y reempaquetado"
+description: "Elimine objetos a los que no llegue la raíz, fije raíces con épocas y reescriba objetos con el formato actual."
+---
+
+`etymon gc` elimina los objetos a los que no llega la raíz. `etymon gc --dry-run` calcula el
+mismo plan y lo informa sin tocar el almacén de objetos.
+
+# # Raíces
+
+El recopilador mantiene todo accesible desde:
+
+- cada referencia en el registro, incluidas las etiquetas;
+- `HEAD`, simbólico o independiente;
+- tanto el valor antiguo como el nuevo de cada entrada de reflog;
+- cada commit nombrada en `.etymon/ready` y el consejo actual de una rama lista
+  que se movió después de la aprobación;
+- cada base de cambio y commit sellada en el registro;
+- cada commit base del espacio de trabajo y cada blob en una superposición del espacio de trabajo;
+- todos los objetos nombrados por una entrada todavía están en cola en la bandeja de salida sin conexión;
+- cada raíz registrada en una época de GC activa.
+
+Una commit llega a su árbol y a sus padres, un árbol llega a sus entradas y una etiqueta
+alcanza su objetivo. Una raíz o un hijo faltantes es un error. La colección nunca trata
+una raíz ilegible como motivo para eliminar más objetos.
+
+# # Planifica primero
+
+```sh
+etymon gc --dry-run
+etymon gc --dry-run --limit 50
+etymon gc --dry-run --json
+```
+
+Un ensayo imprime una línea `would remove <oid>` por objeto inalcanzable y una
+resumen. Se necesitan los mismos guardias que una carrera real, porque un plan calculado contra un
+Mover troncos no es un plan.
+
+# # Recoger
+
+```sh
+etymon daemon --stop       # collection refuses while a daemon serves the repository
+etymon gc
+etymon gc --limit 100
+etymon gc --json
+```
+
+La recolección toma exclusivamente el guarda de recolección (`.etymon/gc.lock`) y el registro
+bloqueo del escritor. Los escritores comparten la guardia de la colección mientras construyen objetos y
+agregue la entrada que los nombra. Si otro escritor tiene el registro, `etymon gc`
+se detiene en `another writer holds the log`; no espera.
+
+# # Épocas
+
+Una época de colección es una instantánea duradera de raíces que deben sobrevivir:
+
+```sh
+etymon gc epoch open
+etymon gc epoch list
+etymon gc epoch close <id>
+```
+
+`epoch open` toma la protección de la colección compartida, captura las raíces del repositorio,
+escribe el blob, el árbol y la commit del conjunto raíz, y agrega la actualización de referencia que
+activa la época. Imprime la identificación de la época, su commit y el número de raíces.
+
+La referencia de época es:
+
+```text
+refs/etymon/gc/<32-hex-id>
+```
+
+Apunta a una commit con un archivo, `roots`, que contiene un bloque de encabezado
+(`roots: 1`, `epoch`, `created`) y una identificación de objeto por línea en orden. el
+El compromiso y el árbol hacen que el blob de conjunto raíz sea accesible, por lo que la época es ordinaria.
+grafo de objetos.
+
+`epoch close <id>` agrega un `ref.updated` que elimina la referencia de época. la actualizacion
+lleva el valor anterior, por lo que se rechaza un cierre obsoleto. El cierre detiene la época.
+fijando sus raíces adicionales, pero la commit de época permanece accesible desde el reflog
+hasta que el tronco esté compactado.
+
+Las raíces de una época activa se agregan a las raíces de la colección. Una época mal formada, una
+época cuyo ID de referencia no coincide con su blob, o que falta una raíz de época es un error;
+La colección nunca adivina. `etymon gc` informa el número de épocas activas antes
+su plan.
+
+# # Reempacar
+
+`etymon repack` recomprime cada objeto con el formato y diccionario actuales.
+
+```sh
+etymon repack --dry-run
+etymon repack --progress
+etymon repack --prune
+```
+
+`--dry-run` informa lo que se reescribiría sin cambiar ningún objeto.
+`--progress` imprime el progreso en stderr. `--prune` ejecuta el mismo barrido de accesibilidad
+como `gc` después de reescribir, que es como quedan los fragmentos dejados por un formato o fragmentación
+se recogen los cambios.
+
+# # Diccionario
+
+El formato 3 se puede comprimir con un diccionario zstd almacenado en `.etymon/dicts/`.
+
+```sh
+etymon dictionary --train
+etymon dictionary --train --size 32768 --apply
+etymon dictionary --apply
+etymon dictionary --prune
+````--train` toma muestras de objetos existentes con un ritmo determinista y escribe uno nuevo.
+diccionario y señala `current` hacia él. `--apply` ejecuta `repack` del mismo modo
+comando, que es el orden útil: un diccionario entrenado a partir de una tienda existente
+sólo ayuda después de que esos objetos se reescriben. `--prune` elimina archivos de diccionario
+que no tengan nombres de marcos de objetos y que no sean actuales.
+
+El codificador prueba el marco con y sin el diccionario actual y mantiene
+el más pequeño, por lo que un diccionario nunca agranda un archivo objeto. Un marco cuyo
+La identificación del diccionario no está disponible es un error, no una suposición. Un repositorio de formato 2 no
+no cargar diccionarios.
+
+# # Mantenimiento recomendado
+
+```sh
+# Monthly, with no daemon
+etymon daemon --stop
+etymon gc --dry-run
+etymon gc
+etymon repack --progress
+etymon fsck
+```
+
+`fsck` utiliza el mismo conjunto de raíces que el recopilador, por lo que un objeto que sobrevive
+La colección no se informa como colgante.
+
+# # Reglas de seguridad
+
+- Nunca ejecute `gc` mientras un daemon esté sirviendo al repositorio.
+- Mantenga una época activa para cualquier objeto que deba sobrevivir pero que no sea accesible desde
+  una referencia, un reflog, un cambio, un espacio de trabajo o la bandeja de salida.
+- Utilice `--dry-run` primero en un repositorio desconocido.
+- Una copia de seguridad no es una raíz de colección. Haga una copia de seguridad antes de una colección grande si el
+  El repositorio no tiene otra copia.

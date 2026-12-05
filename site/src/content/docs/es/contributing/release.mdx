@@ -1,0 +1,116 @@
+---
+title: "Proceso de publicación"
+description: "Cambie la versión, actualice el registro de cambios, etiquete y deje que el flujo de trabajo publique el archivo."
+---
+
+Los lanzamientos se cortan de una etiqueta. La etiqueta es el lanzamiento: el flujo de trabajo crea, prueba,
+empaqueta y publica, por lo que no hay un paso de carga por separado.
+
+# # Versionado
+
+Las herramientas de línea de comandos utilizan versiones semánticas. El encabezado del repositorio mantiene su
+Versión de formato propia, independiente de la versión del paquete.
+
+- una versión de parche corrige el comportamiento sin cambiar el formato o la CLI;
+- una versión menor agrega comandos, indicadores o campos de salida de forma compatible;
+- una versión importante cambia el formato, el esquema JSON o elimina un comando.
+
+El esquema JSON tiene su propio número entero (`schema: 1`). Un cambio que elimina o
+cambiar el nombre de un campo es un cambio de esquema, incluso cuando la versión del paquete es menor.
+
+# # Antes de la etiqueta
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+npm --prefix site run build
+```
+
+Entonces:
+
+1. Mueva la sección `[Unreleased]` de `CHANGELOG.md` a la nueva versión y
+   fecha.
+2. Cambie `version` a `Cargo.toml` para el espacio de trabajo y los dos binarios.
+3. Actualice cualquier versión en el sitio o en el archivo README que nombre la versión actual.
+4. Confirme con un mensaje que nombre la versión.
+5. Etiqueta el compromiso:
+
+```sh
+git tag -a v0.2.0 -m "etymon 0.2.0"
+git push origin main
+git push origin v0.2.0
+```
+
+Una etiqueta de prelanzamiento que contiene `-rc.`, `-beta.` o `-alpha.` se publica como
+Prelanzamiento de GitHub. El mismo flujo de trabajo lo construye.
+
+# # Qué hace el flujo de trabajo
+
+`.github/workflows/release.yml` se ejecuta en `push` de una etiqueta que coincide con `v*`:
+
+1. revisa la etiqueta;
+2. instala la cadena de herramientas estable de Rust;
+3. ejecuta `cargo test --workspace --locked`;
+4. construye `etymon-cli` y `etymon-daemon` en modo de lanzamiento;
+5. etapas:
+
+```text
+etymon-v0.2.0-linux-x86_64/
+  etymon
+  etyemond
+  README.md
+  LICENSE
+  CHANGELOG.md
+```
+
+6. crea `etymon-v0.2.0-linux-x86_64.tar.gz` y su `.sha256`;
+7. crea la versión de GitHub con notas generadas.
+
+El flujo de trabajo tiene `contents: write` y utiliza el token del repositorio. Sin exterior
+Se requiere secreto.
+
+# # Después de la etiqueta
+
+```sh
+# Verify the published asset
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+tar -tzf etymon-v0.2.0-linux-x86_64.tar.gz
+```
+
+Luego instálelo y ejecute una prueba de humo:
+
+```sh
+tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
+./etymon-v0.2.0-linux-x86_64/etymon --version
+mkdir /tmp/etymon-release-smoke && cd /tmp/etymon-release-smoke
+/path/to/etymon init
+/path/to/etymon status
+/path/to/etymon fsck
+```
+
+# # Si el flujo de trabajo falla
+
+La versión existe solo después de que el flujo de trabajo se realiza correctamente. Si falla:
+
+- solucionar el problema en `main`;
+- eliminar la etiqueta local y remotamente;
+- Vuelva a etiquetar el compromiso fijo.
+
+```sh
+git tag -d v0.2.0
+git push origin :refs/tags/v0.2.0
+```
+
+No mueva una etiqueta que tenga una versión publicada: es posible que los consumidores ya tengan la
+archivo y su suma de comprobación.
+
+# # Publicación de documentación
+
+El sitio se publica mediante el flujo de trabajo de Pages de `main`, no de la versión.
+etiqueta. Publicar el sitio antes o después de la etiqueta está bien; el sitio describe el
+actual `main`. Si una versión cambia un comando, actualice el sitio en el mismo pull
+Solicitud que cambia el comando, por lo que los documentos publicados y el lanzamiento coinciden.

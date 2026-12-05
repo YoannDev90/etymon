@@ -24,16 +24,20 @@ export function pageName(title) {
     .replace(/\s+/g, '-');
 }
 
+const localeDirs = new Set(['fr', 'es', 'zh']);
+
 export function readDocs() {
-  return walk(docsRoot).map((path) => {
-    const raw = readFileSync(path, 'utf8');
-    const match = raw.match(/^---\n([\s\S]*?)\n---\n?/);
-    if (!match) throw new Error(`missing frontmatter: ${path}`);
-    const data = parse(match[1]);
-    const slug = relative(docsRoot, path).replace(/\\/g, '/').replace(/\.mdx?$/, '');
-    const name = slug === 'index' ? 'Home' : pageName(data.title);
-    return { path, slug, name, title: data.title, description: data.description ?? '', body: raw.slice(match[0].length).trim() + '\n' };
-  });
+  return walk(docsRoot)
+    .filter((path) => !localeDirs.has(relative(docsRoot, path).split(sep)[0]))
+    .map((path) => {
+      const raw = readFileSync(path, 'utf8');
+      const match = raw.match(/^---\n([\s\S]*?)\n---\n?/);
+      if (!match) throw new Error(`missing frontmatter: ${path}`);
+      const data = parse(match[1]);
+      const slug = relative(docsRoot, path).replace(/\\/g, '/').replace(/\.mdx?$/, '');
+      const name = slug === 'index' ? 'Home' : pageName(data.title);
+      return { path, slug, name, title: data.title, description: data.description ?? '', body: raw.slice(match[0].length).trim() + '\n' };
+    });
 }
 
 export function bySlug(pages) {

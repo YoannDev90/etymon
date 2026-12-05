@@ -1,0 +1,158 @@
+---
+title: "Leer el mapa del código"
+description: "Exporte módulos, archivos, símbolos, imports y llamadas para una revisión o una parte específica de la misma."
+---
+
+`etymon map` convierte una revisión en un grafo. El mismo grafo alimenta a los agentes a través de
+un documento JSON versionado y humanos a través de una vista HTML autónoma.
+
+El repositorio nunca necesita este grafo. Se deriva de los extractos por blob,
+se unió en el momento de la consulta. Una llamada escrita dentro de una macro es invisible, un método
+alcanzado a través de un valor es invisible, y una importación que no se puede resolver es
+no adivinado. Esos límites son parte de la respuesta.
+
+# # El comando
+
+```sh
+etymon map                    # HEAD, human summary
+etymon map <revision>         # one commit, tag or branch
+etymon map HEAD --json        # versioned JSON
+etymon map HEAD --html map.html
+etymon map --around parse --depth 2 --direction callers
+etymon map --changed <old> <new>
+```
+
+`REVISION` tiene como valor predeterminado `HEAD`. La forma humana imprime la revisión, el nombre de el crate.
+y cuenta por tipo de nodo y borde.
+
+```console
+$ etymon map HEAD
+revision 982841796f4c6e34...
+crate etymon
+nodes: 4 crate, 19 module, 141 file, 1289 symbol, 212 test
+edges: 1549 contains, 46 import, 2101 call, 206 test
+```
+
+# # Nodos
+
+Cada nodo tiene un identificador entero denso, válido sólo dentro de un documento.
+
+| Amable | Significado | Campos importantes |
+| --- | --- | --- |
+| `crate` | raíz del repositorio | `name` |
+| `module` | ruta del módulo como `crate::parse` | `name`, `module` |
+| `file` | un camino en la revisión | `path` |
+| `symbol` | una declaración de un extracto | `name`, `path`, `line`, `end_line`, `symbol_kind` |
+| `test` | un archivo bajo `tests/`, en su propio módulo `test::` | `name`, `path` |
+
+Un símbolo también lleva su `module` y `language`. La huella digital no
+exportado: es útil para comparar revisiones, no para dibujar un mapa, y
+cuesta tokens sin ayudar a la navegación.
+
+# # Bordes
+
+| Amable | Desde | Para | Significado |
+| --- | --- | --- | --- |
+| `contains` | crate | módulo, archivo | la raíz posee cada módulo y archivo |
+| `contains` | módulo | archivo | un archivo representa este módulo |
+| `contains` | archivo | símbolo | la declaración está en este archivo |
+| `contains` | módulo | símbolo | la declaración pertenece a este módulo |
+| `import` | archivo | módulo o símbolo | la importación se resuelve a ese objetivo |
+| `call` | símbolo | símbolo | la persona que llama nombra al destinatario |
+| `test` | símbolo de prueba | símbolo | una prueba llama al código de la biblioteca |
+
+Una arista lleva `line` cuando la fuente nombra una, y `confidence`:
+
+- `resolved`: el extractor resolvió el nombre en su archivo, o la tabla de importación
+  resolvió un candidato a exactamente un símbolo;
+- `candidate`: se importó el nombre pero no se pudo resolver ningún destino. el borde
+  apunta al módulo los nombres de importación, no a un símbolo adivinado.
+
+Un candidato nunca se convierte en un llamado. Una arista equivocada es peor que ninguna arista.
+
+## JSON
+
+```json
+{
+  "schema": 1,
+  "command": "map",
+  "ok": true,
+  "revision": "982841796f4c6e34ec2403b28f7297633caf2ba5",
+  "nodes": [
+    {"id": 0, "kind": "crate", "name": "etymon", "module": "crate"},
+    {"id": 1, "kind": "file", "path": "src/lib.rs", "module": "crate"},
+    {"id": 2, "kind": "symbol", "name": "parse", "path": "src/lib.rs",
+     "module": "crate", "line": 6, "end_line": 14,
+     "symbol_kind": "function", "language": "Rust"}
+  ],
+  "edges": [
+    {"from": 0, "to": 1, "kind": "contains"},
+    {"from": 1, "to": 2, "kind": "contains"}
+  ],
+  "truncated": false
+}
+```
+
+El sobre es el que utiliza cada comando JSON: `schema`, `command`, `ok`.
+Los campos específicos del mapa son `revision`, `nodes`, `edges` y `truncated`.
+`truncated` siempre es falso en la versión 1; un presupuesto simbólico posterior puede establecerlo.
+
+# # Centrar una llamada vecinal
+
+```sh
+etymon map HEAD --around tokenize
+etymon map HEAD --around tokenize --depth 3 --direction callers
+etymon map HEAD --around Parser::new --depth 1 --direction callees
+```
+
+`--around` mantiene solo la vecindad de llamadas resueltas de un símbolo, desnudo o
+calificado. `--depth` cuenta saltos y el valor predeterminado es 2. `--direction` es `callers`,
+`callees` o `both`.
+
+Un documento enfocado suma `focus`, `depth` y `direction`; cada nodo suma su
+`distance` de las semillas. Los identificadores se reasignan para que el documento enfocado sea
+todavía denso.
+
+# # Símbolos cambiados
+
+```sh
+etymon map --changed <old> <new>
+etymon map --changed <old> <new> --json
+```
+
+Esto mantiene los símbolos que informa `semantic-diff` entre las dos revisiones, además
+sus interlocutores directos en la nueva revisión. Un nodo cambiado tiene `distance` 0 y un
+`status`:| Estado | Significado |
+| --- | --- |
+| `added` | el símbolo existe sólo en la nueva revisión |
+| `removed` | el símbolo existe sólo en la revisión anterior |
+| `changed` | misma ruta y nombre, diferente cuerpo |
+| `moved` | misma huella digital, diferente camino |
+| `renamed` | misma huella digital, diferente nombre |
+
+Una persona que llama tiene `distance` 1 y `test` cuando el borde es un borde de prueba. un eliminado
+El símbolo mantiene la ruta y las líneas que tenía en la revisión anterior. El documento lleva
+`base` y `revision`. Sólo se conservan los bordes de llamada y prueba resueltos; contención
+los bordes no lo son, porque el punto es una pequeña respuesta.
+
+## HTML
+
+```sh
+etymon map HEAD --html map.html
+xdg-open map.html
+```
+
+El archivo contiene el grafo JSON, los estilos y el renderizador. no carga nada
+de la red. Consulte [Buscar y navegar por el mapa](/etymon/es/guides/map-search/)
+para los controles.
+
+# # Límites
+
+- La extracción es sintáctica. Las llamadas dentro de macros y las llamadas a través de valores no son
+  resuelto.
+- Una importación que no se puede resolver produce un borde `candidate` en un módulo, no
+  una llamada a un símbolo adivinado.
+- Un archivo de prueba no forma parte del índice de símbolos, pero el grafo de llamadas lo lee con un
+  Nombre del módulo `test::`, para que un cambio pueda llegar a sus pruebas.
+- El grafo es para una revisión. Utilice `--changed` o `semantic-diff` para comparar
+  dos.

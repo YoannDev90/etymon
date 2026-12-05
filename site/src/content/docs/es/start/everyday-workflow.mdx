@@ -1,0 +1,164 @@
+---
+title: "Flujo de trabajo diario"
+description: "El bucle que repite una persona o un agente: estado, compromiso, bifurcación, revisión, integración."
+---
+
+etymon mantiene pequeño el bucle común. Editas archivos, `status` te dice cuál es el
+El directorio de trabajo cambió, `commit` lo registra y `log` o `review` lo lee.
+Las ramas son referencias; un crate es un espacio de trabajo; La integración es una fusión que
+comparado con el índice semántico.
+
+# # El bucle
+
+```sh
+# 1. See what changed
+etymon status
+
+# 2. Record it
+etymon commit -m "Explain the change in one line"
+
+# 3. Read the result
+etymon log --limit 5
+```
+
+`status` compara el directorio de trabajo con la punta de la rama `HEAD`
+sigue. Informa altas, modificaciones y eliminaciones. La comparación utiliza
+el caché de estadísticas cuando el daemon se está ejecutando y un análisis completo cuando no lo está; ambos
+Los caminos deben producir el mismo árbol.
+
+# # Ramificar antes de experimentar
+
+```sh
+etymon branch feature/login
+etymon branch
+```
+
+`branch NAME [START]` crea la referencia en `START`, o en el compromiso `HEAD`
+sigue. El comando es idempotente para el mismo objetivo. Un objetivo diferente es un
+error, no un movimiento silencioso.
+
+Para trabajar en un directorio separado sin copiar el repositorio:
+
+```sh
+mkdir ../login
+etymon checkout feature/login ../login
+cd ../login
+```
+
+El directorio lleva un marcador y una superposición debajo
+`.etymon/workspaces/<id>/`. Un compromiso desde adentro hace avanzar la rama y
+deja el espacio de trabajo limpio.
+
+# # Confirmar desde un espacio de trabajo
+
+```sh
+# still inside ../login
+printf 'pub fn login() {}\n' > login.rs
+etymon status
+etymon commit -m "Add login entry point"
+```
+
+Si la rama se movió mientras estaba editando, el espacio de trabajo se niega a confirmar. el
+La base que registró ya no es la punta, y doblarla sobre la nueva punta sería
+sobrescribir el trabajo de otra persona. La solución es leer el nuevo consejo y cambiar la base de su
+cambiar, no forzar el compromiso.
+
+# # Revisar antes de integrar
+
+```sh
+# from the repository, or from a workspace
+etymon review feature/login
+etymon review --once --view impact feature/login
+```
+
+`review` abre tres pantallas: **impacto** (a qué llega el cambio), **cambios**
+(la diferencia semántica por archivo y símbolo) y **cola** (ramificaciones con commits
+`main` no tiene). La cola está ordenada por lo que no puede esperar: bloqueado primero,
+luego listo, luego el resto.
+
+Llaves:
+
+| Clave | Acción |
+| --- | --- |
+| `1` `2` `3` | impacto, cambios, cola |
+| `Tab`, `Shift-Tab` | pantalla siguiente o anterior |
+| `j` `k`, flechas | moverse |
+| `Enter` | abrir el cambio o archivo seleccionado |
+| `a` | marcar la rama seleccionada como lista o retirar la marca |
+| `q`, `Esc` | dejar |
+
+`--once` dibuja un cuadro y lo imprime, que es lo que utilizan CI y las pruebas.
+
+# # Marcar e integrar
+
+```sh
+etymon approve feature/login
+etymon approve --drop feature/login
+etymon integrate feature/login
+etymon integrate --all
+```
+
+La marca dice "este cambio es correcto". La integración mueve archivos y puede fallar en un
+fusionar Mantener las dos decisiones separadas permite que un revisor apruebe una docena de agentes.
+se ramifica rápidamente y deja que la fusión se produzca una vez.
+
+`integrate --all` consume `.etymon/ready` en orden. Reescribe la lista después
+cada fusión y se detiene en la primera rama que no se puede fusionar. esa rama es
+marcado `blocked`; todo después permanece listo. `history::blockers` ejecuta el
+fusionar sin escribir para encontrar el archivo y las líneas, por lo que la pantalla nunca muestra un
+razón rancia.
+
+# # commits sin conexión
+
+Cuando el daemon es inalcanzable, un cliente aún puede confirmar localmente y enviar el
+entrada más tarde:
+
+```sh
+etymon commit --offline -m "Queue this while the daemon is down"
+etymon sync
+```
+
+`--offline` escribe la entrada en la bandeja de salida local en lugar de agregarla al
+registro compartido. `sync` envía entradas en cola a través del daemon. Sin un daemon el
+El cliente se agrega debajo del bloqueo de segmento, por lo que un solo agente no necesita el
+daemon en absoluto.
+
+# # Reflog y recuperación
+
+```sh
+etymon reflog
+etymon reflog main
+```
+
+El reflog muestra cómo se movió un árbitro, el más nuevo primero. Es una proyección de la
+registro de operaciones, no un archivo separado. Un compromiso al que ya no se puede acceder desde un
+La rama aún se puede encontrar a través del reflog hasta que pase una época de recolección.
+
+# # Ejecutar un comando dentro de un espacio de trabajo
+
+```sh
+etymon workspace list
+etymon workspace exec <workspace-id> -- cargo test
+etymon workspace exec <workspace-id> --timeout 60 --memory-mb 512 --procs 128 -- cargo test
+```
+
+`workspace exec` ejecuta el comando con la raíz del espacio de trabajo como lugar de trabajo.
+directorio y establece `ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE` y
+`ETYMON_BRANCH`. Es un corredor, no un sandbox: el soporte, la red y el recurso
+Los límites son banderas separadas y requieren las instalaciones del anfitrión.
+
+# # Una secuencia diaria segura
+
+```sh
+etymon daemon              # optional; one writer for concurrent agents
+etymon status
+etymon commit -m "..."
+etymon review --once --view changes
+etymon approve "$(etymon branch --json | jq -r '.branches[-1].name')"
+etymon integrate --all
+etymon fsck
+```
+
+`fsck` es lo suficientemente económico como para ejecutarlo al final de una sesión. Verifica cada objeto,
+ref y cambio, y reporta objetos inalcanzables sin tratarlos como
+corrupción.

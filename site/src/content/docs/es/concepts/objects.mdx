@@ -1,0 +1,165 @@
+---
+title: "Objetos e identidad"
+description: "Cómo etymon nombra blobs, árboles, commits, etiquetas y cambios, y por qué la codificación es canónica."
+---
+
+Todo lo duradero en etymon es un objeto. Un objeto tiene un tipo, una carga útil y una
+identificador calculado a partir de ambos. El almacén de objetos está dirigido al contenido: escribir el
+El mismo objeto dos veces es la misma escritura.
+
+# # Identidad
+
+```text
+oid = BLAKE3(type || varint(payload_len) || payload)
+```
+
+`type` es un byte:
+
+| Valor | Tipo |
+| --- | --- |
+| 0 | sobre de almacenamiento reservado |
+| 1 | gota |
+| 2 | árbol |
+| 3 | comprometerse |
+| 4 | etiqueta |
+
+El tipo y la longitud de la carga útil son parte del hash, por lo que un blob y un árbol con
+los bytes idénticos no pueden colisionar. El identificador se muestra como 64 hexadecimales minúsculas.
+personajes. Las interfaces pueden truncarlo a 16 caracteres, pero el valor completo es
+la identidad.
+
+El hash es BLAKE3. Se registra en el encabezado del repositorio; cambiarlo es un
+cambio de formato, nunca un cambio silencioso.
+
+# # Codificación canónica
+
+Un valor lógico tiene exactamente una representación de un byte. Un decodificador rechaza
+cualquier otra cosa. No hay mapas a menos que estén ordenados, no hay punto flotante y
+sin formato dependiente de la configuración regional. Es por eso que se puede registrar un vector dorado y
+revisado como fuente.
+
+# # gota
+
+Una carga útil de blob es el contenido del archivo byte por byte. Sin conversión de nueva línea, no
+normalización, sin conjeturas de codificación. Un enlace simbólico es un blob cuya carga útil es el objetivo.
+camino.
+
+# # Árbol
+
+La carga útil de un árbol es una secuencia de entradas:
+
+```text
+entry = mode name NUL oid
+```
+
+| Modo | Significado |
+| --- | --- |
+| 0 | archivo normal, `0644` |
+| 1 | ejecutable, `0755` |
+| 2 | enlace simbólico |
+| 3 | gitlink (submódulo) |
+| 4 | directorio (subárbol) |
+
+Las entradas se ordenan por nombre como bytes sin firmar. Los nombres son únicos y pueden no serlo.
+vacío, `.`, `..`, o contiene `/` o NUL. Un árbol sin entradas es válido y es
+la raíz de un repositorio vacío.
+
+Los modos 5 a 255 están reservados y rechazados. Una entrada con modo 4 apunta a un árbol;
+todos los demás modos apuntan a una mancha. Un decodificador no puede verificar eso sin una búsqueda,
+entonces lo hace `fsck`.
+
+# # Comprometerse
+
+Una commit es un bloque de encabezado y un cuerpo:
+
+```text
+tree: <oid>
+parent: <oid>
+parent: <oid>
+author: Ada <ada@example.com> 1795000000 +0100
+committer: Ada <ada@example.com> 1795000000 +0100
+
+The message, verbatim.
+```
+
+Se requieren `tree`, `author` y `committer`. `parent` puede repetirse, en orden. un
+comprometerse sin padre es una raíz. Los encabezados desconocidos se conservan en su original.
+orden y reemitido sin cambios. Eso es lo que hace que el viaje de ida y vuelta de Git sea exacto y
+permite que los metadatos crezcan sin cambiar el formato.
+
+# # Etiqueta
+
+Una etiqueta nombra otro objeto:
+
+```text
+object: <oid>
+type: blob | tree | commit | tag
+tag: v0.2.0
+tagger: Ada <ada@example.com> 1795000000 +0100
+
+Release notes.
+```
+
+Una etiqueta anotada es un objeto en sí misma. Una etiqueta liviana es solo una referencia.
+
+# # Cambiar
+
+Un cambio es la unidad desde la que se sella un compromiso. Lleva un mensaje generado por el cliente.
+UUIDv7, una base, la superposición y los objetos en conflicto. El identificador de cambio vive en
+el registro de operaciones, no en los bytes de commit, por lo que las commits permanecen puras y se vuelven a importar
+deduplicar.
+
+Un compromiso se sella únicamente a partir de un árbol limpio. Por lo tanto, cada commit en el grafo es
+Se puede retirar, exportar y fusionar tal como está.
+
+# # Sobres de almacenamiento
+
+El formato 1 almacena exactamente los bytes cifrados:
+
+```text
+raw = type || varint(payload_len) || payload
+```
+
+Los formatos 2 y 3 pueden almacenar el mismo objeto en un sobre comprimido:
+
+```text
+stored = 00 44 5a 01 || varint(len(raw)) || zstd_frame(raw)
+```
+
+El `00` inicial no es un tipo de objeto válido, por lo que un archivo sin formato nunca puede confundirse
+por uno comprimido. La compresión es un detalle de almacenamiento; el identificador es siempre
+calculado sobre `raw`. Un escritor guarda el sobre sólo cuando es estrictamente
+más pequeño que los bytes sin formato; los objetos por debajo de 256 bytes permanecen sin formato.
+
+El formato 3 también puede utilizar un diccionario zstd de `.etymon/dicts/<id>.dict`. el
+El archivo `dicts/current` nombra el diccionario utilizado para los nuevos fotogramas. Un marco cuyo
+El diccionario no está disponible es un error, no una suposición.
+
+# # Manchas fragmentadas
+
+Un blob de formato 3 de 1 MiB o más se puede almacenar como un manifiesto de fragmento:
+
+```text
+stored = 00 43 4b 01 || varint(total_len) || varint(count)
+         || count * (32-byte chunk_oid || varint(chunk_len))
+```
+
+Los fragmentos son objetos blob ordinarios. El lector verifica cada fragmento con su
+identificador, verifica la longitud declarada, concatena en orden manifiesto, verifica
+el total y verifica el identificador externo. Los límites están definidos por el contenido
+FastCDC: mínimo 64 KiB, objetivo 256 KiB, máximo 1 MiB. La mesa de engranajes es
+determinista, por lo que los mismos bytes producen los mismos límites en todas partes.
+
+# # Qué comprueba `fsck`
+
+`etymon fsck` verifica:
+
+- cada archivo objeto se codifica con su identificador y se decodifica canónicamente;
+- cada entrada del árbol apunta al tipo de objeto correcto;
+- cada padre de compromiso existe y es un compromiso;
+- cada referencia, cambio y reflog apunta a algo que existe;
+- Los manifiestos de fragmentos están completos y sus fragmentos están presentes.
+
+También informa sobre objetos que no tienen referencia, reflog, rama lista, cambio, espacio de trabajo o
+alcanza la época. Esos están pendientes, no corruptos. `etymon gc --dry-run` enumera lo que
+una colección eliminaría.

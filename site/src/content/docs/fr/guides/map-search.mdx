@@ -1,0 +1,192 @@
+---
+title: "Rechercher et naviguer dans la carte"
+description: "Utilisez la vue HTML consultable : requête, filtres, sélection, appelants et appelés."
+---
+
+La carte HTML est un fichier unique et autonome. Il contient le graphe, les styles
+et le moteur de rendu ; il ne charge rien du réseau.
+
+```sh
+etymon map HEAD --html map.html
+xdg-open map.html
+```
+
+Pour un grand dépôt, l'ensemble du graphe est trop dense pour être lu uniquement sous forme de points. Le
+le panneau de gauche est la partie qui le rend utilisable : recherche, filtres, une liste de résultats et un
+panneau de détails.
+
+# # La mise en page
+
+| Zone | Ce qu'il fait |
+| --- | --- |
+| Zone de recherche | Filtre les symboles par nom, chemin ou module |
+| Liste des résultats | Cliquez sur un résultat pour le sélectionner ; `Enter` sélectionne le premier |
+| `tests` | Afficher ou masquer les nœuds de test |
+| `hide isolated` | Masquer les symboles sans arête d'appel (activé par défaut) |
+| `rotate` | Activer ou désactiver la rotation automatique lente |
+| Sélection de module | Conserver un module ou tous les modules |
+| Panneau de détails | Symbole sélectionné, ses appelants et ses appelés |
+| Toile | Faites glisser pour faire pivoter, roulez pour zoomer, double-cliquez pour réinitialiser |
+
+# # Recherche
+
+Tapez un fragment d'un nom de symbole, un chemin ou un module :
+
+```text
+parse
+crates/etymon-cli/src/semantic.rs
+crate::etymon-daemon::server
+```
+
+La correspondance n'est pas sensible à la casse et couvre les trois champs. Les résultats sont ordonnés :
+
+1. nom exact ;
+2. préfixe du nom ;
+3. le nom contient ;
+4. le chemin contient ;
+5. tout le reste ;
+6. par nombre d'appels.
+
+Le graphe atténue chaque nœud qui ne correspond pas et dessine un anneau jaune autour de chaque correspondance.
+Seules les premières correspondances reçoivent une étiquette de texte ; la liste des résultats est la plus fiable
+endroit pour lire les noms.
+
+Appuyez sur `/` n’importe où en dehors du champ de recherche pour le mettre au point. `Enter` sélectionne le premier
+résultat. `Esc` efface la recherche et la sélection.
+
+# # Sélectionnez un symbole
+
+Cliquez sur un résultat ou cliquez sur un nœud sur le canevas. La sélection :
+
+- rend le nœud blanc ;
+- atténue chaque nœud qui n'est pas un voisin direct ;
+- couleurs des arêtes des appels sortants cyan et des arêtes des appels entrants orange ;
+- remplit le panneau de détails.
+
+Le panneau de détails affiche :
+
+```text
+Daemon::handle_authorized
+kind        method
+module      crate::crates::etymon-daemon::server
+path        crates/etymon-daemon/src/server.rs:203
+calls       37
+language    rust
+callers (3)
+  ← Daemon::handle_as
+  ← Daemon::handle_peer
+  ← Daemon::connection_tls
+callees (34)
+  → Daemon::advance
+  → Daemon::append
+  → Daemon::tree
+  ...
+```
+
+Cliquer sur un appelant ou un appelé le sélectionne, vous pouvez donc parcourir le graphe sans passer par
+retour au champ de recherche. Les sites d'appels en double sont réduits dans la liste : un symbole
+qui appelle `denied` douze fois apparaît une fois.
+
+# # Filtres
+
+`tests` est activé par défaut. Désactivez-le pour voir uniquement les symboles de la bibliothèque.
+
+`hide isolated` est activé par défaut. Un symbole sans arête d'appel est un point qui ne peut pas
+mener n'importe où dans le graphe d'appel ; le cacher rend la carte beaucoup plus petite. Tournez-le
+off pour voir chaque déclaration, y compris les fichiers sans appels.
+
+La sélection de module conserve un module. C'est le moyen le plus rapide de créer un grand graphe
+lisible :
+
+```text
+all modules
+crate::crates::etymon-cas
+crate::crates::etymon-cas::http
+crate::crates::etymon-daemon
+crate::crates::etymon-daemon::server
+...
+```
+
+Les décomptes dans l'en-tête sont mis à jour vers `visible / total symbols` et `visible calls`.
+
+# # Rotation et zoom
+
+- Glisser : faire pivoter.
+- Molette : zoom entre 0,25x et 8x.
+- Double-clic : réinitialiser la rotation et le zoom.
+- `rotate` : rotation automatique lente. Il est désactivé par défaut et s'arrête lorsque vous
+sélectionnez un symbole.
+
+La carte est un nuage 3D : les modules sont placés autour d'une sphère, leurs symboles dans un
+petit nuage autour de chaque module. La taille du nœud augmente avec le nombre d'appels. Couleur
+est dérivé du nom du module, donc le même module garde la même couleur.
+
+# # Clavier
+
+| Clé | Actions |
+| --- | --- |
+| `/` | concentrer le champ de recherche |
+| `Enter` | sélectionner le premier résultat |
+| `Esc` | effacer la recherche et la sélection |
+| `Tab` | déplacer le focus entre les contrôles |
+
+# # Recettes
+
+## # Trouver qui appelle une fonction
+
+```sh
+etymon map HEAD --html map.html
+```
+
+Recherchez le nom de la fonction, sélectionnez-le, lisez `callers` dans le panneau de détails.
+
+## # Partir d'un changement
+
+```sh
+etymon map --changed <old> <new> --html changed.html
+```
+
+Les symboles modifiés sont les graines. Leurs appelants directs dans la nouvella révision sont
+inclus, donc la carte répond "qu'est-ce que ce changement touche ensuite?".
+
+## # Explorez une direction
+
+```sh
+etymon map HEAD --around parse --depth 3 --direction callers --html callers.html
+etymon map HEAD --around parse --depth 3 --direction callees --html callees.html
+```
+
+Un document ciblé est beaucoup plus petit et contient déjà `distance` ; la vue HTML
+utilise la même recherche et les mêmes détails.
+
+## # Gardez un module
+
+Choisissez le module dans la sélection. Ceci est utile lorsqu'un crate contient des centaines de
+fichiers et vous ne vous souciez que d’un seul sous-système.
+
+# # Dépannage
+
+* *La page est vierge.** Le canevas doit avoir une taille non nulle. Un navigateur qui bloque
+les scripts de fichiers locaux peuvent nécessiter un serveur local :
+
+```sh
+python3 -m http.server 8000
+# open http://localhost:8000/map.html
+```
+
+* *Le graphe est trop dense.** Laissez le `hide isolated` allumé, désactivez le `tests` ou sélectionnez
+un module. Recherchez ensuite le symbole souhaité.
+
+* *Un appel est manquant.** L'extraction est syntaxique. Appels à l'intérieur des macros et appels
+les variables traversantes ne sont pas résolues. Vérifiez `etymon callers <name>` pour la même chose
+réponse.
+
+* *Il manque une étiquette.** Les étiquettes sont dessinées uniquement pour la sélection, le survol
+nœud et les premières correspondances de recherche. La liste des résultats porte toujours le nom.
+
+# # Taille
+
+Le fichier grandit avec le nombre de nœuds et d'arêtes. Un dépôt de 2 000 symboles
+produit un fichier d'environ 1 Mo ; un dépôt de 20 000 symboles représente plusieurs MiB. C'est
+toujours un fichier et s'ouvre sans serveur. Pour un document plus petit, utilisez
+`--around`, `--changed` ou `--json` et affichez uniquement ce dont vous avez besoin.

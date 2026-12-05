@@ -1,0 +1,266 @@
+---
+title: "Documentation et wiki"
+description: "Modifiez la source MDX, créez le site et synchronisez le wiki GitHub sans révéler la vérité."
+---
+
+La documentation a une source de vérité : les fichiers MDX sous
+`site/src/content/docs/`. Le site est construit à partir d'eux et le wiki GitHub est
+générés à partir d’eux. Le wiki est une cible de publication, pas un second endroit pour
+écrire.
+
+# # Mise en page
+
+```text
+site/
+  astro.config.mjs        configuration Starlight, langues, URL du site
+  src/nav.mjs             groupes de la barre latérale et traductions
+  package.json            build, wiki:export, wiki:import, wiki:publish
+  src/content/docs/       la source : l'anglais à la racine
+    index.mdx
+    start/
+    concepts/
+    guides/
+    reference/
+    contributing/
+    fr/ es/ zh/           copies traduites, mêmes slugs
+  src/styles/custom.css
+  scripts/
+    wiki-lib.mjs          shared frontmatter and page-name helpers
+    wiki-export.mjs       MDX -> wiki Markdown
+    wiki-import.mjs       wiki Markdown -> MDX
+    publish-wiki.sh       clone, copy, commit, push
+  wiki/                   generated wiki pages, checked in
+```
+
+# # Écrivez une page
+
+Chaque page commence par le frontmatter :
+
+```mdx
+---
+title: Read the code map
+description: Export modules, files, symbols, imports and calls for one revision.
+---
+
+The body starts here.
+```
+
+Le `title` devient le titre de la page et le nom de la page wiki. Le `description`
+devient la méta description et le résumé de la barre latérale. Citer une description qui
+contient deux points :
+
+```yaml
+description: "Use the map: search, filters and details."
+```
+
+Le `slug` est le chemin sous `src/content/docs/` sans l'extension :
+`guides/code-map.mdx` est `guides/code-map`. `index.mdx` est la page d'accueil.
+
+# # Ajouter une page
+
+1. Créez le fichier MDX dans le bon répertoire.
+2. Ajoutez-le au tableau `sidebar` dans `site/astro.config.mjs` :
+
+```js
+{ label: 'Search and navigate the map', slug: 'guides/map-search' },
+```
+
+3. Exécutez la compilation :
+
+```sh
+npm --prefix site run build
+```
+
+4. Régénérez le wiki et validez les deux :
+
+```sh
+npm --prefix site run wiki:export
+git add site/src/content/docs site/wiki site/src/nav.mjs
+```
+
+Un slug manquant dans la barre latérale est une erreur de construction, pas un avertissement. C'est délibéré : un
+une page qui n'est pas accessible depuis la barre latérale est une page que personne ne trouvera.
+
+# # Créer le site
+
+```sh
+npm --prefix site install
+npm --prefix site run build
+npm --prefix site run preview
+```
+
+`build` écrit `site/dist/`. `preview` sert ce répertoire localement. `dev` démarre
+un serveur de rechargement à chaud pour l'écriture.
+
+L'URL du site est configurée comme :
+
+```js
+site: 'https://YoannDev90.github.io',
+base: '/etymon',
+```
+
+Chaque lien interne utilise explicitement la base :
+
+```md
+[Read the code map](/etymon/fr/guides/code-map/)
+```
+
+C'est ce qui fait que le même contenu fonctionne chez `YoannDev90.github.io/etymon/` et
+sous un domaine personnalisé plus tard.
+
+# # Publier le site
+
+`.github/workflows/pages.yml` construit `site/` et déploie `site/dist/` sur GitHub
+Pages à chaque poussée vers `main` qui touche `site/`.
+
+La première fois, activez Pages dans les paramètres du dépôt et choisissez **GitHub
+Actions** comme source. Le flux de travail nécessite `pages: write` et `id-token: write` ;
+les deux sont déclarés dans le fichier.
+
+L'URL publiée est :
+
+```text
+https://YoannDev90.github.io/etymon/
+```
+
+# # Générer le wiki
+
+```sh
+npm --prefix site run wiki:export
+```
+
+L'export :
+
+- lit chaque fichier MDX et son contenu ;
+- dérive le nom de la page wiki du titre (`What is etymon?` devient
+`What-is-etymon`, `index.mdx` devient `Home` );
+- convertit les liens `/etymon/<slug>/` en liens de pages wiki ;
+- écrit `site/wiki/<Page-Name>.md` ;
+- écrit `_Sidebar.md` et `_Footer.md` ;
+- ajoute un marqueur `<!-- etymon-source: <slug>.mdx -->` caché à chaque page.
+
+Le marqueur permet à l'importation de savoir à quel fichier MDX appartient une page wiki.
+
+# # Publier le wiki
+
+Le wiki est un dépôt Git distinct :
+
+```text
+https://github.com/YoannDev90/etymon.wiki.git
+```
+
+Il n'existe qu'une fois que le wiki est activé et qu'au moins une page existe. Activez-le
+sous **Paramètres → Fonctionnalités → Wikis**, ou avec l'API :
+
+```sh
+gh api -X PATCH repos/YoannDev90/etymon -F has_wiki=true
+```
+
+Créez une page dans l'interface utilisateur Web pour que GitHub initialise le dépôt, puis :
+
+```sh
+npm --prefix site run wiki:publish
+```
+
+Le script exporte les pages, clone le wiki dans un répertoire temporaire, copie
+`site/wiki/*.md`, valide et pousse. Il utilise les informations d'identification Git ambiantes. Ensemble
+`ETYMON_WIKI_REMOTE` pour utiliser une autre télécommande, ou `ETYMON_REPO` pour modifier la
+`owner/repo` utilisé pour créer l'URL par défaut.
+
+# # Importer les modifications effectuées sur le wiki
+
+Une modification wiki est parfois plus rapide pour une faute de frappe ou une capture d'écran. L'importation l'apporte
+retour dans MDX :
+
+```sh
+git clone https://github.com/YoannDev90/etymon.wiki.git /tmp/etymon-wiki
+cp /tmp/etymon-wiki/*.md site/wiki/
+npm --prefix site run wiki:import
+```
+
+L'importation :
+
+- lit `site/wiki/*.md` ;
+- trouve le marqueur `<!-- etymon-source: ... -->` ;
+- supprime l'en-tête et le pied de page générés ;
+- reconvertit les liens des pages wiki en `/etymon/<slug>/` ;
+- remplace le corps du fichier MDX correspondant, en préservant son contenu.
+
+Examinez le différentiel. L'importation ne modifie jamais un titre, une entrée de la barre latérale ou une page qui
+n'a pas de marqueur.
+
+# # La règle de conflit
+
+Ne modifiez pas la même page aux deux endroits à la fois.
+
+L'ordre de sécurité est :
+
+1. importer toutes les modifications du wiki ;
+2. modifiez le MDX ;
+3. exporter et publier le wiki.
+
+Si les deux côtés ont changé, l'importation écrase le corps MDX par le corps wiki. Cela
+est intentionnel : le wiki est l'endroit où une édition rapide a lieu, et le MDX est l'endroit où
+il est conservé. Si la modification du wiki est erronée, supprimez-la avec `git checkout -- site/src`.
+
+# # Ce que le wiki ne peut pas transporter
+
+- Composants et imports MDX : la source n'en utilise aucun, et l'export n'en utilise pas
+traduisez-les.
+- Thème spécifique à Starlight au-delà des `title` et `description`.
+- L'index de recherche, le thème et la navigation du site : le wiki possède sa propre barre latérale.
+- Liens relatifs entre fichiers MDX : utilisez `/etymon/<slug>/` pour que l'export puisse
+convertissez-les.
+
+# # Ce que le wiki ajoute
+
+- Un historique des pages distinct du dépôt.
+- Édition sans crate.
+- Une deuxième URL pour le même contenu.
+
+Le compromis est que le wiki n'est pas examiné par CI. La version MDX l’est. Gardez le
+source faisant autorité et traitez le wiki comme un miroir.
+
+# # Liste de contrôle
+
+```sh
+npm --prefix site run build
+npm --prefix site run wiki:export
+git status --short site
+git add site/src/content/docs site/wiki site/src/nav.mjs
+git commit -m "docs: ..."
+git push
+npm --prefix site run wiki:publish
+```
+
+Si `wiki:publish` ne peut pas cloner, le wiki n'est pas activé ou n'a pas de première page.
+Activez-le, créez une page et exécutez à nouveau la commande.
+
+# # Traductions
+
+L'anglais est la langue par défaut et vit à la racine de `src/content/docs/`.
+Le français, l'espagnol et le chinois vivent dans `fr/`, `es/` et `zh/`, avec le
+même slug. Starlight les sert sous `/etymon/fr/`, `/etymon/es/` et `/etymon/zh/`.
+
+Déclarez les langues dans `site/astro.config.mjs` :
+
+```js
+locales: {
+  root: { label: 'English', lang: 'en' },
+  fr: { label: 'Français', lang: 'fr' },
+  es: { label: 'Español', lang: 'es' },
+  zh: { label: '中文', lang: 'zh-CN' },
+},
+```
+
+Chaque page traduite a son propre frontmatter, et ses liens internes portent le
+préfixe de langue :
+
+```md
+[Lire la carte du code](/etymon/fr/guides/code-map/)
+```
+
+Les libellés de la barre latérale vivent dans `site/src/nav.mjs` ; chaque groupe
+et chaque entrée ont une table `translations`. L'export du wiki ne lit que la
+racine anglaise : le wiki reste un miroir monolingue, le site porte les
+traductions.

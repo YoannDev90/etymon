@@ -1,0 +1,118 @@
+---
+title: "安装"
+description: "获取 etymon 和 etyemon 二进制文件，验证版本，并检查工具链。"
+---
+
+# # 支持的平台
+
+发布工作流程当前构建 Linux x86-64 存档。守护进程和 
+ 工作区后端使用 Linux 设施：Unix 套接字、`inotify`、`btrfs`
+ 子卷和 `overlayfs`。其他 Unix 系统可以构建客户端，但不承诺 
+ 守护进程和写时复制后端。
+
+支持的最低 Rust 版本是 **1.89**。这是 
+MSRV CI 作业使用的版本，也是首先提供文件锁定 API 和 
+let-chains 仓库使用的版本。
+
+# # 下载版本
+
+```sh
+mkdir -p ~/bin
+cd /tmp
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
+install -m 0755 etymon-v0.2.0-linux-x86_64/etymon ~/bin/etymon
+install -m 0755 etymon-v0.2.0-linux-x86_64/etyemond ~/bin/etyemond
+```
+
+检查这两个二进制文件：
+
+```console
+$ etymon --version
+etymon 0.2.0
+$ etyemond --version
+etyemond 0.2.0
+```
+
+该存档还包含 `README.md`、`CHANGELOG.md`、`LICENSE` 和 
+ 发行说明。如果您将二进制文件安装在 
+shared 的某个地方，请保留校验和文件；这是将存档与版本联系起来的唯一东西。
+
+# # 从源代码构建
+
+```sh
+git clone https://github.com/YoannDev90/etymon
+cd etymon
+cargo build --release --locked
+./target/release/etymon --version
+```
+
+工作区使用 Rust 版本 2024 和 `rust-version = "1.89"`。如果使用
+`rustup`:
+
+```sh
+rustup toolchain install 1.89
+cargo +1.89 build --release --locked
+```
+
+`mise.toml`列出了维护者使用的工具，但是一个简单的`rustup`
+工具链就足够了。`unsafe` 在工作区范围内被拒绝；唯一的例外是 
+ CLI 的 `SIGPIPE` 恢复，标有 `allow` 和注释。
+
+# # 二进制文件查找的位置 
+
+`etymon` 通过从当前目录向上查找仓库并 
+ 查找 `.etymon/repo`。工作区可以存在于其仓库之外；
+ 工作区标记是找到它的唯一方法。
+
+守护进程套接字是：
+
+```text
+<repo>/.etymon/etyemond.sock
+```
+
+# # Shell 完成
+
+CLI 尚未提供完成脚本。`etymon <command> --help` 和
+`etymon help` 为参考。学习时有用的 shell 别名：
+
+```sh
+alias em='etymon'
+alias ems='etymon status'
+```
+
+# # 首先检查新仓库上的 
+
+```sh
+etymon --help
+etymon init /tmp/etymon-smoke
+cd /tmp/etymon-smoke
+etymon status
+etymon fsck
+```
+
+`fsck` 应该不会报告任何错误。如果是，则保留 
+ 仓库和输出；这是一个错误报告，其中包含 
+ 重现它所需的一切。
+
+# # 升级
+
+将两个二进制文件一起替换。`etymon` 和 `etyemond` 使用相同的控制 
+ 协议，并且版本相同。升级前应停止从旧版本运行的守护进程 
+：
+
+```sh
+etymon daemon --stop
+```
+
+然后安装新的二进制文件并运行：
+
+```sh
+etymon fsck
+```
+
+磁盘格式的版本独立于软件包版本。
+当前标头是格式 3。用兼容的解码器打开由旧格式编写的仓库
+；`repack` 用当前格式重写对象。

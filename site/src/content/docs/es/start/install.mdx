@@ -1,0 +1,118 @@
+---
+title: "Instalar"
+description: "Obtenga los binarios de etymon y etyemond, verifique la versión y verifique la cadena de herramientas."
+---
+
+# # Plataformas compatibles
+
+El flujo de trabajo de lanzamiento actualmente crea un archivo Linux x86-64. El daemon y el
+Los backends del espacio de trabajo utilizan instalaciones de Linux: sockets Unix, `inotify`, `btrfs`
+subvolúmenes y `overlayfs`. Otros sistemas Unix pueden construir el cliente, pero el
+Daemon y los backends de copia en escritura no se prometen allí.
+
+La versión mínima de Rust admitida es **1.89**. Esa es la versión utilizada por el
+Trabajo MSRV CI, y es la versión que proporcionó por primera vez la API de bloqueo de archivos y
+let-chains que utiliza el repositorio.
+
+# # Descargar una versión
+
+```sh
+mkdir -p ~/bin
+cd /tmp
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/YoannDev90/etymon/releases/download/v0.2.0/etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+sha256sum -c etymon-v0.2.0-linux-x86_64.tar.gz.sha256
+tar -xzf etymon-v0.2.0-linux-x86_64.tar.gz
+install -m 0755 etymon-v0.2.0-linux-x86_64/etymon ~/bin/etymon
+install -m 0755 etymon-v0.2.0-linux-x86_64/etyemond ~/bin/etyemond
+```
+
+Comprueba los dos binarios:
+
+```console
+$ etymon --version
+etymon 0.2.0
+$ etyemond --version
+etyemond 0.2.0
+```
+
+El archivo también contiene `README.md`, `CHANGELOG.md`, `LICENSE` y el
+notas de lanzamiento. Guarde el archivo de suma de comprobación si instala los binarios en algún lugar
+compartido; es lo único que vincula el archivo con la publicación.
+
+# # Construir desde la fuente
+
+```sh
+git clone https://github.com/YoannDev90/etymon
+cd etymon
+cargo build --release --locked
+./target/release/etymon --version
+```
+
+El espacio de trabajo utiliza Rust edición 2024 y `rust-version = "1.89"`. si usas
+`rustup`:
+
+```sh
+rustup toolchain install 1.89
+cargo +1.89 build --release --locked
+```
+
+`mise.toml` enumera las herramientas utilizadas por los mantenedores, pero un simple `rustup`
+La cadena de herramientas es suficiente. A `unsafe` se le niega todo el espacio de trabajo; la única excepción es
+La restauración `SIGPIPE` de la CLI, marcada con un `allow` y un comentario.
+
+# # Donde miran los binarios
+
+`etymon` encuentra el repositorio subiendo desde el directorio actual y
+Buscando `.etymon/repo`. Un espacio de trabajo puede vivir fuera de su repositorio; el
+El marcador del espacio de trabajo es entonces la única forma de encontrarlo.
+
+El socket del daemon es:
+
+```text
+<repo>/.etymon/etyemond.sock
+```
+
+# # Finalización del caparazón
+
+La CLI aún no envía scripts de finalización. `etymon <command> --help` y
+`etymon help` son la referencia. Un alias de shell útil mientras aprende:
+
+```sh
+alias em='etymon'
+alias ems='etymon status'
+```
+
+# # Primeros controles
+
+```sh
+etymon --help
+etymon init /tmp/etymon-smoke
+cd /tmp/etymon-smoke
+etymon status
+etymon fsck
+```
+
+`fsck` en un repositorio nuevo no debería informar errores. Si es así, mantenga el
+repositorio y la salida; ese es un informe de error con todo lo necesario para
+reproducirlo.
+
+# # Actualización
+
+Reemplace ambos binarios juntos. `etymon` y `etyemond` hablan el mismo control
+protocolo y están versionados juntos. Un daemon dejado ejecutándose desde una versión anterior
+debe detenerse antes de la actualización:
+
+```sh
+etymon daemon --stop
+```
+
+Luego instale los nuevos binarios y ejecute:
+
+```sh
+etymon fsck
+```
+
+El formato en disco tiene una versión independiente de la versión del paquete. el
+El encabezado actual tiene el formato 3. Se abre un repositorio escrito en un formato anterior.
+con el decodificador compatible; `repack` reescribe objetos con el formato actual.

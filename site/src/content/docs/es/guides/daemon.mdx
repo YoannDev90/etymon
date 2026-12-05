@@ -1,0 +1,188 @@
+---
+title: "Ejecutar el daemon"
+description: "Un escritor para el registro, un observador para el árbol de trabajo y arrendamientos para agentes concurrentes."
+---
+
+Los objetos están direccionados por contenido y son inmutables, por lo que cualquier proceso puede escribirlos. el
+log es el único estado mutable compartido, y el daemon existe para darle exactamente un
+escritor.
+
+El daemon es opcional. Sin él, un cliente lo agrega al registro mismo, que es
+lo que un agente necesita. Con él, las secuencias se asignan en un solo lugar y una referencia que
+alguien tiene un contrato de arrendamiento y nadie más puede adelantarlo.
+
+# # Iniciar y detener
+
+```sh
+etymon daemon
+etyemond [path]          # same thing, separate binary
+etymon daemon --stop
+```
+
+`etymon daemon` sirve al repositorio actual. `etyemond [path]` sirve al
+repositorio en `path` (o el actual). El enchufe es:
+
+```text
+<repo>/.etymon/etyemond.sock
+```
+
+El socket se elimina cuando el daemon se detiene limpiamente. Si un daemon es asesinado, el
+el archivo sobrante hace que el cliente recurra a un anexo local con una advertencia,
+porque nada escucha y por tanto nada coordina.
+
+Una commit inicia un daemon cuando no encuentra ninguno, por lo que el índice existe de forma predeterminada.
+`ETYMON_NO_DAEMON` se excluye; entonces nada escribe el índice y confirma el escaneo.
+`ETYMON_DAEMON_IDLE` es cuántos segundos de silencio se permite el daemon
+antes de irse (600 por defecto; 0 significa quedarse).
+
+# # TLS remoto
+
+```sh
+etymon daemon --listen 0.0.0.0:7443 \
+  --tls-cert server.pem \
+  --tls-key server.key
+```
+
+El mismo protocolo se sirve a través de TLS. No hay credenciales de pares de Unix en eso
+transporte, por lo que cada solicitud debe llevar un token al portador y `ETYMON_AUTH_SECRET` es
+requerido. El daemon nunca confía en un actor proporcionado por el cliente: registra el
+principal el kernel o los nombres de los tokens.
+
+# # Fichas
+
+```sh
+ETYMON_AUTH_SECRET=... etymon token --principal agent-7 --scope append --ttl 600
+```
+
+Un token tiene una duración corta y nombra un principal y uno o más ámbitos. lo mismo
+La política se aplica al agregar y en PUT desde la misma fuente. Una ficha no puede ser
+se utiliza para avanzar una referencia o detener el daemon a menos que tenga el alcance correspondiente.
+
+# # Arrendamientos
+
+Un contrato de arrendamiento es una promesa, no un candado. Dice quién puede adelantar un nombre por un tiempo, y
+caduca por sí solo, por lo que un cliente que muere no puede acceder al repositorio.
+
+```sh
+etymon lease acquire main --ttl 60 --holder agent-7
+etymon lease list
+etymon lease release <token>
+```
+
+- Se rechaza la adquisición de un nombre que ostenta otro titular.
+- Adquirir un nombre que ya tienes devuelve el mismo token y lo extiende.
+- Se rechaza un anexo que toque un árbitro arrendado a menos que lleve el token.
+- Un contrato de arrendamiento vence después de su TTL; no se necesita ningún proceso de limpieza.
+
+# # Reclamaciones de ruta
+
+Los reclamos son prefijos de ruta de asesoramiento. Nunca bloquean una escritura; estan revisados
+cuando se integra un cambio y una superposición se convierte en objeto de conflicto.
+
+```sh
+etymon claim take src/parser --ttl 120 --holder agent-7
+etymon claim list
+etymon claim release <token>
+```
+
+Un reclamo es una pista para otros agentes, no un mutex. Una fusión que encuentra superposiciones
+afirma informar del conflicto en lugar de elegir silenciosamente un bando.
+
+# # Mirando el árbol
+
+`etyemond` observa el árbol de trabajo con inotify y responde:
+
+- `Watching` — su hora de inicio y versión;
+- `Dirty`: rutas tocadas después de una versión.
+
+El índice registra el par bajo el cual se construyó. Cuando la pareja ya no coincide
+(daemon reiniciado, observador desbordado, sin daemon), la commit escanea en su lugar. ambos
+Los caminos deben producir el mismo árbol, que es lo que comparan las pruebas.
+
+Los espacios de trabajo se vigilan bajo pedido: `Watching` y `Dirty` llevan la raíz del árbol en
+el cuerpo del marco, vacío significa el propio directorio del repositorio. `Watches` sigue el ritmo
+a 64 árboles, los menos solicitados recientemente cayeron primero.
+
+Los sellos y marcadores de un espacio de trabajo se encuentran en `.etymon/workspaces/<id>/stats` y están
+escrito por el cliente, porque ese archivo tiene un escritor por construcción. Sólo el
+El `.etymon/index` compartido es del daemon.
+
+# # El índice es el del daemon.El daemon posee `.etymon/index`. Los clientes envían sellos con `Record`, y sólo el
+El daemon escribe el archivo, porque sólo él puede dar fe del marcador observador de los sellos.
+fueron tomados bajo. Por lo tanto, una commit inicia un daemon cuando no encuentra ninguno.
+
+# # Encuadre y límites
+
+Una solicitud por conexión. Un cuadro es una longitud decimal, una nueva línea, luego exactamente
+esa cantidad de bytes:
+
+```text
+<length>\n<payload>
+```
+
+`ETYMON_MAX_FRAME_BYTES` limita un fotograma antes de asignarlo; el valor predeterminado es
+16 MB. El daemon lee un cuadro por conexión y responde antes de aceptar.
+la siguiente conexión, por lo que esta también es la memoria vinculada por conexión. El control remoto
+El cliente lee la misma variable para el cuadro de respuesta.
+
+`ETYMON_RATE_LIMIT` limita las solicitudes por segundo por principal en un segundo fijo
+ventanas. `0` o desarmado significa ilimitado. La verificación se ejecuta después de la autenticación y
+antes del envío, por lo que una persona que llama por encima del límite recibe `rate limit exceeded` sin
+tocando el tronco o los arrendamientos. Un valor no válido detiene el daemon.
+
+# # Sondas
+
+Después de la autenticación:
+
+| Sonda | Respuesta |
+| --- | --- |
+| `ping` | `pong` |
+| `leader` | ID actual del líder de la balsa |
+| `epoch` | época de arrendamiento actual |
+
+Estos tres son la superficie de observabilidad de v1, con diagnósticos stderr y el
+Salida JSON versionada de comandos. No hay exportador de métricas ni seguimiento.
+coleccionista.
+
+# # Lo que el daemon no hace
+
+No calcula commits, árboles ni fusiones. Los clientes lo hacen localmente, porque
+esas son funciones puras de la base de datos de objetos, y empujarlas a través de una
+El proceso convertiría al daemon en un cuello de botella sin beneficio alguno.
+
+# # Una configuración multiagente
+
+```sh
+# One daemon for the repository
+etymon daemon
+
+# Each agent takes a lease before moving a branch
+etymon lease acquire feature/a --ttl 300 --holder agent-a
+
+# Each agent works in its own workspace
+etymon checkout feature/a ../work-a
+etymon workspace exec <id> -- cargo test
+
+# Commit and release
+etymon commit -m "Agent A change"
+etymon lease release <token>
+```
+
+`ETYMON_AGENT` nombra al agente en los límites y sellos del espacio de trabajo.
+`ETYMON_WORKSPACE_MAX` limita los espacios de trabajo activos por agente (64 de forma predeterminada).
+
+# # Solución de problemas
+
+* *`etymon: not a repository`.** El daemon y el cliente descubren `.etymon/repo`
+del directorio actual. Ejecutar desde dentro del repositorio o uno de sus
+espacios de trabajo.
+
+* *Un socket obsoleto.** El cliente recurre a un anexo local con una advertencia. Detener
+el proceso anterior, elimine el socket si ningún proceso lo posee e inicie el daemon
+otra vez.
+
+* *El daemon sale después de diez minutos.** Configure `ETYMON_DAEMON_IDLE=0` para mantenerlo,
+o `ETYMON_DAEMON_IDLE=<seconds>` para un tiempo de espera de inactividad diferente.
+
+* *Se rechaza una solicitud remota.** Verifique `ETYMON_AUTH_SECRET`, el token
+principal y ámbitos, y el certificado y la clave TLS.

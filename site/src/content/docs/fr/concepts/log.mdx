@@ -1,0 +1,95 @@
+---
+title: "Le journal des opérations"
+description: "L'enregistrement durable et ordonné des changements, des références et des époques de collection."
+---
+
+Le journal des opérations est le seul état mutable partagé dans un dépôt. Les objets sont
+immuables et adressés par le contenu, donc n'importe quel processus peut les écrire. Les références ne sont pas un
+base de données séparée : il s’agit d’une projection du journal.
+
+# # Ce qui se passe dans le journal
+
+Le journal ne contient que ce qui doit survivre à un crash et être convenu :
+
+- `change.created`
+- `change.sealed`
+- `ref.updated`
+- les époques de collecte
+
+Les baux, les espaces de travail et les écritures d’objets restent à l’écart. Un bail est éphémère et clôturé par
+l'époque du leader. Un espace de travail est une valeur locale. Un objet est déjà adressé par
+son contenu.
+
+# # Entrées
+
+Une entrée est un bloc d’en-tête suivi d’un corps :
+
+```text
+version: 3
+sequence: 42
+actor: uid:1000
+timestamp: 1795000000
+change.created: <uuid> <base-oid> <branch>
+change.sealed: <uuid> <tree-oid>
+ref.updated: refs/heads/main <old-oid> <new-oid>
+
+<optional body>
+```
+
+Les opérations inconnues sont rejetées et non ignorées. Un lecteur n’ignore jamais en silence
+déclare qu'il ne comprend pas.
+
+# # Lots atomiques
+
+Un commit est une entrée contenant `change.created`, `change.sealed` et
+`ref.updated` ensemble. Soit chaque opération prend effet, soit l’État est laissé
+intact. C'est ce qui fait un commit et le mouvement de référence qui le publie
+impossible d'être en désaccord.
+
+Les mouvements de référence sont des comparaisons et des échanges : une mise à jour dont l'ancienne valeur ne correspond pas à la
+celui actuel est rejeté. L'intégration simultanée est sécurisée sans verrou.
+
+# # Segments et sécurité en cas d'accident
+
+Les segments sont des images de :
+
+```text
+varint length || payload || 8-byte BLAKE3 checksum
+```
+
+En ouvert, une queue déchirée est tronquée à la dernière bonne image. Un crash coûte tout au plus
+l'entrée en cours d'écriture. Un lecteur ne tronque que lorsqu'il peut prendre le segment
+se verrouille.
+
+# # Un écrivain
+
+`etyemond` conserve le verrou de segment pendant toute sa durée de vie. Clients qui ne trouvent aucun daemon
+prenez le verrou par ajout (`append_exclusive`). Cela donne le cas commun
+Writer et le cas sans daemon constituent une solution de repli sûre.
+
+`etymon commit --offline` écrit dans la boîte d'envoi au lieu d'ajouter. `etymon sync`
+envoie les entrées en file d'attente via un daemon.
+
+# # Instantanés
+
+`etymon snapshot` écrit un instantané durable de l'état du journal et compacte le
+journal des opérations. Un instantané est lui-même adressé au contenu ; le journal peut être relu
+de là. `fsck` vérifie que la projection et les entrées concordent.
+
+# # Les références sont une projection
+
+`refs/heads/main`, `refs/tags/v0.2.0` et `HEAD` sont calculés en rejouant le
+journal. `etymon reflog` affiche le même historique le plus récent en premier. Rien n'écrit une référence
+fichier indépendamment d’une entrée.
+
+# # Inspection du journal
+
+```sh
+etymon log --limit 20
+etymon log --json
+etymon reflog main
+etymon snapshot
+```
+
+`log` parcourt les validations de `HEAD` ; `reflog` marche les mouvements de référence. Ils répondent différemment
+questions : "quelle est l'histoire ?" et "Comment ce nom est-il arrivé ici ?".

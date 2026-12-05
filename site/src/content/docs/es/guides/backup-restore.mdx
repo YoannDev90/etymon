@@ -1,0 +1,110 @@
+---
+title: "Copia de seguridad, restauración y verificación"
+description: "Copie el estado duradero de un repositorio con un manifiesto verificado y luego restáurelo en un directorio vacío."
+---
+
+Una copia de seguridad es una copia verificada del estado duradero de un repositorio:
+
+- `repo`, `HEAD`, `ready` y el sidecar del puente Git;
+- `objects/`, `dicts/`, `log/` y `outbox/`.
+
+Se excluyen los espacios de trabajo, cachés, sockets y archivos de bloqueo: son reconstruibles,
+proceso local o transitorio. La copia de seguridad contiene un repositorio, no una colección.
+
+# # Copia de seguridad
+
+```sh
+etymon backup /backups/etymon-2026-12-05
+etymon backup --stop-daemon /backups/etymon-point-in-time
+```
+
+`backup` rechaza un objetivo que no esté vacío. Se necesita la guardia de colección compartida, por lo que un
+El `etymon gc` concurrente no puede eliminar un objeto mientras se copia. Cada archivo va
+a través de un hasher BLAKE3 y el `manifest` se escribe al final.
+
+El orden es referencias, bandeja de salida, registro, objetos, diccionarios. Un escritor en vivo puede agregar
+entradas que la copia de seguridad no ve, pero no puede hacer que falte el nombre de una entrada copiada
+objeto. Por lo tanto, una copia de seguridad en vivo es un prefijo válido, no una instantánea de un instante.
+
+`--stop-daemon` detiene primero el daemon local, lo que proporciona un momento estricto
+copia de seguridad. El daemon permanece detenido; Inícielo de nuevo cuando finalice la copia de seguridad.
+
+# # Manifiesto
+
+```text
+etymon-backup: 1
+created: 1795000000
+entries: 42
+bytes: 1234567
+digest: <BLAKE3 of the body>
+
+<file BLAKE3> <length> <path>
+...
+```
+
+`digest` cubre el cuerpo, no el encabezado. Una restauración verifica el resumen del manifiesto,
+cada resumen y longitud de archivo, el recuento de entradas y el recuento de bytes.
+
+# # Restaurar
+
+```sh
+mkdir /restored
+etymon restore /backups/etymon-2026-12-05 /restored
+```
+
+El `.etymon` del objetivo debe estar ausente o vacío. Restaurar verifica todo antes
+crea `.etymon`; una copia de seguridad manipulada falla sin dejar una restaurada
+repositorio.
+
+Una vez que los archivos estén en su lugar, la restauración ejecuta `fsck` e informa `fsck clean`. uso
+`--no-verify` solo cuando la persona que llama lo verificará más tarde; un fsck fallido se informa como
+una restauración fallida, aunque el `.etymon` restaurado se conserva para su inspección.
+
+# # ¿Qué no está en la copia de seguridad?
+
+- espacios de trabajo y sus superposiciones;
+- `.etymon/index` y `stats` por espacio de trabajo;
+- enchufes y limas de bloqueo;
+- el contador `store-bytes` y su cerradura.
+
+El contador y la cerradura son cachés, no un estado duradero: se reconstruyen al día siguiente.
+escribir cuando esté ausente. Una restauración es un momento determinado, no un reemplazo del
+registro de operaciones. Un agente debe recrear sus espacios de trabajo desde el repositorio restaurado.
+
+# # Una rutina segura
+
+```sh
+# Nightly, with a quiescent daemon
+etymon backup --stop-daemon /backups/etymon-$(date +%F)
+
+# Verify the copy in a scratch directory
+rm -rf /tmp/etymon-restore
+etymon restore /backups/etymon-$(date +%F) /tmp/etymon-restore
+cd /tmp/etymon-restore
+etymon fsck
+```
+
+# # Copia de seguridad en vivo versus copia de seguridad detenida
+
+| Modo | Consistencia | daemon |
+| --- | --- | --- |
+| `backup TARGET` | prefijo válido; un escritor simultáneo puede agregar entradas que la copia de seguridad omite | sigue funcionando |
+| `backup --stop-daemon TARGET` | momento en el tiempo | detenido antes de la copia; empezar de nuevo después |
+
+Utilice el modo en vivo cuando la ventana de respaldo sea más importante que el momento exacto
+consistencia. Utilice `--stop-daemon` antes de un lanzamiento, una migración o cualquier operación
+donde "el estado en este instante" es el requisito.
+
+# # Modos de falla
+
+* *El objetivo no está vacío.** `backup` y `restore` se niegan en lugar de fusionarse.
+
+* *El manifiesto no se verifica.** La copia de seguridad está dañada o fue modificada. Restaurar
+no crea nada.
+
+* *`fsck` falla después de la restauración.** Los archivos están en su lugar y se conservan para su inspección.
+La copia de seguridad se verificó, por lo que la falla es un error del repositorio; mantener el restaurado
+directorio y el manifiesto.
+
+* *Falta un espacio de trabajo.** No se realizan copias de seguridad de los espacios de trabajo intencionalmente. recrear
+ellos con `etymon checkout` de las referencias restauradas.

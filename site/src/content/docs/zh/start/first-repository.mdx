@@ -1,0 +1,165 @@
+---
+title: "你的第一个仓库"
+description: "创建仓库、提交文件、检查日志并打开工作区。"
+---
+
+此页面是完整的第一个会话。每个命令都从包含要跟踪的文件的目录 
+ 运行。
+
+# # 创建仓库
+
+```sh
+mkdir hello-etymon
+cd hello-etymon
+etymon init
+```
+
+`init` 使用仓库标头、空对象存储和 
+ 初始值写入 `.etymon/` `HEAD`。它不会创建提交。
+
+```console
+$ ls -la .etymon
+HEAD
+objects/
+repo
+```
+
+`HEAD` 是符号引用。直到第一次提交，它指向分支
+名称`main`，该分支还没有对象。
+
+## 写一些东西
+
+```sh
+cat > lib.rs <<'RS'
+pub fn add(left: u64, right: u64) -> u64 {
+    left + right
+}
+
+pub fn double(value: u64) -> u64 {
+    add(value, value)
+}
+RS
+```
+
+`status`将工作目录与分支提示进行比较。在新的仓库上
+提示为空，因此每个文件都是新的：
+
+```console
+$ etymon status
+A lib.rs
+```
+
+## 提交
+
+```sh
+etymon commit -m "Add add and double"
+```
+
+A 提交是一个包含`change.created`、`change.sealed`的日志条目和
+`ref.updated`。提交和发布它的引用移动不能不一致。
+
+```console
+$ etymon log --limit 1
+commit 2f3a...
+Author: you <you@example.com> 1760000000 +0000
+
+    Add add and double
+```
+
+标识符在规范提交字节上是 BLAKE3。它不是 SHA-1 或 
+SHA-256 Git 标识符。Git 桥在导入历史记录时会保留原始 Git 标识符。
+
+# # 更改一个文件
+
+```sh
+cat >> lib.rs <<'RS'
+
+pub fn triple(value: u64) -> u64 {
+    add(double(value), value)
+}
+RS
+etymon status
+etymon commit -m "Add triple"
+```
+
+`status` 显示修改后的路径。触及一个文件的第二次提交
+重写一个文件并通过标识符重用每个未更改的子树。
+
+## 读取日志
+
+```sh
+etymon log
+etymon log --limit 2
+etymon log --json
+```
+
+`log`默认情况下从`HEAD`走父母。`--limit 0`表示不限制，即
+也是默认的。`--json` 发出 
+[JSON 输出](/etymon/zh/reference/json/)。
+
+# # 中描述的版本化信封创建分支
+
+```sh
+etymon branch feature
+etymon branch
+```
+
+`branch feature` 从随后的提交 `HEAD` 开始。它是幂等的：再次请求相同的目标会成功，请求不同的目标会被拒绝
+而不是默默地移动引用。
+
+# # 打开工作区
+
+`checkout` 将提交写入目录。目标必须不存在或为空。
+
+```sh
+mkdir ../hello-feature
+etymon checkout feature ../hello-feature
+cd ../hello-feature
+etymon status
+```
+
+新目录带有工作区标记。`commit` 从内部记录 
+ 覆盖，将其折叠到底部，密封提交并推进分支。提交后，
+ 工作区再次干净。
+
+```sh
+cat > notes.md <<'MD'
+# Notes
+MD
+etymon commit -m "Add notes"
+etymon log --limit 1
+```
+
+# # 询问代码它包含什么
+
+```sh
+etymon symbols lib.rs
+etymon callers add
+etymon impact add
+etymon map HEAD --json > map.json
+etymon map HEAD --html map.html
+xdg-open map.html
+```
+
+`symbols` 读取一个文件。`callers`和`impact`在修改时读取图形。
+`map`导出整个图形；`--html` 编写一个带有搜索、
+ 过滤器和详细信息面板的独立页面。
+
+# # 验证仓库
+
+```sh
+etymon fsck
+```
+
+`fsck` 验证每个对象、引用和更改，并报告无法访问的对象。
+ 无法访问的对象不会损坏：它是没有引用、引用日志、
+ready 分支、更改、工作区或纪元到达的对象。`etymon gc --dry-run` 显示 
+ 集合会删除什么。
+
+# # 下一步去哪里
+
+- [日常工作流程](/etymon/zh/start/everyday-workflow/) 用于分支、审查和 
+ 集成。
+- [对象和身份](/etymon/zh/concepts/objects/) 用于背后的模型 the
+ 标识符。
+- [阅读代码图](/etymon/zh/guides/code-map/) 以获取图形格式。

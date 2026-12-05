@@ -1,0 +1,158 @@
+---
+title: "导入和导出 Git"
+description: "使用保真度报告在对象级别移入和移出 Git 仓库。"
+---
+
+`etymon-git` 是一个迁移桥，而不是有线协议实现。它读取 
+a 本地 Git 对象存储并将相同的历史记录写入 Etymon，并将 
+Etymon 历史记录写回到新的或空的 Git 工作树或裸仓库中。
+
+# # Import
+
+`etymon git import` 不会克隆 URL。首先使用 Git 克隆，然后将 
+ 本地仓库导入到空的 Etymon 仓库中。
+
+```sh
+# 1. Clone the Git source
+git clone https://github.com/YoannDev90/etymon source
+
+# 2. Create a separate Etymon repository
+mkdir target
+cd target
+etymon init
+
+# 3. Import the local Git repository
+etymon git import ../source
+```
+
+第一次导入需要空的 Etymon 仓库。后来的导入会更新移动的 
+ 引用，添加新对象，并删除 sidecar 记录 
+ 的引用，但源不再有。
+
+```console
+$ etymon git import ../source
+import 1276 blobs, 1147 trees, 141 commits, 3 tags, 6 refs
+```
+
+人工报告是一行，后面是 `skipped ...` 行，用于 
+ 桥拒绝的任何内容。`--json` 在版本化信封中返回相同的计数。
+
+# # 保留什么
+
+- 松散和打包对象：blob、树、提交和带注释的标签；
+- 打包索引 v1 和 v2、PACK v2 和 v3、`OFS_DELTA` 和 `REF_DELTA`链；
+- SHA-1 和 SHA-256 标识符，从仓库配置中选择；
+- 文件、可执行文件、符号链接、子树和 gitlink 模式；
+- `refs/`、`packed-refs` 下的引用和符号引用；
+- `HEAD`，符号或分离；
+- 未知的提交和标记标头，保留为 Etymon `extra` 字段；
+- 命名桥拒绝的每个引用或对象的保真度报告。
+
+Git 链接保留而不获取子模块：原始 Git 标识符是 
+ 存储在 Etymon 树条目标识符的开头，其余部分则存储在 Zero.
+Export 用仓库的宽度读回它。
+
+# # 拒绝什么
+
+- 替代对象存储：只存在于`objects/info/alternates`
+的基数丢失，不是静默获取；
+- LFS 指针扩展，子模块获取，移植和替换语义；
+- 导出到包文件（Git 可以打包松散对象本身）；
+- 不支持的模式或引用，在报告中列出并跳过；
+- 无法从松散对象或本地包解析其对象的引用。
+
+在稍后失败之前写入的对象作为无法访问的对象保留在存储中。
+`etymon fsck`列出它们，`etymon gc` 可以删除它们。
+
+# # 增量导入
+
+无需日志即可恢复导入。每个对象都是内容寻址的，并以原子方式写入 
+，因此重新运行中断的遍历会跳过存在的内容，而 
+ 会继续缺少的内容。仅在写入所有 
+ 对象后才会应用引用更新，因此崩溃会留下有效的前缀，而不是一半引用。
+
+未更改的仓库不会附加任何内容。第二次导入检查这一点，并且 
+ 更改或删除的引用检查增量路径：
+
+```sh
+etymon git import ../source
+etymon git import ../source   # no new log entry
+```
+
+对象格式是从 Git
+ 配置中 `[extensions]` 下的 `objectformat` 读取的，默认为 SHA-1。Import 将其记录在 `.etymon/git`:
+
+```text
+etymon-git: 1
+hash: sha1
+```
+
+Export 读取 sidecar 并写入匹配的 Git 配置。未知格式为 
+ 被拒绝，长度与配置格式不一致的标识符为 
+ 格式错误，不可猜测。
+
+# # 导出 
+
+```sh
+mkdir ../exported
+etymon git export ../exported
+cd ../exported
+git fsck --full
+git log --oneline -5
+```
+
+目标可能不存在，一个空的 Git 工作树（`git init` 没有对象、
+refs 或 reflogs），或空的裸仓库。已经具有对象 
+ 或引用的目标将被拒绝，而不是与导出的历史记录混合。
+
+Export 从其 Etymon 对等体重建每个 Git 对象，而不是读取 side
+ 表。Blob 是字节相同的，树使用 Git 的目录后缀排序和 
+ 模式拼写，提交和标记重新创建 Git 标题行。未知的 
+ 标头按照导入的顺序写入，位于标准 
+ 标头之后。这与 Git 的规范提交和标记标头顺序完全相同。
+
+A 手写对象，在 `author` 或 
+`committer` 标准化之前交错非标准标头；它的对象标识符可以更改，因此桥不会声明该对象的准确性。
+
+内部`refs/etymon/*`集合引用不会导出。
+
+## 往返检查
+
+退出标准是：
+
+```text
+export(import(repo)) reproduces every reachable object id of the source repository
+```
+
+A 对您的实际检查自己的仓库：
+
+```sh
+etymon git import ../source
+etymon git export ../roundtrip
+git -C ../source rev-list --objects --all | sort > /tmp/source.txt
+git -C ../roundtrip rev-list --objects --all | sort > /tmp/roundtrip.txt
+diff -u /tmp/source.txt /tmp/roundtrip.txt
+```
+
+的对象标识符应该匹配。Etymon 标识符不会：Etymon 使用
+BLAKE3 及其自己的规范编码。桥将 Git 标识符
+保留在导出所需的树条目和提交标头内。
+
+# # JSON
+
+```sh
+etymon git import ../source --json
+etymon git export ../roundtrip --json
+```
+
+该报告有 `blobs`、`trees`、`commits`、`tags`、`refs`、`skipped` 和 
+`clean`。当没有跳过任何内容时，`clean` 为 true。
+
+# # 常见错误
+
+- 将 URL 传递给 `etymon git import`。先克隆；参数是路径。
+ - 在 Etymon 仓库外部运行命令。它从当前目录中发现 `.etymon/repo`
+。
+ - 克隆到已包含名为 `etymon` 的文件的目录。选择 
+ 一个明确的目标：`git clone URL source`.
+ - 导出到非空 Git 仓库。这座桥拒绝混合历史。

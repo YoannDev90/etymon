@@ -1,0 +1,130 @@
+---
+title: "构建和测试"
+description: "工具链、测试命令、黄金向量以及必须通过的 lint。"
+---
+
+## 工具链
+
+工作区使用 Rust version 2024 和`rust-version = "1.89"`。一个 `rustup`
+ 工具链就足够了：
+
+```sh
+rustup toolchain install 1.89
+cargo +1.89 build --workspace --locked
+```
+
+`mise.toml` 列出了维护人员使用的工具。如果 `mise` 可用：
+
+```sh
+mise trust
+mise install
+```
+
+# # Build
+
+```sh
+cargo build --workspace
+cargo build --release --locked
+```
+
+发布配置文件是发布工作流打包的内容。调试版本是
+enough 用于测试。
+
+## 测试
+
+```sh
+cargo test --workspace
+```
+
+全套套件是事实的来源。更快的本地循环：
+
+```sh
+cargo test -p etymon-core
+cargo test -p etymon-semantic
+cargo test -p etymon-cli
+cargo test -p etymon-cli --test cli map_writes_a_self_contained_html_view
+```
+
+CLI 集成测试创建临时仓库并运行真正的二进制文件。
+它们比单元测试慢，但它们执行用户运行的路径。
+
+## 黄金向量
+
+`crates/etymon-core/tests/vectors/vectors.txt`已签入。它固定
+规范编码：
+
+- 编码器的更改必须在同一提交中更新向量；
+- 向量的差异是审查；
+- 解码器必须拒绝每一种非规范形式，而不仅仅是接受规范的
+。
+
+```sh
+cargo test -p etymon-core --test vectors
+```
+
+永远不要重新生成向量让失败的测试通过。首先确定哪一边是 
+ 错误：编码器或期望。
+
+# # Lints
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
+```
+
+`unsafe` 在工作区范围内被拒绝。一个例外是 CLI 恢复了 
+ 默认 `SIGPIPE` 行为，并标有 `#[allow(unsafe_code)]` 和注释。
+`missing_docs` 是一个警告；新的公共项目应该有文档注释。
+
+`cargo deny` 检查许可证、建议、重复的依赖项和来源。
+配置位于 `deny.toml` 中。
+
+# # 文档
+
+该站点是 Astro/Starlight 项目下的`site/`：
+
+```sh
+npm --prefix site install
+npm --prefix site run build
+npm --prefix site run dev
+```
+
+构建写入`site/dist/`。GitHub Pages 工作流程从 
+`main` 发布它。请参阅[文档和 wiki](/etymon/zh/contributing/docs-wiki/)。
+
+# # 基准
+
+`benches/daemon.sh` 衡量智能体立即提交。测量的数字活在
+`docs/BENCHMARKS.md`中，具有测量的形状。当测量发生变化时更新文档
+；切勿引用没有它的数字。
+
+# # CI
+
+CI 工作流程运行：
+
+- `cargo fmt --all -- --check`;
+- `cargo clippy --workspace --all-targets -- -D warnings`;
+- `cargo test --workspace`;
+- `cargo deny check`；
+- 使用 Rust 1.89 构建的 MSRV；
+- 设置 `ETYMON_TEST_BTRFS` 并且 btrfs 卷 
+ 可用时的条件 btrfs 作业。
+
+在本地通过但 CI 失败的更改通常是平台差异：
+仅限 Linux 的 API、缺少可选工具或假设可写 home
+ 目录的测试。
+
+# # 预推送检查表 
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+npm --prefix site run build
+```
+
+如果更改触及格式，请更新`docs/FORMAT.md` 和向量。如果它
+触及命令，则更新站点页面和 wiki 源。如果更改了 
+ 测量，请更新 `docs/BENCHMARKS.md`.
