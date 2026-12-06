@@ -38,6 +38,7 @@ etymon-semantic = { path = "../etymon-semantic", version = "0.3.1" }
 etymon-storage = { path = "../etymon-storage", version = "0.3.1" }
 etymon-update = { path = "../etymon-update", version = "0.3.1" }
 etymon-workspace = { path = "../etymon-workspace", version = "0.3.1" }
+ed25519-dalek = "2"
 
 [features]
 # Measurement-only FastCDC window overrides; never enable for a release binary.

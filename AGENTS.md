@@ -155,7 +155,11 @@ authorization, and `etymon gc` roots.
   bearer token is refused on plaintext. Remote clients pin the server with
   `--tls-ca`/`--tls-server-name`. Immutable objects are cached with the oid as
   `ETag`; conditional `GET` returns `304`; errors and writes are `no-store`.
-- `--json` is the machine form; `docs/JSON.md` is the schema. Results carry
+- Portable index manifests can be signed: `etymon index keygen --out <file>`
+  writes a 32-byte Ed25519 secret key, `index publish --sign-key` uploads a
+  `signed-index: 1` envelope, and `index fetch --verify-key` checks it. The
+  envelope is an ordinary blob; the signature covers the canonical manifest
+  bytes, not the envelope. `--json` is the machine form; `docs/JSON.md` is the schema. Results carry
   `schema: 1`, `command`, `ok`, and errors carry a stable `code`. `--limit`
   and `truncated` bound `log`, `semantic-diff`, `fsck` and `gc`.
 - Encoders are canonical: one logical value, one byte representation. Decoders

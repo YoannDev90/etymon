@@ -14,6 +14,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use etymon_core::Error as CoreError;
 use etymon_core::hash::hash_payload;
 use etymon_core::header::HeaderBlock;
@@ -26,6 +27,9 @@ pub const ARTIFACT_FORMAT: u32 = 1;
 
 /// Version of the manifest format.
 pub const MANIFEST_FORMAT: u32 = 1;
+
+/// Version of the signed-manifest envelope.
+pub const SIGNED_MANIFEST_FORMAT: u32 = 1;
 
 /// Errors from the artifact store.
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +72,9 @@ pub enum Error {
     /// The manifest is not canonical.
     #[error("malformed manifest: {0}")]
     MalformedManifest(String),
+    /// The signed manifest is not canonical or its signature does not verify.
+    #[error("signature error: {0}")]
+    Signature(String),
 }
 
 /// What a derived artifact describes.
@@ -464,6 +471,149 @@ impl Manifest {
     }
 }
 
+/// A manifest plus an Ed25519 signature over its canonical bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedManifest {
+    /// Blob identifier of the signed manifest.
+    pub manifest: Oid,
+    /// Ed25519 public key that produced the signature.
+    pub signer: [u8; 32],
+    /// Ed25519 signature over the manifest bytes.
+    pub signature: [u8; 64],
+}
+
+impl SignedManifest {
+    /// Signs a manifest with `key`.
+    pub fn sign(manifest: &Manifest, key: &SigningKey) -> Result<Self, Error> {
+        let bytes = manifest.encode()?;
+        let signature = key.sign(&bytes);
+        Ok(Self {
+            manifest: hash_payload(ObjectType::Blob, &bytes),
+            signer: key.verifying_key().to_bytes(),
+            signature: signature.to_bytes(),
+        })
+    }
+
+    /// Encodes the envelope canonically.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut block = HeaderBlock::new();
+        block.push("signed-index", SIGNED_MANIFEST_FORMAT.to_string())?;
+        block.push("manifest", self.manifest.to_hex())?;
+        block.push("signer", hex_encode(&self.signer))?;
+        block.push("signature", hex_encode(&self.signature))?;
+        Ok(block.encode())
+    }
+
+    /// Decodes and validates the envelope's canonical form.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let (block, body) = HeaderBlock::parse(bytes)?;
+        if !body.is_empty() {
+            return Err(Error::Signature("unexpected body".to_string()));
+        }
+        let version = SIGNED_MANIFEST_FORMAT.to_string();
+        let manifest = block
+            .get("manifest")
+            .and_then(|value| Oid::from_hex(value).ok())
+            .ok_or_else(|| Error::Signature("manifest is invalid".to_string()))?;
+        let signer = block
+            .get("signer")
+            .and_then(decode_hex_32)
+            .ok_or_else(|| Error::Signature("signer is invalid".to_string()))?;
+        let signature = block
+            .get("signature")
+            .and_then(decode_hex_64)
+            .ok_or_else(|| Error::Signature("signature is invalid".to_string()))?;
+        let signed = Self {
+            manifest,
+            signer,
+            signature,
+        };
+        if !headers_are(
+            &block,
+            &[
+                ("signed-index", version.as_str()),
+                ("manifest", &signed.manifest.to_hex()),
+                ("signer", &hex_encode(&signer)),
+                ("signature", &hex_encode(&signature)),
+            ],
+        ) {
+            return Err(Error::Signature("unexpected headers".to_string()));
+        }
+        if signed.encode()? != bytes {
+            return Err(Error::Signature(
+                "the bytes are not the canonical encoding".to_string(),
+            ));
+        }
+        Ok(signed)
+    }
+
+    /// Verifies the signature over `manifest_bytes`.
+    ///
+    /// When `expected` is supplied, the envelope's signer must match it.
+    pub fn verify(
+        &self,
+        manifest_bytes: &[u8],
+        expected: Option<&VerifyingKey>,
+    ) -> Result<Oid, Error> {
+        if let Some(expected) = expected
+            && expected.to_bytes() != self.signer
+        {
+            return Err(Error::Signature(
+                "the envelope was signed by another key".to_string(),
+            ));
+        }
+        let key = VerifyingKey::from_bytes(&self.signer)
+            .map_err(|error| Error::Signature(error.to_string()))?;
+        let signature = Signature::from_bytes(&self.signature);
+        key.verify(manifest_bytes, &signature)
+            .map_err(|error| Error::Signature(error.to_string()))?;
+        let oid = hash_payload(ObjectType::Blob, manifest_bytes);
+        if oid != self.manifest {
+            return Err(Error::Signature(
+                "the manifest does not hash to the envelope's oid".to_string(),
+            ));
+        }
+        Ok(oid)
+    }
+
+    /// The blob identifier of the encoded envelope.
+    pub fn oid(&self) -> Result<Oid, Error> {
+        Ok(hash_payload(ObjectType::Blob, &self.encode()?))
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn decode_hex_32(text: &str) -> Option<[u8; 32]> {
+    let bytes = decode_hex(text)?;
+    bytes.try_into().ok()
+}
+
+fn decode_hex_64(text: &str) -> Option<[u8; 64]> {
+    let bytes = decode_hex(text)?;
+    bytes.try_into().ok()
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().chunks(2) {
+        let high = char::from(pair[0]).to_digit(16)?;
+        let low = char::from(pair[1]).to_digit(16)?;
+        out.push(((high << 4) | low) as u8);
+    }
+    Some(out)
+}
+
 fn headers_are(block: &HeaderBlock, expected: &[(&str, &str)]) -> bool {
     block.entries().len() == expected.len()
         && block.entries().iter().zip(expected).all(
@@ -632,6 +782,35 @@ mod tests {
         let decoded = Manifest::decode(&manifest.encode().expect("encode")).expect("decode");
         assert_eq!(decoded, manifest);
         assert_eq!(manifest.oid().expect("oid"), decoded.oid().expect("oid"));
+    }
+
+    #[test]
+    fn a_signed_manifest_round_trips_and_rejects_tampering() {
+        use ed25519_dalek::SigningKey;
+
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let manifest = Manifest::default();
+        let signed = SignedManifest::sign(&manifest, &key).expect("sign");
+        let encoded = signed.encode().expect("encode");
+        let decoded = SignedManifest::decode(&encoded).expect("decode");
+        assert_eq!(decoded, signed);
+        assert_eq!(
+            decoded
+                .verify(
+                    &manifest.encode().expect("bytes"),
+                    Some(&key.verifying_key())
+                )
+                .expect("verify"),
+            manifest.oid().expect("oid")
+        );
+
+        let mut tampered = manifest.encode().expect("bytes");
+        tampered.push(b'x');
+        assert!(
+            decoded
+                .verify(&tampered, Some(&key.verifying_key()))
+                .is_err()
+        );
     }
 
     #[test]

@@ -230,6 +230,12 @@ pub enum IndexAction {
     },
     /// Verify every artifact against its key and content hash.
     Verify,
+    /// Create an Ed25519 signing key and print its public key.
+    Keygen {
+        /// File that will hold the 32-byte secret key as hex; it must not exist.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Publish a manifest and its artifacts to a content-addressed server.
     Publish {
         /// Server address, as host:port.
@@ -244,10 +250,13 @@ pub enum IndexAction {
         /// Server name in the certificate; defaults to `localhost`.
         #[arg(long)]
         tls_server_name: Option<String>,
+        /// Sign the manifest with this Ed25519 secret key file.
+        #[arg(long)]
+        sign_key: Option<PathBuf>,
     },
     /// Fetch a manifest and its artifacts from a content-addressed server.
     Fetch {
-        /// Manifest object identifier printed by `index publish`.
+        /// Manifest or signed-envelope object identifier printed by `index publish`.
         manifest: String,
         /// Server address, as host:port.
         #[arg(long)]
@@ -258,6 +267,9 @@ pub enum IndexAction {
         /// Server name in the certificate; defaults to `localhost`.
         #[arg(long)]
         tls_server_name: Option<String>,
+        /// Require a signature by this Ed25519 public key, as hex or a file.
+        #[arg(long)]
+        verify_key: Option<String>,
     },
 }
 

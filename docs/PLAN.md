@@ -564,8 +564,10 @@ Phase 1 exit criteria.
   documented as such.
 - **Trust model.** Agents are untrusted clients of the daemon and are authorized
   per scope. A fetched artifact is untrusted input: decoders are fuzzed and an
-  artifact is verified against the object ID it declares. Whether artifacts are
-  signed is still open.
+  artifact is verified against the object ID it declares. Portable index
+  manifests can be signed with Ed25519 (`index keygen`, `publish --sign-key`,
+  `fetch --verify-key`); release archives and packages are Sigstore-signed. The
+  operation log is still not signed.
 
 The full backlog of undecided questions, including the ones blocking the first
 commit, lives in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).

@@ -16,6 +16,9 @@ header keeps its own major format version.
   `.git/lfs/objects` cache and reports missing or invalid cached objects.
 - `ETYMON_RAFT_MTLS`: requires Raft peers to present a certificate signed by
   `ETYMON_RAFT_TLS_CA`, in addition to the shared secret.
+- `etymon index keygen`, `index publish --sign-key` and
+  `index fetch --verify-key`: Ed25519 signatures over portable index manifests,
+  carried by a signed envelope object.
 
 ### Fixed
 

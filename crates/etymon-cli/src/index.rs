@@ -1,12 +1,16 @@
 //! Portable derived artifacts: list, verify, publish and fetch.
 
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use etymon_cas::Store as CasStore;
 use etymon_core::hash::{decode_object, encode_object, hash_payload};
 use etymon_core::object::ObjectType;
-use etymon_index::{Manifest, Store};
+use etymon_index::{Manifest, SignedManifest, Store};
 use serde_json::json;
 
 use crate::json;
@@ -16,16 +20,19 @@ pub fn run(action: IndexAction, json_output: bool) -> Result<()> {
     match action {
         IndexAction::List { kind } => list(kind.as_deref(), json_output),
         IndexAction::Verify => verify(json_output),
+        IndexAction::Keygen { out } => keygen(&out, json_output),
         IndexAction::Publish {
             server,
             kind,
             tls_ca,
             tls_server_name,
+            sign_key,
         } => publish(
             &server,
             kind.as_deref(),
             tls_ca,
             tls_server_name,
+            sign_key.as_deref(),
             json_output,
         ),
         IndexAction::Fetch {
@@ -33,13 +40,46 @@ pub fn run(action: IndexAction, json_output: bool) -> Result<()> {
             server,
             tls_ca,
             tls_server_name,
-        } => fetch(&manifest, &server, tls_ca, tls_server_name, json_output),
+            verify_key,
+        } => fetch(
+            &manifest,
+            &server,
+            tls_ca,
+            tls_server_name,
+            verify_key.as_deref(),
+            json_output,
+        ),
     }
 }
 
 fn store() -> Result<Store> {
     let repo = discover()?;
     Ok(Store::open(repo.artifacts_dir()))
+}
+
+fn keygen(out: &Path, json_output: bool) -> Result<()> {
+    let mut secret = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut secret))
+        .context("reading 32 bytes from /dev/urandom")?;
+    let key = SigningKey::from_bytes(&secret);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(out)
+        .with_context(|| format!("create {}", out.display()))?;
+    writeln!(file, "{}", hex_encode(&secret))?;
+    let public = hex_encode(&key.verifying_key().to_bytes());
+    if json_output {
+        json::emit(&json::value(
+            "index",
+            json!({"public_key": public, "secret_key": out}),
+        ))?;
+    } else {
+        println!("{public}");
+    }
+    Ok(())
 }
 
 fn list(kind: Option<&str>, json_output: bool) -> Result<()> {
@@ -139,6 +179,7 @@ fn publish(
     kind: Option<&str>,
     tls_ca: Option<PathBuf>,
     tls_server_name: Option<String>,
+    sign_key: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
     let store = store()?;
@@ -163,14 +204,35 @@ fn publish(
         .put_resumable(oid, &encoded, 8 << 20)
         .context("publishing the manifest")?;
 
+    let signed = match sign_key {
+        Some(path) => {
+            let key = read_signing_key(path)?;
+            let signed = SignedManifest::sign(&manifest, &key)?;
+            let bytes = signed.encode()?;
+            let signed_oid = hash_payload(ObjectType::Blob, &bytes);
+            let encoded = encode_object(ObjectType::Blob, &bytes);
+            client
+                .put_resumable(signed_oid, &encoded, 8 << 20)
+                .context("publishing the signed manifest")?;
+            Some((signed_oid, signed))
+        }
+        None => None,
+    };
+
     if json_output {
-        json::emit(&json::value(
-            "index",
-            json!({
-                "manifest": oid.to_hex(),
-                "artifacts": manifest.entries.len(),
-            }),
-        ))?;
+        let mut value = json!({
+            "manifest": oid.to_hex(),
+            "artifacts": manifest.entries.len(),
+        });
+        if let Some((signed_oid, signed)) = &signed {
+            value["signed_manifest"] = json!(signed_oid.to_hex());
+            value["signer"] = json!(hex_encode(&signed.signer));
+        }
+        json::emit(&json::value("index", value))?;
+    } else if let Some((signed_oid, signed)) = &signed {
+        println!("manifest {}", oid.to_hex());
+        println!("signed {}", signed_oid.to_hex());
+        println!("signer {}", hex_encode(&signed.signer));
     } else {
         println!("{oid}");
     }
@@ -182,17 +244,31 @@ fn fetch(
     server: &str,
     tls_ca: Option<PathBuf>,
     tls_server_name: Option<String>,
+    verify_key: Option<&str>,
     json_output: bool,
 ) -> Result<()> {
-    let manifest_oid = parse_oid(manifest)?;
+    let input_oid = parse_oid(manifest)?;
     let client = cas::client(cas::parse_server(server)?, tls_ca, tls_server_name)?;
-    let encoded = client.download(manifest_oid)?;
-    CasStore::verify(manifest_oid, &encoded)?;
-    let (object_kind, payload) = decode_object(&encoded)?;
-    if object_kind != ObjectType::Blob {
-        bail!("the manifest object is not a blob");
-    }
-    let manifest = Manifest::decode(payload)?;
+    let first = download_blob(&client, input_oid)?;
+    let (manifest_oid, manifest_bytes, signer) = match SignedManifest::decode(&first) {
+        Ok(signed) => {
+            let expected = match verify_key {
+                Some(value) => Some(read_verifying_key(value)?),
+                None => None,
+            };
+            let manifest_oid = signed.manifest;
+            let manifest_bytes = download_blob(&client, manifest_oid)?;
+            signed.verify(&manifest_bytes, expected.as_ref())?;
+            (manifest_oid, manifest_bytes, Some(signed.signer))
+        }
+        Err(_) => {
+            if verify_key.is_some() {
+                bail!("the manifest is not signed");
+            }
+            (input_oid, first, None)
+        }
+    };
+    let manifest = Manifest::decode(&manifest_bytes)?;
     if manifest.oid()? != manifest_oid {
         bail!("the manifest does not hash to {manifest_oid}");
     }
@@ -219,15 +295,77 @@ fn fetch(
     }
 
     if json_output {
-        json::emit(&json::value(
-            "index",
-            json!({
-                "manifest": manifest_oid.to_hex(),
-                "artifacts": manifest.entries.len(),
-            }),
-        ))?;
+        let mut value = json!({
+            "manifest": manifest_oid.to_hex(),
+            "artifacts": manifest.entries.len(),
+            "signed": signer.is_some(),
+        });
+        if let Some(signer) = signer {
+            value["signer"] = json!(hex_encode(&signer));
+        }
+        json::emit(&json::value("index", value))?;
     } else {
+        if let Some(signer) = signer {
+            println!("signed by {}", hex_encode(&signer));
+        }
         println!("{} artifact(s) fetched", manifest.entries.len());
     }
     Ok(())
+}
+
+fn download_blob(client: &etymon_cas::Client, oid: etymon_core::oid::Oid) -> Result<Vec<u8>> {
+    let encoded = client.download(oid)?;
+    CasStore::verify(oid, &encoded)?;
+    let (object_kind, payload) = decode_object(&encoded)?;
+    if object_kind != ObjectType::Blob {
+        bail!("object {oid} is not a blob");
+    }
+    Ok(payload.to_vec())
+}
+
+fn read_signing_key(path: &Path) -> Result<SigningKey> {
+    let text =
+        fs::read_to_string(path).with_context(|| format!("read signing key {}", path.display()))?;
+    let bytes =
+        decode_hex(text.trim()).ok_or_else(|| anyhow::anyhow!("signing key is not hexadecimal"))?;
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("signing key must be 32 bytes"))?;
+    Ok(SigningKey::from_bytes(&bytes))
+}
+
+fn read_verifying_key(value: &str) -> Result<VerifyingKey> {
+    let text = if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        value.to_string()
+    } else {
+        fs::read_to_string(value).with_context(|| format!("read public key {value}"))?
+    };
+    let bytes =
+        decode_hex(text.trim()).ok_or_else(|| anyhow::anyhow!("public key is not hexadecimal"))?;
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("public key must be 32 bytes"))?;
+    VerifyingKey::from_bytes(&bytes).map_err(|error| anyhow::anyhow!("public key: {error}"))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().chunks(2) {
+        let high = char::from(pair[0]).to_digit(16)?;
+        let low = char::from(pair[1]).to_digit(16)?;
+        out.push(((high << 4) | low) as u8);
+    }
+    Some(out)
 }

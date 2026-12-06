@@ -181,10 +181,20 @@ no test file is reached.
 ```
 
 The envelope is `ok: false` when `problems` is not empty. `index publish` and
-`index fetch` report the manifest and the number of artifacts:
+`index fetch` report the manifest and the number of artifacts. A signed publish
+also names the envelope object and the public key; a signed fetch sets `signed`
+and names the key it verified:
 
 ```json
-{"manifest": "...", "artifacts": 2}
+{"manifest": "...", "artifacts": 2, "signed_manifest": "...", "signer": "..."}
+{"manifest": "...", "artifacts": 2, "signed": true, "signer": "..."}
+```
+
+`index keygen --json` reports the public key and the file that holds the secret
+key:
+
+```json
+{"public_key": "...", "secret_key": "signing.key"}
 ```
 
 ### `review`

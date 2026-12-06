@@ -1756,6 +1756,99 @@ fn map_writes_a_self_contained_html_view() {
 }
 
 #[test]
+fn a_signed_semantic_manifest_publishes_and_fetches() {
+    let source = tempfile::tempdir().expect("tempdir");
+    let root = source.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn helper(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["callers", "helper"]).status.success());
+
+    let key = source.path().join("signing.key");
+    let public = stdout(&run(
+        root,
+        &["index", "keygen", "--out", key.to_str().expect("key path")],
+    ))
+    .trim()
+    .to_string();
+    assert_eq!(public.len(), 64, "{public}");
+
+    let mut server = Server::bind(Store::open(root.join(".etymon")), "127.0.0.1:0").expect("bind");
+    let addr = server.addr().to_string();
+    let published = stdout(&run(
+        root,
+        &[
+            "index",
+            "publish",
+            "--server",
+            &addr,
+            "--sign-key",
+            key.to_str().expect("key path"),
+        ],
+    ));
+    let signed = published
+        .lines()
+        .find_map(|line| line.strip_prefix("signed "))
+        .expect("signed oid")
+        .trim()
+        .to_string();
+    assert_eq!(signed.len(), 64, "{published}");
+
+    let target = tempfile::tempdir().expect("tempdir");
+    assert!(run(target.path(), &["init"]).status.success());
+    let fetched = run(
+        target.path(),
+        &[
+            "index",
+            "fetch",
+            &signed,
+            "--server",
+            &addr,
+            "--verify-key",
+            &public,
+        ],
+    );
+    assert!(
+        fetched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    assert!(stdout(&fetched).contains("signed by"));
+
+    let other = source.path().join("other.key");
+    let other_public = stdout(&run(
+        root,
+        &[
+            "index",
+            "keygen",
+            "--out",
+            other.to_str().expect("key path"),
+        ],
+    ))
+    .trim()
+    .to_string();
+    let rejected = run(
+        target.path(),
+        &[
+            "index",
+            "fetch",
+            &signed,
+            "--server",
+            &addr,
+            "--verify-key",
+            &other_public,
+        ],
+    );
+    assert!(!rejected.status.success());
+    server.shutdown();
+}
+
+#[test]
 fn semantic_commands_read_python_and_javascript() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
