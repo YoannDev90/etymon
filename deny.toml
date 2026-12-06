@@ -4,6 +4,9 @@ targets = []
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend only; ed25519-dalek is built on stable, which selects serial or AVX2." },
+]
 
 [licenses]
 version = 2
