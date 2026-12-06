@@ -147,3 +147,7 @@ etymon fsck
 The on-disk format is versioned independently of the package version. The
 current header is format 3. A repository written by an older format is opened
 with the compatible decoder; `repack` rewrites objects with the current format.
+
+---
+
+[Documentation site](https://YoannDev90.github.io/etymon/) · [Repository](https://github.com/YoannDev90/etymon) · [All pages](Home)
