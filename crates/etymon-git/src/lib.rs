@@ -8,6 +8,7 @@
 //! as unsupported rather than guessed at.
 
 mod pack;
+mod packwrite;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -32,6 +33,7 @@ use sha1::Sha1;
 use sha2::Sha256;
 
 use pack::PackSet;
+use packwrite::write_pack;
 
 /// Length of a SHA-1 Git object identifier.
 pub const GIT_OID_LEN: usize = 20;
@@ -267,6 +269,19 @@ impl Report {
 /// update the refs of the same object format. Objects are content-addressed, so
 /// rerunning an interrupted import resumes at the objects that are still missing.
 pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
+    import_with(repo, worktree, false)
+}
+
+/// Imports while expanding Git LFS pointer blobs from `.git/lfs/objects`.
+///
+/// A missing or invalid LFS object leaves the pointer blob in place and adds a
+/// note to the report. Expansion is lossy for export: Git receives the content,
+/// not the pointer.
+pub fn import_lfs(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
+    import_with(repo, worktree, true)
+}
+
+fn import_with(repo: &Repo, worktree: &Path, lfs: bool) -> Result<Report, Error> {
     let git_dir = resolve_git_dir(worktree)?;
     let hash = read_git_hash(&git_dir)?;
     let mut log = Log::open_writer(repo.log_dir())?;
@@ -302,6 +317,7 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
     let packs = PackSet::open(&git_dir, hash)?;
     let mut importer = Importer {
         repo,
+        lfs_objects: lfs.then(|| git_dir.join("lfs").join("objects")),
         git_dir,
         hash,
         packs,
@@ -401,8 +417,20 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
 /// Exports every head and tag ref of `repo` into a new or empty Git worktree.
 ///
 /// An existing `.git` is accepted only when it holds no objects, refs or reflogs;
-/// the bridge writes loose objects only and leaves packing to Git.
+/// the bridge writes loose objects and leaves packing to Git. Use
+/// [`export_packed`] to write a packfile and its index instead.
 pub fn export(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
+    export_with(repo, worktree, false)
+}
+
+/// Exports into a packfile and its index instead of loose objects.
+///
+/// The pack stores whole objects, without deltas; Git can repack it later.
+pub fn export_packed(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
+    export_with(repo, worktree, true)
+}
+
+fn export_with(repo: &Repo, worktree: &Path, packed: bool) -> Result<Report, Error> {
     let git_dir = if worktree.join(".git").exists()
         || !(worktree.join("objects").is_dir() && worktree.join("HEAD").is_file())
     {
@@ -437,6 +465,7 @@ pub fn export(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
         git_dir: git_dir.clone(),
         hash,
         objects: HashMap::new(),
+        packed: packed.then(Vec::new),
         report: Report::default(),
     };
     let mut exported_refs = BTreeMap::new();
@@ -475,6 +504,10 @@ pub fn export(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
     exporter.report.refs = exported_refs.len();
 
     let head = Head::read_or_default(&repo.head_path())?;
+    if let Some(objects) = &mut exporter.packed {
+        write_pack(&git_dir, objects, hash)?;
+    }
+
     match head {
         Head::Symbolic(name) => {
             if exported_refs.contains_key(&name) {
@@ -546,6 +579,15 @@ impl GitKind {
             Self::Tag => "tag",
         }
     }
+
+    fn pack_code(self) -> u8 {
+        match self {
+            Self::Commit => 1,
+            Self::Tree => 2,
+            Self::Blob => 3,
+            Self::Tag => 4,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -556,6 +598,7 @@ struct GitObject {
 
 struct Importer<'a> {
     repo: &'a Repo,
+    lfs_objects: Option<PathBuf>,
     git_dir: PathBuf,
     hash: GitHash,
     packs: PackSet,
@@ -572,7 +615,8 @@ impl Importer<'_> {
         let oid = match object.kind {
             GitKind::Blob => {
                 self.report.blobs += 1;
-                self.repo.write_object(&Object::Blob(object.payload))?
+                let payload = self.expand_lfs(object.payload);
+                self.repo.write_object(&Object::Blob(payload))?
             }
             GitKind::Tree => {
                 self.report.trees += 1;
@@ -592,6 +636,24 @@ impl Importer<'_> {
         };
         self.objects.insert(git_oid, oid);
         Ok(oid)
+    }
+
+    fn expand_lfs(&mut self, payload: Vec<u8>) -> Vec<u8> {
+        let Some(pointer) = LfsPointer::parse(&payload) else {
+            return payload;
+        };
+        let Some(objects) = &self.lfs_objects else {
+            return payload;
+        };
+        match read_lfs_object(objects, &pointer) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.report
+                    .skipped
+                    .push(format!("lfs {}: {error}", pointer.oid));
+                payload
+            }
+        }
     }
 
     fn read_object(&mut self, git_oid: GitOid) -> Result<GitObject, Error> {
@@ -704,6 +766,7 @@ struct Exporter<'a> {
     git_dir: PathBuf,
     hash: GitHash,
     objects: HashMap<Oid, GitOid>,
+    packed: Option<Vec<(GitOid, GitKind, Vec<u8>)>>,
     report: Report,
 }
 
@@ -731,7 +794,12 @@ impl Exporter<'_> {
                 (GitKind::Tag, self.export_tag(&tag)?)
             }
         };
-        let git_oid = write_loose(&self.git_dir, kind, &payload, self.hash)?;
+        let git_oid = git_object_oid(kind, &payload, self.hash);
+        if let Some(packed) = &mut self.packed {
+            packed.push((git_oid, kind, payload));
+        } else {
+            write_loose(&self.git_dir, kind, &payload, self.hash)?;
+        }
         self.objects.insert(oid, git_oid);
         Ok(git_oid)
     }
@@ -1068,17 +1136,109 @@ fn resolve_git_dir(worktree: &Path) -> Result<PathBuf, Error> {
     )))
 }
 
+struct LfsPointer {
+    oid: String,
+    size: u64,
+}
+
+impl LfsPointer {
+    fn parse(payload: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(payload).ok()?;
+        if !text.starts_with("version https://git-lfs.github.com/spec/v1\n") {
+            return None;
+        }
+        let mut oid = None;
+        let mut size = None;
+        for line in text.lines() {
+            if let Some(value) = line.strip_prefix("oid sha256:") {
+                oid = Some(value.to_string());
+            } else if let Some(value) = line.strip_prefix("size ") {
+                size = value.parse::<u64>().ok();
+            }
+        }
+        let oid = oid?;
+        if oid.len() != 64 || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(Self { oid, size: size? })
+    }
+}
+
+fn read_lfs_object(objects: &Path, pointer: &LfsPointer) -> Result<Vec<u8>, String> {
+    let first = &pointer.oid[..2];
+    let second = &pointer.oid[2..4];
+    let candidates = [
+        objects.join(first).join(second).join(&pointer.oid),
+        objects.join(&pointer.oid),
+    ];
+    let bytes = candidates
+        .iter()
+        .find_map(|path| fs::read(path).ok())
+        .ok_or_else(|| "object is not in the local LFS cache".to_string())?;
+    if bytes.len() as u64 != pointer.size {
+        return Err(format!(
+            "cached object has {} bytes, pointer says {}",
+            bytes.len(),
+            pointer.size
+        ));
+    }
+    use sha2::Digest as _;
+    let digest = Sha256::digest(&bytes);
+    let actual = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if actual != pointer.oid {
+        return Err("cached object does not hash to the pointer oid".to_string());
+    }
+    Ok(bytes)
+}
+
+fn object_dirs(git_dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut dirs = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![git_dir.join("objects")];
+    while let Some(directory) = stack.pop() {
+        let key = fs::canonicalize(&directory).unwrap_or_else(|_| directory.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        let alternates = directory.join("info").join("alternates");
+        if let Ok(text) = fs::read_to_string(&alternates) {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let path = PathBuf::from(line);
+                stack.push(if path.is_absolute() {
+                    path
+                } else {
+                    directory.join(path)
+                });
+            }
+        }
+        dirs.push(directory);
+    }
+    Ok(dirs)
+}
+
 fn read_loose(git_dir: &Path, oid: GitOid) -> Result<GitObject, Error> {
     let hex = oid.to_hex();
-    let path = git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);
-    let compressed = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::MissingObject(hex));
-        }
-        Err(error) => return Err(Error::Io(error)),
-    };
-    let mut decoder = ZlibDecoder::new(&compressed[..]);
+    for directory in object_dirs(git_dir)? {
+        let path = directory.join(&hex[..2]).join(&hex[2..]);
+        let compressed = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(Error::Io(error)),
+        };
+        return read_loose_bytes(&compressed, oid, &hex);
+    }
+    Err(Error::MissingObject(hex))
+}
+
+fn read_loose_bytes(compressed: &[u8], oid: GitOid, hex: &str) -> Result<GitObject, Error> {
+    let mut decoder = ZlibDecoder::new(compressed);
     let mut raw = Vec::new();
     decoder.read_to_end(&mut raw)?;
     if oid.hash().digest(&raw) != oid {
@@ -1112,18 +1272,27 @@ fn read_loose(git_dir: &Path, oid: GitOid) -> Result<GitObject, Error> {
     })
 }
 
-fn write_loose(
-    git_dir: &Path,
-    kind: GitKind,
-    payload: &[u8],
-    hash: GitHash,
-) -> Result<GitOid, Error> {
+fn git_object_raw(kind: GitKind, payload: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity(payload.len() + 32);
     raw.extend_from_slice(kind.name().as_bytes());
     raw.push(b' ');
     raw.extend_from_slice(payload.len().to_string().as_bytes());
     raw.push(0);
     raw.extend_from_slice(payload);
+    raw
+}
+
+fn git_object_oid(kind: GitKind, payload: &[u8], hash: GitHash) -> GitOid {
+    hash.digest(&git_object_raw(kind, payload))
+}
+
+fn write_loose(
+    git_dir: &Path,
+    kind: GitKind,
+    payload: &[u8],
+    hash: GitHash,
+) -> Result<GitOid, Error> {
+    let raw = git_object_raw(kind, payload);
     let git_oid = hash.digest(&raw);
     let hex = git_oid.to_hex();
     let path = git_dir.join("objects").join(&hex[..2]).join(&hex[2..]);

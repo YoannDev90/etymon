@@ -118,6 +118,11 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
+/// Returns the configured maximum object payload size.
+pub fn object_limit() -> Result<u64, Error> {
+    Ok(max_bytes(MAX_OBJECT_BYTES_ENV)?.unwrap_or(DEFAULT_MAX_OBJECT_BYTES as u64))
+}
+
 fn max_bytes(name: &'static str) -> Result<Option<u64>, Error> {
     match std::env::var(name) {
         Ok(value) => value
@@ -411,8 +416,7 @@ impl ObjectDb {
         payload: &[u8],
         allow_chunking: bool,
     ) -> Result<Oid, Error> {
-        let object_limit =
-            max_bytes(MAX_OBJECT_BYTES_ENV)?.unwrap_or(DEFAULT_MAX_OBJECT_BYTES as u64);
+        let object_limit = object_limit()?;
         if payload.len() as u64 > object_limit {
             return Err(Error::ObjectTooLarge {
                 size: payload.len() as u64,

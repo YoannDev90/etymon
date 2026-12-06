@@ -3504,6 +3504,36 @@ fn backup_can_stop_the_local_daemon_first() {
 }
 
 #[test]
+fn status_refuses_to_run_from_the_metadata_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).expect("create repo");
+    assert!(run(&repo, &["init"]).status.success());
+    let meta = repo.join(".etymon");
+    let output = run(&meta, &["status"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("metadata directory"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn a_large_worktree_file_names_the_path_in_the_limit_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"0123456789abcdef").expect("write");
+
+    let output = run_env(repo, &["status"], &[("ETYMON_MAX_OBJECT_BYTES", "8")]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("a.txt"), "{stderr}");
+    assert!(stderr.contains("over the 8-byte limit"), "{stderr}");
+}
+
+#[test]
 fn configured_object_store_and_log_limits_are_enforced() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path();

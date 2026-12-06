@@ -251,7 +251,8 @@ authorization, and `etymon gc` roots.
   without `ETYMON_RAFT_PEERS` the single-node in-memory path is used.
   Frames are length-prefixed JSON with a keyed BLAKE3 tag. `ETYMON_RAFT_TLS_CERT`,
   `ETYMON_RAFT_TLS_KEY` and `ETYMON_RAFT_TLS_CA` add server-authenticated TLS;
-  the secret still authorizes peers, and the client derives the TLS server name
+  `ETYMON_RAFT_MTLS` also requires a peer certificate signed by that CA. The
+  secret still authorizes peers, and the client derives the TLS server name
   from the peer address. A client write that reaches a follower is retried at the
   leader, up to three hops.
 - `etymon-graph` builds a CSR commit DAG from tips, with parent ranges and
@@ -304,7 +305,10 @@ authorization, and `etymon gc` roots.
   directory's listing: otherwise a cached parent would hide that file.
 - Scanning skips anything that is not a regular file or a symlink, so a FIFO cannot
   block a commit, and skips `.etymon` and `.etymon-workspace` at any depth. A
-  nested workspace is content of its own, never content of its parent.
+  nested workspace is content of its own, never content of its parent. A file
+  larger than `ETYMON_MAX_OBJECT_BYTES` is rejected from its metadata before it
+  is read, and the error names the path; `Repo::discover` refuses a directory
+  inside `.etymon` rather than treating the parent as the worktree.
 - `etymon-client` holds the offline buffer: one file per entry id, written with
   `atomic_write` and replayed in UUIDv7 order. The daemon remembers the entry ids
   it has appended, so replaying a buffered entry is idempotent; a duplicate id
@@ -460,8 +464,11 @@ authorization, and `etymon gc` roots.
 
 ## Git bridge
 
-- `etymon-git` imports loose and packed SHA-1 and SHA-256 Git objects and exports
-  loose objects and refs. The first import requires an empty Etymon repository;
+- `etymon-git` imports loose and packed SHA-1 and SHA-256 Git objects, follows
+  `objects/info/alternates` recursively, expands LFS pointers from the local
+  `.git/lfs/objects` cache with `--lfs`, and exports loose or packed objects and
+  refs (`--pack`). Submodule repositories are not fetched; gitlinks are preserved.
+  The first import requires an empty Etymon repository;
   later imports update moved refs and delete refs recorded in `.etymon/git` that
   disappeared. Export requires a target that is absent or an empty Git repository.
 - Import reads pack index v1/v2 and PACK v2/v3, resolves `OFS_DELTA` and

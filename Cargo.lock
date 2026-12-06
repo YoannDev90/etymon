@@ -641,6 +641,7 @@ dependencies = [
 name = "etymon-git"
 version = "0.3.1"
 dependencies = [
+ "crc32fast",
  "etymon-core",
  "etymon-log",
  "etymon-refs",

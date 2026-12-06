@@ -47,7 +47,9 @@ pub struct Daemon {
 /// selects this node (default 1), `ETYMON_RAFT_LISTEN` overrides its listen
 /// address, and `ETYMON_RAFT_SECRET` keys the peer frames. Setting
 /// `ETYMON_RAFT_TLS_CERT`, `ETYMON_RAFT_TLS_KEY` and `ETYMON_RAFT_TLS_CA`
-/// together wraps peer connections in server-authenticated TLS.
+/// together wraps peer connections in server-authenticated TLS; setting
+/// `ETYMON_RAFT_MTLS` also requires each peer to present a certificate signed
+/// by the CA.
 fn open_raft(repo: &Repo) -> Result<RaftNode, Error> {
     let Some(peers) = std::env::var("ETYMON_RAFT_PEERS").ok() else {
         return Ok(RaftNode::open_single(repo.log_dir(), 1)?);
@@ -102,13 +104,25 @@ fn open_raft(repo: &Repo) -> Result<RaftNode, Error> {
     let certificate = std::env::var_os("ETYMON_RAFT_TLS_CERT");
     let key = std::env::var_os("ETYMON_RAFT_TLS_KEY");
     let ca = std::env::var_os("ETYMON_RAFT_TLS_CA");
+    let mutual = std::env::var_os("ETYMON_RAFT_MTLS").is_some();
+    if mutual && (certificate.is_none() || key.is_none() || ca.is_none()) {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "ETYMON_RAFT_MTLS requires ETYMON_RAFT_TLS_CERT, ETYMON_RAFT_TLS_KEY and ETYMON_RAFT_TLS_CA",
+        )));
+    }
     let tls = match (certificate, key, ca) {
         (None, None, None) => None,
-        (Some(certificate), Some(key), Some(ca)) => Some(RaftTls::from_pem(
-            Path::new(&certificate),
-            Path::new(&key),
-            Path::new(&ca),
-        )?),
+        (Some(certificate), Some(key), Some(ca)) => {
+            let certificate = Path::new(&certificate);
+            let key = Path::new(&key);
+            let ca = Path::new(&ca);
+            Some(if mutual {
+                RaftTls::from_pem_mtls(certificate, key, ca)?
+            } else {
+                RaftTls::from_pem(certificate, key, ca)?
+            })
+        }
         _ => {
             return Err(Error::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,

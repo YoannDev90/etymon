@@ -33,6 +33,7 @@ use openraft::{
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -128,13 +129,18 @@ pub struct RaftTls {
 impl RaftTls {
     /// Builds the client and server configurations from PEM files.
     pub fn from_pem(certificate: &Path, key: &Path, ca: &Path) -> Result<Self, RaftError> {
+        Self::build(certificate, key, ca, false)
+    }
+
+    /// Builds mutual TLS: peers must also present a certificate signed by `ca`.
+    pub fn from_pem_mtls(certificate: &Path, key: &Path, ca: &Path) -> Result<Self, RaftError> {
+        Self::build(certificate, key, ca, true)
+    }
+
+    fn build(certificate: &Path, key: &Path, ca: &Path, mutual: bool) -> Result<Self, RaftError> {
         let certificates = read_certificates(certificate)?;
         let key =
             PrivateKeyDer::from_pem_file(key).map_err(|error| RaftError::Tls(error.to_string()))?;
-        let server = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certificates, key)
-            .map_err(|error| RaftError::Tls(error.to_string()))?;
 
         let mut roots = RootCertStore::empty();
         for certificate in read_certificates(ca)? {
@@ -142,9 +148,30 @@ impl RaftTls {
                 .add(certificate)
                 .map_err(|_| RaftError::Tls("the CA certificate is not usable".to_string()))?;
         }
-        let client = ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+
+        let (server, client) = if mutual {
+            let verifier = WebPkiClientVerifier::builder(Arc::new(roots.clone()))
+                .build()
+                .map_err(|error| RaftError::Tls(error.to_string()))?;
+            let server = ServerConfig::builder()
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(certificates.clone(), key.clone_key())
+                .map_err(|error| RaftError::Tls(error.to_string()))?;
+            let client = ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_client_auth_cert(certificates, key)
+                .map_err(|error| RaftError::Tls(error.to_string()))?;
+            (server, client)
+        } else {
+            let server = ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(certificates, key)
+                .map_err(|error| RaftError::Tls(error.to_string()))?;
+            let client = ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            (server, client)
+        };
 
         Ok(Self {
             client: Arc::new(client),

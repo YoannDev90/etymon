@@ -4,6 +4,7 @@
 //! object database. The header fixes the format version and the hash algorithm
 //! for the whole repository.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,6 +51,19 @@ pub enum Error {
     /// The directory is not a repository.
     #[error("not a repository: {0}")]
     NotARepository(PathBuf),
+    /// The path is inside a repository's metadata directory.
+    #[error("{0} is a repository metadata directory; run the command from the worktree")]
+    MetadataDirectory(PathBuf),
+    /// A file is too large to become an object.
+    #[error("cannot store {path}: object is {size} bytes, over the {limit}-byte limit")]
+    ObjectTooLarge {
+        /// Relative path in the worktree.
+        path: String,
+        /// File size in bytes.
+        size: u64,
+        /// Configured limit in bytes.
+        limit: u64,
+    },
     /// The format version is not supported.
     #[error("unsupported format version {0}")]
     UnsupportedFormat(u32),
@@ -263,6 +277,12 @@ impl Repo {
             std::env::current_dir()?.join(start)
         };
         for dir in start.ancestors() {
+            if dir
+                .file_name()
+                .is_some_and(|name| name == OsStr::new(".etymon"))
+            {
+                return Err(Error::MetadataDirectory(dir.to_path_buf()));
+            }
             if Self::metadata_dir(dir).join("repo").is_file() {
                 return Self::open(dir);
             }

@@ -9,16 +9,24 @@ use crate::{GitAction, discover, json};
 /// Runs one Git bridge command.
 pub fn run(action: GitAction, json_output: bool) -> Result<()> {
     match action {
-        GitAction::Import { path } => {
+        GitAction::Import { path, lfs } => {
             let repo = discover()?;
-            let report = etymon_git::import(&repo, &path)
-                .with_context(|| format!("import {}", path.display()))?;
+            let report = if lfs {
+                etymon_git::import_lfs(&repo, &path)
+            } else {
+                etymon_git::import(&repo, &path)
+            }
+            .with_context(|| format!("import {}", path.display()))?;
             emit("git-import", &report, json_output)
         }
-        GitAction::Export { path } => {
+        GitAction::Export { path, pack } => {
             let repo = discover()?;
-            let report = etymon_git::export(&repo, &path)
-                .with_context(|| format!("export to {}", path.display()))?;
+            let report = if pack {
+                etymon_git::export_packed(&repo, &path)
+            } else {
+                etymon_git::export(&repo, &path)
+            }
+            .with_context(|| format!("export to {}", path.display()))?;
             emit("git-export", &report, json_output)
         }
     }

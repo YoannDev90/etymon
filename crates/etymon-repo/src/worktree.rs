@@ -13,7 +13,7 @@ use std::path::Path;
 
 use etymon_core::oid::Oid;
 use etymon_core::tree::{EntryMode, Tree};
-use etymon_odb::ObjectDb;
+use etymon_odb::{Error as OdbError, ObjectDb};
 use etymon_storage::{CloneKind, CloneMode};
 
 use crate::Error;
@@ -169,6 +169,36 @@ pub fn diff_reusing(
     Ok((diff_files(&scan.files, base, store)?, scan))
 }
 
+fn read_content(
+    full: &Path,
+    metadata: &fs::Metadata,
+    path: &[u8],
+    limit: u64,
+) -> Result<Vec<u8>, Error> {
+    if metadata.file_type().is_symlink() {
+        return Ok(fs::read_link(full)?.as_os_str().as_bytes().to_vec());
+    }
+    if metadata.len() > limit {
+        return Err(Error::ObjectTooLarge {
+            path: String::from_utf8_lossy(path).into_owned(),
+            size: metadata.len(),
+            limit,
+        });
+    }
+    Ok(fs::read(full)?)
+}
+
+fn write_blob_at(store: &dyn ObjectStore, path: &[u8], content: &[u8]) -> Result<Oid, Error> {
+    store.write_blob(content).map_err(|error| match error {
+        Error::Odb(OdbError::ObjectTooLarge { size, limit }) => Error::ObjectTooLarge {
+            path: String::from_utf8_lossy(path).into_owned(),
+            size,
+            limit,
+        },
+        other => other,
+    })
+}
+
 fn diff_files(
     work: &Files,
     base: Option<Oid>,
@@ -235,7 +265,8 @@ pub fn scan_files_reusing(
     known: &Index,
 ) -> Result<Scan, Error> {
     let mut scan = Scan::default();
-    walk(root, &[], store, known, &mut scan)?;
+    let limit = etymon_odb::object_limit()?;
+    walk(root, &[], store, known, &mut scan, limit)?;
     Ok(scan)
 }
 
@@ -245,6 +276,7 @@ fn walk(
     store: &dyn ObjectStore,
     known: &Index,
     scan: &mut Scan,
+    limit: u64,
 ) -> Result<(), Error> {
     let metadata = fs::symlink_metadata(dir)?;
     let stamp = DirStamp::from_metadata(&metadata);
@@ -273,7 +305,7 @@ fn walk(
             if full.join(MARKER).is_file() {
                 continue;
             }
-            walk(&full, &child, store, known, scan)?;
+            walk(&full, &child, store, known, scan, limit)?;
             continue;
         }
 
@@ -285,13 +317,9 @@ fn walk(
         let oid = match known.files().get(&child) {
             Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
             _ => {
-                let content = if metadata.file_type().is_symlink() {
-                    fs::read_link(&full)?.as_os_str().as_bytes().to_vec()
-                } else {
-                    fs::read(&full)?
-                };
+                let content = read_content(&full, &metadata, &child, limit)?;
                 scan.read += 1;
-                store.write_blob(&content)?
+                write_blob_at(store, &child, &content)?
             }
         };
 
@@ -335,6 +363,7 @@ pub fn scan_files_watching(
     known: &Index,
     dirty: &BTreeSet<Vec<u8>>,
 ) -> Result<Scan, Error> {
+    let limit = etymon_odb::object_limit()?;
     let mut scan = Scan {
         files: known
             .files()
@@ -423,13 +452,9 @@ pub fn scan_files_watching(
         let oid = match known.files().get(&path) {
             Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
             _ => {
-                let content = if metadata.file_type().is_symlink() {
-                    fs::read_link(&full)?.as_os_str().as_bytes().to_vec()
-                } else {
-                    fs::read(&full)?
-                };
+                let content = read_content(&full, &metadata, &path, limit)?;
                 scan.read += 1;
-                store.write_blob(&content)?
+                write_blob_at(store, &path, &content)?
             }
         };
 

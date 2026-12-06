@@ -39,15 +39,20 @@ struct Location {
 impl PackSet {
     /// Scans `objects/pack` and parses every `.idx` it finds.
     pub(crate) fn open(git_dir: &Path, hash: GitHash) -> Result<Self, Error> {
-        let directory = git_dir.join("objects").join("pack");
-        let mut paths = match fs::read_dir(&directory) {
-            Ok(entries) => entries
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<Result<Vec<_>, _>>()?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(Error::Io(error)),
-        };
+        let mut paths = Vec::new();
+        for objects in super::object_dirs(git_dir)? {
+            let directory = objects.join("pack");
+            let mut found = match fs::read_dir(&directory) {
+                Ok(entries) => entries
+                    .map(|entry| entry.map(|entry| entry.path()))
+                    .collect::<Result<Vec<_>, _>>()?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => return Err(Error::Io(error)),
+            };
+            paths.append(&mut found);
+        }
         paths.sort();
+        paths.dedup();
 
         let mut set = Self {
             git_dir: git_dir.to_path_buf(),

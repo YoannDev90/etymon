@@ -172,6 +172,17 @@ after authentication and before the request is dispatched, so an over-limit
 caller receives `rate limit exceeded` without touching the log or leases. An
 invalid value stops the daemon rather than being ignored.
 
+## Raft peer TLS
+
+`ETYMON_RAFT_TLS_CERT`, `ETYMON_RAFT_TLS_KEY` and `ETYMON_RAFT_TLS_CA` wrap Raft
+peer frames in server-authenticated TLS. Setting `ETYMON_RAFT_MTLS` additionally
+requires every peer to present a certificate signed by that CA; the same
+certificate and key are used as the client identity. The shared secret still
+authenticates every frame, so mTLS protects the channel and the secret still
+keeps an unrelated client from writing Raft messages. All four variables are
+read at startup; a partial TLS configuration or `ETYMON_RAFT_MTLS` without TLS
+stops the daemon instead of falling back.
+
 ## Probes
 
 After authentication, `ping` answers `pong`, `leader` returns the current Raft

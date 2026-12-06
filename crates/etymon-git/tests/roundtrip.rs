@@ -7,9 +7,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use etymon_git::{export, import};
+use etymon_core::object::Object;
+use etymon_git::{export, export_packed, import, import_lfs};
 use etymon_log::Log;
 use etymon_repo::Repo;
+use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
@@ -182,6 +184,33 @@ fn import_export_round_trips_a_git_repository() {
 }
 
 #[test]
+fn a_packed_export_is_a_valid_git_repository() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "src/lib.rs", b"pub fn tokenize() {}\n");
+    write(source.path(), "README.md", b"# fixture\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "first"]);
+    git(source.path(), &["tag", "-a", "v1", "-m", "first tag"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    import(&repo, source.path()).expect("import");
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    let exported = export_packed(&repo, &destination).expect("packed export");
+    assert!(exported.is_clean(), "{:?}", exported.skipped);
+    assert!(only_pack_index(&destination).is_file());
+    git(&destination, &["fsck", "--full", "--no-progress"]);
+    assert_eq!(object_set(source.path()), object_set(&destination));
+    assert_eq!(
+        ref_value(source.path(), "refs/heads/main"),
+        ref_value(&destination, "refs/heads/main")
+    );
+}
+
+#[test]
 fn import_keeps_unknown_when_exporting() {
     let source = tempdir().expect("source");
     init_git(source.path());
@@ -213,6 +242,85 @@ fn import_keeps_unknown_when_exporting() {
         ref_value(&destination, "refs/heads/main")
     );
     assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn import_follows_alternates() {
+    let base = tempdir().expect("base");
+    init_git(base.path());
+    write(base.path(), "file.txt", b"shared object\n");
+    git(base.path(), &["add", "."]);
+    git(base.path(), &["commit", "-q", "-m", "base"]);
+    git(base.path(), &["gc", "--prune=now"]);
+
+    let clone = tempdir().expect("clone");
+    let clone_path = clone.path().join("shared");
+    git(
+        clone.path(),
+        &[
+            "clone",
+            "-q",
+            "--shared",
+            base.path().to_str().expect("base path"),
+            clone_path.to_str().expect("clone path"),
+        ],
+    );
+    let alternates = clone_path.join(".git/objects/info/alternates");
+    assert!(alternates.is_file(), "clone --shared wrote no alternates");
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    let report = import(&repo, &clone_path).expect("import through alternates");
+    assert!(report.is_clean(), "{report:?}");
+    assert!(report.commits >= 1);
+}
+
+#[test]
+fn lfs_pointers_expand_from_the_local_cache() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    let content = b"real lfs payload\n";
+    let oid = Sha256::digest(content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+        content.len()
+    );
+    write(source.path(), "asset.bin", pointer.as_bytes());
+    let cache = source
+        .path()
+        .join(".git/lfs/objects")
+        .join(&oid[..2])
+        .join(&oid[2..4]);
+    fs::create_dir_all(&cache).expect("lfs cache");
+    fs::write(cache.join(&oid), content).expect("lfs object");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "lfs pointer"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    let report = import_lfs(&repo, source.path()).expect("import lfs");
+    assert!(report.is_clean(), "{report:?}");
+
+    let log = Log::open(repo.log_dir()).expect("log");
+    let commit_oid = log.state().refs["refs/heads/main"];
+    let Object::Commit(commit) = repo.read_object(commit_oid).expect("commit") else {
+        panic!("not a commit");
+    };
+    let Object::Tree(tree) = repo.read_object(commit.tree).expect("tree") else {
+        panic!("not a tree");
+    };
+    let entry = tree
+        .entries()
+        .iter()
+        .find(|entry| entry.name == b"asset.bin")
+        .expect("asset entry");
+    let Object::Blob(bytes) = repo.read_object(entry.oid).expect("blob") else {
+        panic!("not a blob");
+    };
+    assert_eq!(bytes, content);
 }
 
 #[test]

@@ -6,6 +6,24 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+### Added
+
+- `etymon git export --pack`: writes a PACK v2 file and its index instead of
+  loose objects.
+- Git import follows `objects/info/alternates` recursively, for loose objects
+  and packs.
+- `etymon git import --lfs`: expands LFS pointers from the local
+  `.git/lfs/objects` cache and reports missing or invalid cached objects.
+- `ETYMON_RAFT_MTLS`: requires Raft peers to present a certificate signed by
+  `ETYMON_RAFT_TLS_CA`, in addition to the shared secret.
+
+### Fixed
+
+- `etymon status` and `etymon commit` refuse a working directory inside
+  `.etymon` instead of scanning the repository's parent directory.
+- A worktree file over `ETYMON_MAX_OBJECT_BYTES` is rejected from its metadata
+  before it is read, and the error names the path.
+
 ## [0.3.1] - 2026-12-06
 
 ### Added

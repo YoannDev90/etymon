@@ -151,11 +151,17 @@ pub enum GitAction {
     Import {
         /// Git worktree or bare repository.
         path: PathBuf,
+        /// Expand Git LFS pointers from the local `.git/lfs/objects` cache.
+        #[arg(long)]
+        lfs: bool,
     },
     /// Export this Etymon repository into a new or empty Git worktree.
     Export {
         /// Directory that will hold the exported `.git`; it must be absent or empty.
         path: PathBuf,
+        /// Write a packfile and its index instead of loose objects.
+        #[arg(long)]
+        pack: bool,
     },
 }
 

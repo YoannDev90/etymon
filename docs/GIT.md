@@ -24,16 +24,26 @@ It covers:
 - unknown commit and tag headers, preserved as Etymon `extra` fields;
 - a fidelity report that names every ref or object the bridge refused.
 
+It also covers:
+
+- alternate object stores: `objects/info/alternates` is followed, including
+  chained alternates, for both loose objects and packs;
+- Git LFS pointers, expanded from the local `.git/lfs/objects` cache with
+  `--lfs`; a missing or invalid cached object keeps the pointer and adds a note
+  to the report;
+- packed export: `--pack` writes a PACK v2 file and its v2 index instead of loose
+  objects.
+
 It does not cover:
 
-- alternate object stores: a base that only exists in `objects/info/alternates`
-  is missing, not silently fetched;
-- LFS pointer expansion, submodule fetching, grafts and replace semantics;
-- export to a packfile.
+- fetching submodule repositories: gitlinks are preserved, but their content is
+  not imported;
+- grafts and replace semantics;
+- fetching LFS objects from a remote LFS server. Only the local cache is read.
 
 Those are refused or reported, never guessed. A ref whose object cannot be
-resolved from a loose object or a local pack is listed in the report; the command
-exits with an error when no ref could be imported.
+resolved from a loose object, a local pack or an alternate is listed in the
+report; the command exits with an error when no ref could be imported.
 
 ## Import
 
@@ -59,6 +69,15 @@ may also be loose. The reconstructed object is hashed with the repository's
 object format and must match the id the index and the tree or commit named. The
 index checksum and the pack trailer are checked with the same hash when the index
 is loaded.
+
+The same lookup also searches `objects/info/alternates`, recursively, so a
+repository cloned with `--shared` imports its shared objects. A relative
+alternate is resolved against the object directory that names it, as Git does.
+
+`etymon git import --lfs` replaces an LFS pointer blob with the content of
+`<git-dir>/lfs/objects/<aa>/<bb>/<sha256>` when that file exists and hashes to the
+pointer's oid and length. Expansion changes the blob, so exporting that history
+writes the content, not the pointer: this is deliberately lossy.
 
 The object format is read from `objectformat` under `[extensions]` in the Git
 config, defaulting to SHA-1. Import records it in `.etymon/git` as
@@ -89,6 +108,12 @@ refs or reflogs), or an empty bare repository. Export writes loose Git objects,
 the repository itself. A target that already has objects or refs is refused
 rather than mixed with the exported history.
 
+`etymon git export --pack <path>` writes one whole-object PACK v2 file and its
+v2 index under `objects/pack/` instead of loose objects. The pack has no deltas;
+Git can repack it later. The index carries the CRC of every packed entry, the
+pack checksum and its own checksum, so `git fsck` and `git verify-pack` accept it
+without an indexing pass.
+
 Export rebuilds each Git object from its Etymon peer rather than reading a side
 table. Blobs are byte-identical, trees use Git's directory-suffix ordering and
 mode spelling, and commits/tags recreate the Git header lines. Unknown headers
@@ -111,13 +136,15 @@ Both commands accept `--json`. The human report is one line followed by
 
 `crates/etymon-git/tests/roundtrip.rs` uses the real `git` command to build:
 a repository with a nested tree, an executable, a symlink and an annotated tag;
-a merge commit and a gitlink; a commit with an unknown header; and packed
+a merge commit and a gitlink; a commit with an unknown header; packed
 repositories with `OFS_DELTA`, `REF_DELTA`, a v1 pack index and a mix of loose
-and packed objects. A SHA-256 repository is packed with `git gc`, imported,
-exported and checked with `git fsck`. It imports each one, exports it, compares
-every reachable object id and ref, and runs `git fsck --full` on the export. A
-second import checks that unchanged refs add no entry, and a changed/deleted ref
-checks incremental updates.
+and packed objects; a `--shared` clone that only has alternates; and an LFS
+pointer with a local cache object. A SHA-256 repository is packed with `git gc`,
+imported, exported and checked with `git fsck`. It imports each one, exports it,
+compares every reachable object id and ref, and runs `git fsck --full` on the
+export. A packed export is verified with `git fsck` and compared with the source.
+A second import checks that unchanged refs add no entry, and a changed/deleted
+ref checks incremental updates.
 
 The CLI test `git_import_and_export_round_trip` runs the same path through the
 `etymon` binary.
