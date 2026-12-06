@@ -88,9 +88,77 @@ jobs:
             dist/*.bundles.sha256
           if-no-files-found: error
 
+  macos:
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-13
+            arch: x86_64
+            target: x86_64-apple-darwin
+          - runner: macos-14
+            arch: aarch64
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked --target "${{ matrix.target }}" -p etymon-cli -p etymon-daemon
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="etymon-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}"
+          mkdir -p "dist/${stage}"
+          cp "target/${{ matrix.target }}/release/etymon" "dist/${stage}/etymon"
+          cp "target/${{ matrix.target }}/release/etyemond" "dist/${stage}/etyemond"
+          cp README.md LICENSE CHANGELOG.md "dist/${stage}/"
+          tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
+          (cd dist && shasum -a 256 "${stage}.tar.gz" > "${stage}.tar.gz.sha256")
+      - name: SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --manifest-path crates/etymon-cli/Cargo.toml \
+            --format json --spec-version 1.5 --override-filename sbom
+          stage="etymon-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}"
+          mv crates/etymon-cli/sbom.json "dist/${stage}.cdx.json"
+          find crates -name sbom.json -delete
+          (cd dist && shasum -a 256 "${stage}.cdx.json" > "${stage}.cdx.json.sha256")
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="etymon-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}"
+          cosign sign-blob --yes --bundle "dist/${stage}.tar.gz.bundle" "dist/${stage}.tar.gz"
+          cosign sign-blob --yes --bundle "dist/${stage}.cdx.json.bundle" "dist/${stage}.cdx.json"
+          (cd dist && shasum -a 256 *.bundle > "${stage}.bundles.sha256")
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/*.cdx.json
+            dist/*.cdx.json.sha256
+            dist/*.bundle
+            dist/*.bundles.sha256
+          if-no-files-found: error
+
   publish:
     name: Publish release
-    needs: build
+    needs: [build, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -106,11 +174,15 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          x86="dist/etymon-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
-          arm="dist/etymon-${GITHUB_REF_NAME}-linux-aarch64.tar.gz.sha256"
+          linux_x86="dist/etymon-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
+          linux_arm="dist/etymon-${GITHUB_REF_NAME}-linux-aarch64.tar.gz.sha256"
+          macos_x86="dist/etymon-${GITHUB_REF_NAME}-macos-x86_64.tar.gz.sha256"
+          macos_arm="dist/etymon-${GITHUB_REF_NAME}-macos-aarch64.tar.gz.sha256"
           packaging/homebrew/render.sh "$version" \
-            "$(awk '{print $1}' "$x86")" \
-            "$(awk '{print $1}' "$arm")" \
+            "$(awk '{print $1}' "$linux_x86")" \
+            "$(awk '{print $1}' "$linux_arm")" \
+            "$(awk '{print $1}' "$macos_x86")" \
+            "$(awk '{print $1}' "$macos_arm")" \
             "dist/etymon.rb"
       - name: Publish
         env:

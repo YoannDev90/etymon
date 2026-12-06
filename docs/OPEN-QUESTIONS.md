@@ -349,11 +349,12 @@ are all closed; what remains is design detail to settle as the code lands.
       `ETYMON_RAFT_TLS_KEY` and `ETYMON_RAFT_TLS_CA`; the server authenticates
       itself, while the shared secret still authorizes peers. Mutual TLS remains
       a deployment choice.
-- [x] One daemon serves one repository. Local agents use its Unix socket; remote
-      agents reach it through the TLS listener with a short-lived bearer token.
-      A multi-repository daemon is not a v1 deployment.
-- [x] One repository per daemon in v1. Tenancy is by agent within that repository;
-      multi-repository isolation is deferred with the multi-repository daemon.
+- [x] One daemon instance serves one repository. Local agents use its Unix socket;
+      remote agents reach it through the TLS listener with a short-lived bearer
+      token. `etyemond --repos <dir>` hosts several instances in one process, one
+      thread and socket per repository; they share no log, lease or Raft state.
+- [x] Tenancy is by agent within a repository. The multi-repository process keeps
+      each repository's state separate rather than introducing a shared order.
 - [x] A local `etymon repack` upgrades the header and rewrites objects in place.
       Peers exchange `protocol: 1` and refuse another version, so a rolling upgrade
       starts with readers. A format-changing cluster upgrade stops all nodes; rolling

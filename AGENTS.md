@@ -89,9 +89,9 @@ authorization, and `etymon gc` roots.
 - `etymon completion <shell>` uses `clap_complete`; the Debian package and the
   Homebrew formula install the generated scripts.
 - `packaging/` has the `.deb` builder and the Homebrew template. The release
-  workflow builds x86-64 and arm64, generates a CycloneDX SBOM per architecture,
-  signs every artifact with Sigstore keyless signing, and renders `etymon.rb`
-  from the two archive checksums.
+  workflow builds x86-64 and arm64 for Linux and macOS, generates a CycloneDX
+  SBOM per architecture, signs every artifact with Sigstore keyless signing, and
+  renders `etymon.rb` from the four archive checksums.
 - `install.sh` is the Linux installer: it resolves the latest tag (or
   `ETYMON_VERSION`), verifies the archive `.sha256`, and installs `etymon` and
   `etyemond`. `--auto-update` writes `etymon-update.service`/`.timer` for
@@ -270,6 +270,9 @@ authorization, and `etymon gc` roots.
 - The log has one writer. `etyemond` holds the segment lock for its lifetime;
   clients that find no daemon take the lock per append (`append_exclusive`), and a
   reader only truncates a torn tail when it can take the lock itself.
+- `etyemond --repos <dir>` serves every repository directly under `<dir>` in one
+  process, one thread and socket per repository; they share no state. Plain
+  `etyemond [path]` still serves one repository.
 - `etyemond` appends through `etymon_log::RaftNode`, an OpenRaft single-node
   cluster by default. The application log stays canonical: the Raft state machine
   decodes each committed command and appends it with the same encoder, assigning

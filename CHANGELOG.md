@@ -22,6 +22,10 @@ header keeps its own major format version.
 - `etymon raft members`, `raft add-node` and `raft remove-node`: dynamic Raft
   membership through the leader, with peer addresses refreshed from the
   committed configuration.
+- `etyemond --repos <dir>`: one process serves every repository directly under a
+  directory, with one socket and thread per repository.
+- Release archives for macOS on Intel and Apple silicon, with matching Homebrew
+  formula entries.
 
 ### Fixed
 

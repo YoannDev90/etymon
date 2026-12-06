@@ -15,7 +15,10 @@ someone holds a lease on cannot be advanced by anyone else.
 ```
 
 `etymon daemon` serves the current repository. `etyemond [path]` is the same
-thing as a separate binary. The socket is removed when the daemon stops cleanly;
+thing as a separate binary. `etyemond --repos <dir>` serves every repository
+directly under `<dir>` (and `<dir>` itself when it is one) in a single process,
+one thread and one socket per repository. The repositories stay isolated: each
+has its own log, Raft node and idle timer. The socket is removed when the daemon stops cleanly;
 if a daemon is killed, the leftover file makes the client fall back to a local
 append with a warning, because nothing is listening and so nothing is
 coordinating.

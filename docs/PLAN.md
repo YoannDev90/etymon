@@ -608,8 +608,10 @@ caches, sockets and locks are excluded. See `docs/BACKUP.md`.
   `impact` is a closure to a fixpoint; the review `reach` stops after three steps.
 - The semantic index is a rebuildable `.etymon/semantic` cache, not a CAS
   artifact. Queries are subcommands with versioned JSON; there is no DSL.
-- One daemon serves one repository: local Unix socket or remote TLS with a bearer
-  token. Build caches are per workspace and not shared in v1.
+- One daemon instance serves one repository: local Unix socket or remote TLS with
+  a bearer token. `etyemond --repos <dir>` hosts several instances in one process,
+  one thread and socket per repository; they share no log or lease state. Build
+  caches are per workspace and not shared in v1.
 - A connection is one frame capped by `ETYMON_MAX_FRAME_BYTES` (16 MiB by default)
   and one request, served serially. Observability is stderr plus `Ping`, `Leader`,
   `Epoch` and JSON. Linux is the supported platform.
