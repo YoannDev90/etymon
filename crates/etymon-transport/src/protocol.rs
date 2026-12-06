@@ -70,6 +70,20 @@ pub enum Request {
     Epoch,
     /// Ask which Raft node currently leads.
     Leader,
+    /// List the Raft cluster's members.
+    Members,
+    /// Add a node to the Raft cluster as a voter.
+    AddNode {
+        /// Node id.
+        id: u64,
+        /// Peer address, as host:port.
+        address: String,
+    },
+    /// Remove a node from the Raft cluster.
+    RemoveNode {
+        /// Node id.
+        id: u64,
+    },
     /// Ask which paths moved after a version.
     Dirty {
         /// Version the client's index was written at.
@@ -104,6 +118,15 @@ pub enum Request {
         /// Request the token authorizes.
         request: Box<Request>,
     },
+}
+
+/// One Raft cluster member, as reported to clients.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    /// Node id.
+    pub id: u64,
+    /// Peer address, as host:port.
+    pub address: String,
 }
 
 /// One live lease, as reported to clients.
@@ -176,6 +199,18 @@ pub enum Response {
     Leader {
         /// Leader node id.
         id: Option<u64>,
+    },
+    /// The Raft cluster's members.
+    Members(Vec<Member>),
+    /// The node joined the cluster.
+    NodeAdded {
+        /// Node id.
+        id: u64,
+    },
+    /// The node left the cluster.
+    NodeRemoved {
+        /// Node id.
+        id: u64,
     },
     /// The daemon is stopping.
     Bye,
@@ -281,6 +316,21 @@ impl Request {
                 block.push("request", "leader")?;
                 Vec::new()
             }
+            Self::Members => {
+                block.push("request", "members")?;
+                Vec::new()
+            }
+            Self::AddNode { id, address } => {
+                block.push("request", "add-node")?;
+                block.push("id", id.to_string())?;
+                block.push("address", address.clone())?;
+                Vec::new()
+            }
+            Self::RemoveNode { id } => {
+                block.push("request", "remove-node")?;
+                block.push("id", id.to_string())?;
+                Vec::new()
+            }
             Self::Dirty { since, root } => {
                 block.push("request", "dirty")?;
                 block.push("since", since.to_string())?;
@@ -368,6 +418,14 @@ impl Request {
             },
             "epoch" => Self::Epoch,
             "leader" => Self::Leader,
+            "members" => Self::Members,
+            "add-node" => Self::AddNode {
+                id: number(&block, "id")?,
+                address: required(&block, "address")?,
+            },
+            "remove-node" => Self::RemoveNode {
+                id: number(&block, "id")?,
+            },
             "dirty" => Self::Dirty {
                 since: number(&block, "since")?,
                 root: body.to_vec(),
@@ -456,6 +514,22 @@ impl Response {
                 if let Some(id) = id {
                     block.push("id", id.to_string())?;
                 }
+            }
+            Self::Members(members) => {
+                block.push("response", "members")?;
+                for member in members {
+                    body.extend_from_slice(
+                        format!("{}\t{}\n", member.id, member.address).as_bytes(),
+                    );
+                }
+            }
+            Self::NodeAdded { id } => {
+                block.push("response", "node-added")?;
+                block.push("id", id.to_string())?;
+            }
+            Self::NodeRemoved { id } => {
+                block.push("response", "node-removed")?;
+                block.push("id", id.to_string())?;
             }
             Self::Recorded => block.push("response", "recorded")?,
             Self::Snapshot { sequence } => {
@@ -560,6 +634,28 @@ impl Response {
                     .get("id")
                     .map(|raw| raw.parse().map_err(|_| Error::Malformed("id".to_string())))
                     .transpose()?,
+            },
+            "members" => {
+                let text = std::str::from_utf8(body)
+                    .map_err(|_| Error::Malformed("members are not text".to_string()))?;
+                let mut members = Vec::new();
+                for line in text.lines().filter(|line| !line.is_empty()) {
+                    let mut parts = line.split('\t');
+                    members.push(Member {
+                        id: parts
+                            .next()
+                            .and_then(|raw| raw.parse().ok())
+                            .ok_or_else(|| Error::Malformed("member id".to_string()))?,
+                        address: parts.next().unwrap_or_default().to_string(),
+                    });
+                }
+                Self::Members(members)
+            }
+            "node-added" => Self::NodeAdded {
+                id: number(&block, "id")?,
+            },
+            "node-removed" => Self::NodeRemoved {
+                id: number(&block, "id")?,
             },
             "recorded" => Self::Recorded,
             "snapshot" => Self::Snapshot {
@@ -669,7 +765,7 @@ impl<'a> Reader<'a> {
 mod tests {
     use etymon_core::header::HeaderBlock;
 
-    use super::{Claim, Holder, Request, Response, VERSION};
+    use super::{Claim, Holder, Member, Request, Response, VERSION};
 
     #[test]
     fn every_request_and_response_round_trips() {
@@ -704,6 +800,12 @@ mod tests {
             Request::Advance { epoch: 2 },
             Request::Epoch,
             Request::Leader,
+            Request::Members,
+            Request::AddNode {
+                id: 3,
+                address: "127.0.0.1:7003".to_string(),
+            },
+            Request::RemoveNode { id: 3 },
             Request::Dirty {
                 since: 7,
                 root: b"tree".to_vec(),
@@ -756,6 +858,12 @@ mod tests {
             }]),
             Response::Advanced { epoch: 2 },
             Response::Epoch { epoch: 2 },
+            Response::Members(vec![Member {
+                id: 1,
+                address: "127.0.0.1:7001".to_string(),
+            }]),
+            Response::NodeAdded { id: 3 },
+            Response::NodeRemoved { id: 3 },
             Response::Bye,
             Response::Recorded,
             Response::Snapshot { sequence: 9 },

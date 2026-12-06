@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use etymon_auth::{Policy, Principal, Scope};
-use etymon_log::{BasicNode, Entry, Operation, RaftNode, RaftTls};
+use etymon_log::{BasicNode, Entry, Operation, RaftError, RaftNode, RaftTls};
 use etymon_repo::{Index, Repo};
 
 use etymon_lease::{Claims, Leases};
 use etymon_transport::frame;
-use etymon_transport::{Claim, Holder, Request, Response};
+use etymon_transport::{Claim, Holder, Member, Request, Response};
 
 use crate::Error;
 use crate::limit::RateLimiter;
@@ -341,6 +341,44 @@ impl Daemon {
                 }
                 Response::Leader {
                     id: self.log.leader(),
+                }
+            }
+            Request::Members => {
+                if !may_read(principal) {
+                    return denied();
+                }
+                Response::Members(
+                    self.log
+                        .members()
+                        .into_iter()
+                        .map(|(id, address)| Member { id, address })
+                        .collect(),
+                )
+            }
+            Request::AddNode { id, address } => {
+                if !principal.is_admin() {
+                    return denied();
+                }
+                match self.log.add_node(id, &address) {
+                    Ok(()) => Response::NodeAdded { id },
+                    Err(RaftError::NotLeader { leader }) => Response::Error(match leader {
+                        Some(leader) => format!("not the leader; retry on node {leader}"),
+                        None => "not the leader".to_string(),
+                    }),
+                    Err(error) => Response::Error(error.to_string()),
+                }
+            }
+            Request::RemoveNode { id } => {
+                if !principal.is_admin() {
+                    return denied();
+                }
+                match self.log.remove_node(id) {
+                    Ok(()) => Response::NodeRemoved { id },
+                    Err(RaftError::NotLeader { leader }) => Response::Error(match leader {
+                        Some(leader) => format!("not the leader; retry on node {leader}"),
+                        None => "not the leader".to_string(),
+                    }),
+                    Err(error) => Response::Error(error.to_string()),
                 }
             }
             Request::Snapshot => {

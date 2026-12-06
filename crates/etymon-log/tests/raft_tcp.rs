@@ -262,6 +262,74 @@ fn three_tls_nodes_elect_a_leader_and_replicate() {
 }
 
 #[test]
+fn a_leader_adds_and_removes_a_node() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let addrs: Vec<SocketAddr> = (0..3).map(|_| free_addr()).collect();
+    let peers = members(&addrs);
+    let initial: BTreeMap<u64, BasicNode> = peers
+        .iter()
+        .filter(|(id, _)| **id < 3)
+        .map(|(id, node)| (*id, node.clone()))
+        .collect();
+
+    let seed = initial.clone();
+    let mut nodes = Vec::new();
+    for (index, addr) in addrs.iter().enumerate() {
+        // The new node is not in the initial configuration, so it starts with
+        // only the seed peers; the leader learns its address from add_node.
+        let known = if index == 2 {
+            seed.clone()
+        } else {
+            peers.clone()
+        };
+        nodes.push(
+            RaftNode::open_cluster(
+                dir.path().join(format!("node-{}", index + 1)),
+                (index + 1) as u64,
+                known,
+                *addr,
+                Some(b"membership-secret"),
+            )
+            .expect("open"),
+        );
+    }
+    nodes[0].initialize(initial).expect("initialize");
+    for node in &nodes[..2] {
+        node.wait_for_leader(Duration::from_secs(5))
+            .expect("leader");
+    }
+    let leader = nodes[..2]
+        .iter()
+        .find(|node| node.raft().metrics().borrow_watched().state == ServerState::Leader)
+        .expect("a leader");
+    assert_eq!(leader.members().len(), 2);
+
+    append(leader, entry("refs/heads/base", 5));
+    leader
+        .add_node(3, &format!("127.0.0.1:{}", addrs[2].port()))
+        .expect("add node");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && leader.members().len() != 3 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(leader.members().len(), 3);
+
+    append(leader, entry("refs/heads/added", 6));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !nodes[2].state().refs.contains_key("refs/heads/added") {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(nodes[2].state().refs.contains_key("refs/heads/added"));
+
+    leader.remove_node(3).expect("remove node");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && leader.members().len() != 2 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(leader.members().len(), 2);
+}
+
+#[test]
 fn three_mutual_tls_nodes_elect_a_leader_and_replicate() {
     let dir = tempfile::tempdir().expect("tempdir");
     let addrs: Vec<SocketAddr> = (0..3).map(|_| free_addr()).collect();

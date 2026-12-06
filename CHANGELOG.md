@@ -19,6 +19,9 @@ header keeps its own major format version.
 - `etymon index keygen`, `index publish --sign-key` and
   `index fetch --verify-key`: Ed25519 signatures over portable index manifests,
   carried by a signed envelope object.
+- `etymon raft members`, `raft add-node` and `raft remove-node`: dynamic Raft
+  membership through the leader, with peer addresses refreshed from the
+  committed configuration.
 
 ### Fixed
 

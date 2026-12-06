@@ -5,7 +5,7 @@
 //! application log through the same `Log` encoder. A single node uses the same
 //! path as a three-node cluster; only the membership differs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -13,7 +13,7 @@ use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::ops::RangeBounds;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,8 +28,8 @@ use openraft::type_config::alias::{
 };
 use openraft::type_config::async_runtime::WatchReceiver;
 use openraft::{
-    BasicNode, Config, EntryPayload, Raft, RaftNetworkFactory, RaftNetworkV2, ServerState,
-    StoredMembership,
+    BasicNode, ChangeMembers, Config, EntryPayload, Raft, RaftNetworkFactory, RaftNetworkV2,
+    ServerState, StoredMembership,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -111,6 +111,19 @@ fn snapshot_policy() -> openraft::SnapshotPolicy {
         openraft::SnapshotPolicy::Never
     } else {
         openraft::SnapshotPolicy::LogsSinceLast(entries)
+    }
+}
+
+fn membership_error(
+    error: openraft::errors::RaftError<TypeConfig, openraft::errors::ClientWriteError<TypeConfig>>,
+) -> RaftError {
+    match error {
+        openraft::errors::RaftError::APIError(
+            openraft::errors::ClientWriteError::ForwardToLeader(forward),
+        ) => RaftError::NotLeader {
+            leader: forward.leader_id,
+        },
+        other => RaftError::Raft(other.to_string()),
     }
 }
 
@@ -312,6 +325,8 @@ impl RaftNode {
                 )
                 .map_err(|error| RaftError::Raft(error.to_string()))?;
         }
+
+        spawn_membership_sync(&raft, &network);
 
         Ok(Self {
             runtime,
@@ -521,6 +536,82 @@ impl RaftNode {
         self.runtime
             .block_on(self.raft.initialize(members))
             .map_err(|error| RaftError::Raft(error.to_string()))
+    }
+
+    /// Returns the cluster's members, sorted by id.
+    #[must_use]
+    pub fn members(&self) -> Vec<(u64, String)> {
+        let receiver = self.raft.metrics();
+        let metrics = receiver.borrow_watched();
+        let membership = metrics.membership_config.membership();
+        let mut members: Vec<_> = membership
+            .nodes()
+            .map(|(id, node)| (*id, node.addr.clone()))
+            .collect();
+        members.sort();
+        members
+    }
+
+    /// Adds `id` as a learner and then as a voter.
+    ///
+    /// This is a leader operation: a follower answers `NotLeader`.
+    pub fn add_node(&self, id: u64, address: &str) -> Result<(), RaftError> {
+        if let Some(tcp) = &self.tcp {
+            tcp.set_peer(id, address);
+        }
+        self.runtime.block_on(async {
+            self.raft
+                .add_learner(id, BasicNode::new(address), true)
+                .await
+                .map_err(membership_error)?;
+            let mut voters = self.voters();
+            voters.insert(id);
+            self.raft
+                .change_membership(voters, false)
+                .await
+                .map_err(membership_error)?;
+            Ok(())
+        })
+    }
+
+    /// Removes `id` from the cluster, voter or learner.
+    ///
+    /// This is a leader operation: a follower answers `NotLeader`.
+    pub fn remove_node(&self, id: u64) -> Result<(), RaftError> {
+        let result = self.remove_node_inner(id);
+        if result.is_ok()
+            && let Some(tcp) = &self.tcp
+        {
+            tcp.remove_peer(id);
+        }
+        result
+    }
+
+    fn remove_node_inner(&self, id: u64) -> Result<(), RaftError> {
+        if self.voters().contains(&id) {
+            let mut voters = self.voters();
+            voters.remove(&id);
+            if voters.is_empty() {
+                return Err(RaftError::Raft("cannot remove the last voter".to_string()));
+            }
+            self.runtime
+                .block_on(self.raft.change_membership(voters, false))
+                .map_err(membership_error)?;
+        } else {
+            self.runtime
+                .block_on(
+                    self.raft
+                        .change_membership(ChangeMembers::RemoveNodes(BTreeSet::from([id])), false),
+                )
+                .map_err(membership_error)?;
+        }
+        Ok(())
+    }
+
+    fn voters(&self) -> BTreeSet<u64> {
+        let receiver = self.raft.metrics();
+        let metrics = receiver.borrow_watched();
+        metrics.membership_config.membership().voter_ids().collect()
     }
 
     /// Registers a peer's Raft handle with the in-memory network.
@@ -1119,10 +1210,36 @@ fn peer_server_name(
         .map_err(|_| unreachable(format!("{host:?} is not a TLS server name")))
 }
 
+/// Keeps the TCP peer addresses in step with the committed membership.
+fn spawn_membership_sync(raft: &Peer, network: &TcpNetwork) {
+    let weak = Arc::downgrade(raft);
+    let peers = Arc::clone(&network.peers);
+    thread::spawn(move || {
+        loop {
+            let Some(raft) = weak.upgrade() else {
+                break;
+            };
+            let members: HashMap<u64, String> = {
+                let receiver = raft.metrics();
+                let metrics = receiver.borrow_watched();
+                metrics
+                    .membership_config
+                    .membership()
+                    .nodes()
+                    .map(|(id, node)| (*id, node.addr.clone()))
+                    .collect()
+            };
+            *peers.write().expect("peer map") = members;
+            drop(raft);
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
 /// A Raft network over TCP.
 #[derive(Clone, Default)]
 pub struct TcpNetwork {
-    peers: Arc<HashMap<u64, String>>,
+    peers: Arc<RwLock<HashMap<u64, String>>>,
     key: Option<[u8; 32]>,
     tls: Option<Arc<ClientConfig>>,
 }
@@ -1136,12 +1253,12 @@ impl TcpNetwork {
         tls: Option<Arc<ClientConfig>>,
     ) -> Self {
         Self {
-            peers: Arc::new(
+            peers: Arc::new(RwLock::new(
                 members
                     .iter()
                     .map(|(id, node)| (*id, node.addr.clone()))
                     .collect(),
-            ),
+            )),
             key: auth_key(secret),
             tls,
         }
@@ -1149,9 +1266,22 @@ impl TcpNetwork {
 
     fn address(&self, target: u64) -> Result<String, openraft::errors::RPCError<TypeConfig>> {
         self.peers
+            .read()
+            .expect("peer map")
             .get(&target)
             .cloned()
             .ok_or_else(|| unreachable(format!("peer {target} is not in the cluster")))
+    }
+
+    fn set_peer(&self, id: u64, address: &str) {
+        self.peers
+            .write()
+            .expect("peer map")
+            .insert(id, address.to_string());
+    }
+
+    fn remove_peer(&self, id: u64) {
+        self.peers.write().expect("peer map").remove(&id);
     }
 
     async fn send(

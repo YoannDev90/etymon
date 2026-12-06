@@ -584,8 +584,10 @@ caches, sockets and locks are excluded. See `docs/BACKUP.md`.
 ## Control-plane decisions
 - One operation log per repository: a branch is a ref, not a shard, so every
   append, lease and GC epoch shares one total order.
-- Raft membership is static: `ETYMON_RAFT_PEERS` lists voters and there is no
-  dynamic join. Quorum is the majority; deploy 1, 3 or 5 nodes.
+- Raft membership is dynamic after bootstrap: `ETYMON_RAFT_PEERS` seeds the
+  voters, and `etymon raft add-node` / `remove-node` change the committed
+  membership through the leader. Quorum is the majority; deploy 1, 3 or 5 nodes
+  and add or replace one at a time.
 - Authorization has three fixed scopes: `read`, `append`, `admin`. Tokens carry an
   explicit subset; local uid holds all. There is no wildcard or per-path scope.
 - Audit is the operation log: every durable mutation records id, actor, time,

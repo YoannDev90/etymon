@@ -9,6 +9,7 @@ mod history;
 mod index;
 mod json;
 mod objects;
+mod raft;
 mod remote;
 mod semantic;
 mod sync;
@@ -216,6 +217,25 @@ pub enum CasAction {
         /// Server name in the certificate; defaults to `localhost`.
         #[arg(long)]
         tls_server_name: Option<String>,
+    },
+}
+
+/// Inspect or change the Raft cluster.
+#[derive(Subcommand)]
+pub enum RaftAction {
+    /// List the cluster's members.
+    Members,
+    /// Add a node as a learner and then a voter; run on the leader.
+    AddNode {
+        /// Node id.
+        id: u64,
+        /// Peer address, as host:port.
+        address: String,
+    },
+    /// Remove a node from the cluster; run on the leader.
+    RemoveNode {
+        /// Node id.
+        id: u64,
     },
 }
 
@@ -427,6 +447,12 @@ enum Command {
         /// Operation to perform.
         #[command(subcommand)]
         action: GitAction,
+    },
+    /// Inspect or change the Raft cluster.
+    Raft {
+        /// Operation to perform.
+        #[command(subcommand)]
+        action: RaftAction,
     },
     /// Inspect, verify, publish or fetch portable derived artifacts.
     Index {
@@ -892,6 +918,7 @@ fn run_json(command: Command) -> Result<()> {
         } => objects::repack(dry_run, progress, prune, true),
         Command::Git { action } => git::run(action, true),
         Command::Index { action } => index::run(action, true),
+        Command::Raft { action } => raft::run(action, true),
         Command::Update {
             check,
             version,
@@ -1062,6 +1089,7 @@ fn run_human(command: Command) -> Result<()> {
         }
         Command::Git { action } => git::run(action, false),
         Command::Index { action } => index::run(action, false),
+        Command::Raft { action } => raft::run(action, false),
         Command::Update {
             check,
             version,

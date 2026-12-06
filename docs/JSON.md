@@ -164,6 +164,19 @@ A `moved` change has `from` and `to`; a `renamed` change has `path`, `from` and
 exist in `revision` are reported. An empty `tests` array is a successful answer:
 no test file is reached.
 
+### `raft`
+
+```json
+{"members": [{"id": 1, "address": "local"}]}
+```
+
+`raft add-node` and `raft remove-node` report the node id:
+
+```json
+{"id": 2, "added": true}
+{"id": 2, "removed": true}
+```
+
 ### `index`
 
 ```json

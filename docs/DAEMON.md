@@ -183,6 +183,30 @@ keeps an unrelated client from writing Raft messages. All four variables are
 read at startup; a partial TLS configuration or `ETYMON_RAFT_MTLS` without TLS
 stops the daemon instead of falling back.
 
+## Cluster membership
+
+`ETYMON_RAFT_PEERS` seeds a cluster, but the membership is no longer fixed after
+bootstrap. On the leader:
+
+```sh
+etymon raft members
+etymon raft add-node 4 10.0.0.4:7400
+etymon raft remove-node 4
+```
+
+`add-node` registers the address as a learner, waits for it to catch up, then
+promotes it to a voter. `remove-node` removes a voter or a learner; removing the
+last voter is refused. Both commands are `admin` requests and must reach the
+leader; a follower answers `not the leader; retry on node <id>`. The leader must
+have committed an entry in its current term before a membership change, which
+`openraft` enforces with a clear error.
+
+Peers learn addresses from the committed membership, so a new node only needs the
+seed peers in `ETYMON_RAFT_PEERS`; the leader supplies its address to the existing
+nodes. A node that is removed stops receiving replication but keeps its local
+state until an operator deletes it. A removed node cannot be re-added while its
+`raft/` directory still records the old membership; wipe it or use a new id.
+
 ## Probes
 
 After authentication, `ping` answers `pong`, `leader` returns the current Raft

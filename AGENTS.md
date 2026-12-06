@@ -253,6 +253,10 @@ authorization, and `etymon gc` roots.
   `ETYMON_RAFT_NODE_ID`, `ETYMON_RAFT_LISTEN` and `ETYMON_RAFT_SECRET` configure a
   cluster; `ETYMON_RAFT_BOOTSTRAP=1` on node 1 initializes the membership, and
   without `ETYMON_RAFT_PEERS` the single-node in-memory path is used.
+  `etymon raft members|add-node|remove-node` changes the committed membership
+  through the leader; the leader must have committed an entry in its term first.
+  `TcpNetwork` refreshes peer addresses from committed membership, so a new node
+  only needs the seed peers.
   Frames are length-prefixed JSON with a keyed BLAKE3 tag. `ETYMON_RAFT_TLS_CERT`,
   `ETYMON_RAFT_TLS_KEY` and `ETYMON_RAFT_TLS_CA` add server-authenticated TLS;
   `ETYMON_RAFT_MTLS` also requires a peer certificate signed by that CA. The

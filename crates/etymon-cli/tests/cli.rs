@@ -3597,6 +3597,28 @@ fn backup_can_stop_the_local_daemon_first() {
 }
 
 #[test]
+fn raft_members_reports_the_single_node() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+
+    let listed = alone(repo, &["raft", "members"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    assert!(stdout(&listed).contains("1 local"), "{}", stdout(&listed));
+
+    let report = json_stdout(&alone(repo, &["raft", "members", "--json"]));
+    assert_eq!(report["command"], "raft");
+    assert_eq!(report["members"][0]["id"], 1);
+    assert_eq!(report["members"][0]["address"], "local");
+
+    let _ = run(repo, &["daemon", "--stop"]);
+}
+
+#[test]
 fn status_refuses_to_run_from_the_metadata_directory() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");

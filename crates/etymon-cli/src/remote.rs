@@ -32,7 +32,7 @@ pub fn socket() -> Option<PathBuf> {
 /// scans on every commit. Starting it here is what makes "there is a daemon" the
 /// default rather than a thing to remember. `ETYMON_NO_DAEMON` opts out, and a
 /// daemon that cannot be started costs a scan, never a commit.
-fn ensure() -> Option<PathBuf> {
+pub(crate) fn ensure() -> Option<PathBuf> {
     let repo = discover().ok()?;
     let socket = repo.socket_path();
     if UnixStream::connect(&socket).is_ok() {
