@@ -102,6 +102,12 @@ two archive checksums. A tag containing `-rc.`, `-beta.` or `-alpha.` is marked
 as a prerelease. There is no macOS or Windows package in v1; the packaging
 scripts are in `packaging/`.
 
+`install.sh` installs the latest release (or `ETYMON_VERSION`) after verifying
+the archive SHA-256. `etymon update` does the same in place for both binaries and
+is the upgrade path for a tarball install; `--check` reports without writing.
+The installer can add a daily systemd timer with `--auto-update`. See
+`docs/UPDATE.md`.
+
 ## Verification for a release
 
 The remote workflow is `.github/workflows/ci.yml` and runs:

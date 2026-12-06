@@ -6,6 +6,15 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+### Added
+
+- `install.sh`: a Linux x86-64/arm64 installer that resolves the latest release
+  (or `ETYMON_VERSION`), verifies the archive SHA-256 and installs `etymon` and
+  `etyemond`. `--auto-update` installs a daily systemd timer.
+- `etymon update`: checks GitHub releases, compares semantic versions, verifies
+  the archive checksum and replaces both binaries atomically. `--check`,
+  `--version`, `--dir`, `--force`, `--json` and `--quiet` are supported.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

@@ -43,6 +43,7 @@ Una ejecución JSON escribe solo JSON a stdout. El diagnóstico va a Stderr. El 
 | Comando | JSON | Notas |
 | --- | --- | --- |
 | `status` | sí | |
+| `update` | sí | comprobar o instalar |
 | `branch` | sí | listar, crear, `--contains` |
 | `tag` | sí | listar, crear, eliminar |
 | `clone`, `fetch`, `push`, `pull` | sí | flujo de referencias remotas |
@@ -76,6 +77,16 @@ Una ejecución JSON escribe solo JSON a stdout. El diagnóstico va a Stderr. El 
 ```
 
 Los caminos se renderizan con pérdida como UTF-8, al igual que la salida humana. `clean` es cierto cuando las tres listas están vacías.
+
+### `update`
+
+```json
+{"current": "0.3.0", "latest": "0.4.0", "updated": false, "available": true}
+```
+
+Tras una instalación, el documento tiene `previous`, `current`, `updated: true`,
+`available: false` y `directory`. Con `--check` no se instala nada y `available`
+indica si existe una versión más reciente.
 
 ### `branch`
 

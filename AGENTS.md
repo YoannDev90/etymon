@@ -66,6 +66,8 @@ authorization, and `etymon gc` roots.
 - `docs/CAS.md` describes the HTTP object plane, its ranges and resumable uploads.
 - `docs/INDEX.md` describes the portable derived-artifact store, its key, file and
   manifest formats, and the `etymon index` commands.
+- `docs/UPDATE.md` describes the Linux installer, `etymon update` and the
+  optional systemd timer.
 - `benches/daemon.sh` measures agents committing at once; `benches/compress.sh`,
   `benches/chunk.sh`, `benches/repack.sh` and `benches/repack-scale.sh` measure
   compression, chunk reuse, the migration and repack memory/time.
@@ -90,6 +92,17 @@ authorization, and `etymon gc` roots.
   workflow builds x86-64 and arm64, generates a CycloneDX SBOM per architecture,
   signs every artifact with Sigstore keyless signing, and renders `etymon.rb`
   from the two archive checksums.
+- `install.sh` is the Linux installer: it resolves the latest tag (or
+  `ETYMON_VERSION`), verifies the archive `.sha256`, and installs `etymon` and
+  `etyemond`. `--auto-update` writes `etymon-update.service`/`.timer` for
+  systemd, system-wide as root and per-user otherwise.
+- `etymon-update` owns the self-update path. `etymon update` reads the GitHub
+  release API, compares `semver` versions, downloads the archive and checksum,
+  verifies SHA-256, extracts only the two binaries, and renames them into place
+  with rollback on failure. `--check`, `--version`, `--dir`, `--force`,
+  `--json` and `--quiet` are the switches. `ureq` uses `rustls` with the
+  `ring` provider (`rustls-no-provider`), because the default `aws-lc-rs`
+  provider needs cmake. `docs/UPDATE.md` is the reference.
 
 ## Conventions
 

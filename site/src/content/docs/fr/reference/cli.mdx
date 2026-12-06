@@ -50,6 +50,7 @@ description: "Chaque commande etymon, ses arguments et un bref exemple."
 | `workspace` | Répertorier, supprimer ou exécuter dans un espace de travail |
 | `checkout` | Écrire un commit dans un répertoire |
 | `completion` | Imprimer un script de complétion pour un shell |
+| `update` | Installer une version plus récente des deux binaires |
 
 ## Commandes du dépôt
 
@@ -456,6 +457,19 @@ etymon token --principal agent-7 --scope read --scope append --ttl 600
 | `-V`, `--version` | Limite la taille de la fenêtre. |
 
 `--json` nécessite `--once` sur `review`. `--html` et `--json` ne peuvent pas être combinés sur `map`. Une commande sans formulaire JSON renvoie `unsupported_json` ; voir le tableau de prise en charge dans [Sortie JSON](/etymon/fr/reference/json/).
+
+### `etymon update`
+
+```sh
+etymon update
+etymon update --check
+etymon update --version 0.4.0 --dir ~/bin
+```
+
+Vérifie les versions GitHub et remplace `etymon` et `etyemond` ensemble. Le
+SHA-256 de l'archive est vérifié avant toute installation. `--check` se contente
+d'informer ; `--quiet` est prévu pour les minuteries ; `--json` produit le
+résultat de mise à jour.
 
 ### `etymon completion`
 

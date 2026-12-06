@@ -37,11 +37,40 @@ sharing of derived intelligence.
 - **Sharing.** Derived indexes are content-addressed and portable, so work done
   once is reused instead of rebuilt — without polluting the source history.
 
+## Install
+
+Linux x86-64 and arm64 releases are on the
+[releases page](https://github.com/YoannDev90/etymon/releases). The installer
+reads the latest release, verifies its SHA-256, and installs `etymon` and
+`etyemond` together:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/YoannDev90/etymon/main/install.sh
+sh install.sh
+```
+
+It installs into `~/.local/bin` for a user and `/usr/local/bin` for root; use
+`--dir DIR` to choose another directory. `--auto-update` also installs a daily
+systemd timer.
+
+Update both binaries in place with:
+
+```sh
+etymon update
+etymon update --check
+```
+
+See [docs/UPDATE.md](docs/UPDATE.md) for the options, the auto-update timer and
+the checksum rules. A Debian package install is upgraded with `apt`, not with
+`etymon update`.
+
 ## Documentation
 
 - [Documentation site](https://YoannDev90.github.io/etymon/) — install, guides,
   command reference and examples in English, French, Spanish and Chinese.
 - [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
+- [docs/UPDATE.md](docs/UPDATE.md) — Linux installer, `etymon update` and the
+  optional systemd timer.
 - [docs/SEMANTIC.md](docs/SEMANTIC.md) — extraction, symbols, call graph and cache.
 - [docs/INDEX.md](docs/INDEX.md) — portable, shareable derived artifacts.
 - [docs/LANGUAGES.md](docs/LANGUAGES.md) — the tree-sitter language audit.

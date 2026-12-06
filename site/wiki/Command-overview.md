@@ -51,6 +51,7 @@ some commands implement it; those emit the versioned envelope described in
 | `workspace` | List, remove or execute in a workspace |
 | `checkout` | Write a commit into a directory |
 | `completion` | Print a shell completion script |
+| `update` | Install a newer release of both binaries |
 
 ## Repository commands
 
@@ -492,6 +493,18 @@ Issues a short-lived bearer token from `ETYMON_AUTH_SECRET`.
 `--json` requires `--once` on `review`. `--html` and `--json` cannot be combined
 on `map`. A command without a JSON form returns `unsupported_json`; see the
 support table in [JSON output](JSON-output).
+
+### `etymon update`
+
+```sh
+etymon update
+etymon update --check
+etymon update --version 0.4.0 --dir ~/bin
+```
+
+Checks GitHub releases and replaces `etymon` and `etyemond` together. The
+archive SHA-256 is verified before anything is installed. `--check` only
+reports; `--quiet` is for timers; `--json` emits the update result.
 
 ### `etymon completion`
 

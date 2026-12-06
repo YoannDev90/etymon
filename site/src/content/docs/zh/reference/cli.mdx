@@ -50,6 +50,7 @@ description: "每个 etymon 命令、它的参数和一个简短的示例。"
 | `workspace` |在工作区中列出、删除或执行 |
 | `checkout` |将提交写入目录 |
 | `completion` |为 shell 打印补全脚本 |
+| `update` | 安装两个二进制文件的更新版本 |
 
 ## 仓库命令
 
@@ -456,6 +457,17 @@ etymon token --principal agent-7 --scope read --scope append --ttl 600
 | `-V`、`--version` |打印版本 |
 
 `--json` 需要 `review` 上的 `--once`。`--html` 和 `--json` 不能在 `map` 上组合。没有 JSON 形式的命令返回 `unsupported_json`；请参阅[JSON 输出](/etymon/zh/reference/json/) 中的支持表。
+
+### `etymon update`
+
+```sh
+etymon update
+etymon update --check
+etymon update --version 0.4.0 --dir ~/bin
+```
+
+检查 GitHub 发布版本，并同时替换 `etymon` 和 `etyemond`。安装前会校验压缩包的
+SHA-256。`--check` 只报告；`--quiet` 供定时器使用；`--json` 输出更新结果。
 
 ### `etymon completion`
 

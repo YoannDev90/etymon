@@ -48,6 +48,7 @@ status still reports failure, even when a JSON error object was printed.
 | Command | JSON | Notes |
 | --- | --- | --- |
 | `status` | yes | |
+| `update` | yes | check or install |
 | `branch` | yes | list, create, `--contains` |
 | `tag` | yes | list, create, delete |
 | `clone`, `fetch`, `push`, `pull` | yes | remote refs workflow |
@@ -83,6 +84,16 @@ status still reports failure, even when a JSON error object was printed.
 
 Paths are rendered lossily as UTF-8, like the human output. `clean` is true when
 all three lists are empty.
+
+### `update`
+
+```json
+{"current": "0.3.0", "latest": "0.4.0", "updated": false, "available": true}
+```
+
+After an install the document has `previous`, `current`, `updated: true`,
+`available: false` and `directory`. With `--check`, nothing is installed and
+`available` says whether a newer release exists.
 
 ### `branch`
 

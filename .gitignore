@@ -10,3 +10,6 @@
 
 # CycloneDX output from `cargo cyclonedx`
 crates/*/sbom.json
+
+# Local agent working memory
+/.openhands/

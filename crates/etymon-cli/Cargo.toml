@@ -36,6 +36,7 @@ etymon-repo = { path = "../etymon-repo", version = "0.3.0" }
 etymon-review = { path = "../etymon-review", version = "0.3.0" }
 etymon-semantic = { path = "../etymon-semantic", version = "0.3.0" }
 etymon-storage = { path = "../etymon-storage", version = "0.3.0" }
+etymon-update = { path = "../etymon-update", version = "0.3.0" }
 etymon-workspace = { path = "../etymon-workspace", version = "0.3.0" }
 
 [features]

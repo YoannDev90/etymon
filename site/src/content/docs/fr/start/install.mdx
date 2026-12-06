@@ -9,6 +9,20 @@ Le workflow de publication crée des archives Linux x86-64 et arm64, un paquet D
 
 La version minimale de Rust prise en charge est **1.89**. Il s'agit de la version utilisée par le job CI MSRV, et c'est la version qui a fourni pour la première fois l'API de verrouillage de fichiers et les chaînes let utilisées par le dépôt.
 
+## Installation en une commande
+
+Le script lit la dernière version, vérifie le SHA-256 de l'archive et installe
+`etymon` et `etyemond` ensemble :
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/YoannDev90/etymon/main/install.sh
+sh install.sh
+```
+
+Une installation utilisateur va dans `~/.local/bin` ; root installe dans
+`/usr/local/bin`. `--dir DIR` choisit un autre répertoire et `--auto-update`
+installe une minuterie systemd quotidienne. `ETYMON_VERSION` fixe une version.
+
 ## Télécharger une version
 
 Choisissez `x86_64` ou `aarch64` selon votre machine :
@@ -96,16 +110,25 @@ etymon fsck
 
 ## Mise à niveau
 
-Remplacez les deux binaires ensemble. `etymon` et `etyemond` parlent le même protocole de contrôle et sont versionnés ensemble. Un daemon exécuté à partir d'une version antérieure doit être arrêté avant la mise à niveau :
+`etymon update` remplace les deux binaires ensemble. Il lit la dernière version,
+vérifie la somme de contrôle de l'archive et prépare les nouveaux fichiers avant
+de les renommer en place. `--check` se contente d'informer ; `--dir` et
+`--version` restreignent l'opération.
+
+```sh
+etymon update
+etymon update --check
+```
+
+Un daemon en cours d'exécution garde l'ancien binaire. Arrêtez-le après la mise à
+jour pour que la commande suivante démarre le nouveau `etyemond` :
 
 ```sh
 etymon daemon --stop
-```
-
-Installez ensuite les nouveaux binaires et exécutez :
-
-```sh
 etymon fsck
 ```
 
-Le format sur disque est versionné indépendamment de la version du package. L'en-tête actuel est au format 3. Un dépôt écrit dans un format plus ancien est ouvert avec le décodeur compatible ; `repack` réécrit les objets avec le format actuel.
+Le format sur disque est versionné indépendamment de la version du package.
+L'en-tête actuel est au format 3. Un dépôt écrit dans un format plus ancien est
+ouvert avec le décodeur compatible ; `repack` réécrit les objets avec le format
+actuel.

@@ -81,6 +81,7 @@ above them around structure rather than lines.
 | `etymon-workspace` | Overlays, stat cache, snapshotting, copy-on-write materialization |
 | `etymon-transport` | Wire protocol between clients and the daemon |
 | `etymon-gc` | Epoch-based reachability and reclamation |
+| `etymon-update` | GitHub release lookup, checksum verification, atomic binary replacement |
 | `etymon-cli` | Command-line interface, `fsck`, semantic queries, benchmarks |
 
 `etymon-semantic-api` exists so that `etymon-diff` can consume semantic information

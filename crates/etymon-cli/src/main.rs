@@ -12,6 +12,7 @@ mod objects;
 mod remote;
 mod semantic;
 mod sync;
+mod update;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -420,6 +421,24 @@ enum Command {
         /// Operation to perform.
         #[command(subcommand)]
         action: CasAction,
+    },
+    /// Check for and install a newer release of both binaries.
+    Update {
+        /// Report whether a newer release exists without installing it.
+        #[arg(long)]
+        check: bool,
+        /// Install a specific tag, with or without its v prefix.
+        #[arg(long)]
+        version: Option<String>,
+        /// Install into this directory instead of the running binary's directory.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Reinstall even when the version is not newer.
+        #[arg(long)]
+        force: bool,
+        /// Print nothing on success; intended for a timer.
+        #[arg(long)]
+        quiet: bool,
     },
     /// Issue a short-lived bearer token from ETYMON_AUTH_SECRET.
     Token {
@@ -855,6 +874,13 @@ fn run_json(command: Command) -> Result<()> {
         } => objects::repack(dry_run, progress, prune, true),
         Command::Git { action } => git::run(action, true),
         Command::Index { action } => index::run(action, true),
+        Command::Update {
+            check,
+            version,
+            dir,
+            force,
+            quiet,
+        } => update::run(check, version, dir, force, quiet, true),
         Command::Clone {
             server,
             directory,
@@ -1018,6 +1044,13 @@ fn run_human(command: Command) -> Result<()> {
         }
         Command::Git { action } => git::run(action, false),
         Command::Index { action } => index::run(action, false),
+        Command::Update {
+            check,
+            version,
+            dir,
+            force,
+            quiet,
+        } => update::run(check, version, dir, force, quiet, false),
         Command::Cas { action } => cas::run(action),
         Command::Token {
             principal,

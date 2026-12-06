@@ -15,6 +15,20 @@ The minimum supported Rust version is **1.89**. That is the version used by the
 MSRV CI job, and it is the version that first provided the file-locking API and
 let-chains the repository uses.
 
+## One-command install
+
+The installer reads the latest release, verifies the archive SHA-256 and
+installs `etymon` and `etyemond` together:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/YoannDev90/etymon/main/install.sh
+sh install.sh
+```
+
+A user install goes to `~/.local/bin`; root installs to `/usr/local/bin`.
+`--dir DIR` chooses another directory, and `--auto-update` installs a daily
+systemd timer. `ETYMON_VERSION` pins a release.
+
 ## Download a release
 
 Choose `x86_64` or `aarch64` for your machine:
@@ -113,17 +127,21 @@ reproduce it.
 
 ## Upgrading
 
-Replace both binaries together. `etymon` and `etyemond` speak the same control
-protocol and are versioned together. A daemon left running from an older release
-should be stopped before the upgrade:
+`etymon update` replaces both binaries together. It reads the latest release,
+verifies the archive checksum and stages the new files before renaming them into
+place. `--check` reports without installing; `--dir` and `--version` narrow the
+operation.
+
+```sh
+etymon update
+etymon update --check
+```
+
+A running daemon keeps the old binary. Stop it after the update so the next
+command starts the new `etyemond`:
 
 ```sh
 etymon daemon --stop
-```
-
-Then install the new binaries and run:
-
-```sh
 etymon fsck
 ```
 

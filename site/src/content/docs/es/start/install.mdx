@@ -9,6 +9,20 @@ El flujo de trabajo de lanzamiento crea archivos Linux x86-64 y arm64, un paquet
 
 La versión mínima compatible de Rust es **1.89**. Esa es la versión utilizada por el trabajo de CI de MSRV, y es la versión que primero proporcionó la API de bloqueo de archivos y las let-chains que utiliza el repositorio.
 
+## Instalación en un comando
+
+El instalador lee la última versión, verifica el SHA-256 del archivo e instala
+`etymon` y `etyemond` juntos:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/YoannDev90/etymon/main/install.sh
+sh install.sh
+```
+
+Una instalación de usuario va a `~/.local/bin`; root instala en
+`/usr/local/bin`. `--dir DIR` elige otro directorio y `--auto-update` instala un
+temporizador systemd diario. `ETYMON_VERSION` fija una versión.
+
 ## Descargar una versión
 
 Elige `x86_64` o `aarch64` según tu máquina:
@@ -96,16 +110,25 @@ etymon fsck
 
 ## Actualización
 
-Sustituya ambos binarios juntos. `etymon` y `etyemond` hablan el mismo protocolo de control y se versionan juntos. Un daemon que quede en funcionamiento desde una versión anterior debe detenerse antes de la actualización:
+`etymon update` sustituye ambos binarios juntos. Lee la última versión, verifica
+la suma de comprobación del archivo y prepara los nuevos ficheros antes de
+renombrarlos en su sitio. `--check` solo informa; `--dir` y `--version`
+restringen la operación.
+
+```sh
+etymon update
+etymon update --check
+```
+
+Un daemon en ejecución conserva el binario antiguo. Deténlo después de la
+actualización para que el siguiente comando inicie el nuevo `etyemond`:
 
 ```sh
 etymon daemon --stop
-```
-
-Luego instala los nuevos binarios y ejecuta:
-
-```sh
 etymon fsck
 ```
 
-El formato en disco se versiona independientemente de la versión del paquete. El encabezado actual es el formato 3. Se abre un repositorio escrito con un formato más antiguo con el decodificador compatible; `repack` reescribe objetos con el formato actual.
+El formato en disco se versiona independientemente de la versión del paquete. El
+encabezado actual es el formato 3. Se abre un repositorio escrito con un formato
+más antiguo con el decodificador compatible; `repack` reescribe objetos con el
+formato actual.

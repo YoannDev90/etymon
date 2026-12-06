@@ -43,6 +43,7 @@ JSON 运行只会把 JSON 写入 stdout。诊断由Stderr负责。进程退出�
 |命令 |JSON |注释 |
 |--- |--- |--- |
 |`status` |是的 | |
+|`update` |是的 |检查或安装 |
 |`branch` |是的 |列出、创建、`--contains` |
 |`tag` |是的 |列出、创建、删除 |
 |`clone`、`fetch`、`push`、`pull` |是的 |远程引用流程 |
@@ -76,6 +77,15 @@ JSON 运行只会把 JSON 写入 stdout。诊断由Stderr负责。进程退出�
 ```
 
 路径以有损 UTF-8 格式渲染，与人工输出类似。`clean`当三个列表全部为空时，情况才成立。
+
+### `update`
+
+```json
+{"current": "0.3.0", "latest": "0.4.0", "updated": false, "available": true}
+```
+
+安装后文档包含 `previous`、`current`、`updated: true`、`available: false` 和
+`directory`。使用 `--check` 时不会安装任何内容，`available` 表示是否有更新版本。
 
 ### `branch`
 

@@ -63,6 +63,17 @@ is the safe way to see its size first.
 
 Paths are rendered lossily as UTF-8, like the human output.
 
+### `update`
+
+```json
+{"current": "0.3.0", "latest": "0.4.0", "updated": false, "available": true}
+```
+
+After an install the document has `previous`, `current`, `updated: true`,
+`available: false` and `directory`. With `--check`, nothing is installed and
+`available` says whether a newer release exists. `--quiet` suppresses the human
+result but not `--json`.
+
 ### `git import` and `git export`
 
 ```json
