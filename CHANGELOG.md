@@ -6,6 +6,8 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-06
+
 ### Added
 
 - `install.sh`: a Linux x86-64/arm64 installer that resolves the latest release

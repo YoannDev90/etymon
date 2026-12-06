@@ -12,11 +12,11 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-etymon-core = { path = "../etymon-core", version = "0.3.0" }
-etymon-log = { path = "../etymon-log", version = "0.3.0" }
-etymon-refs = { path = "../etymon-refs", version = "0.3.0" }
-etymon-repo = { path = "../etymon-repo", version = "0.3.0" }
-etymon-storage = { path = "../etymon-storage", version = "0.3.0" }
+etymon-core = { path = "../etymon-core", version = "0.3.1" }
+etymon-log = { path = "../etymon-log", version = "0.3.1" }
+etymon-refs = { path = "../etymon-refs", version = "0.3.1" }
+etymon-repo = { path = "../etymon-repo", version = "0.3.1" }
+etymon-storage = { path = "../etymon-storage", version = "0.3.1" }
 flate2 = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
