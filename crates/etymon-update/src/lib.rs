@@ -466,6 +466,29 @@ pub enum Outcome {
     },
 }
 
+/// What to do with a release version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// The installed version is current.
+    UpToDate,
+    /// A newer release exists and the caller only asked to check.
+    Available,
+    /// The release should be installed.
+    Install,
+}
+
+/// Compares the installed and release versions.
+#[must_use]
+pub fn decide(current: &Version, latest: &Version, check: bool, force: bool) -> Decision {
+    if latest <= current && (!force || check) {
+        Decision::UpToDate
+    } else if check {
+        Decision::Available
+    } else {
+        Decision::Install
+    }
+}
+
 /// Checks for and optionally installs a newer release.
 pub fn update(options: &Options) -> Result<Outcome> {
     let current = current_version()?;
@@ -479,17 +502,20 @@ pub fn update(options: &Options) -> Result<Outcome> {
         }
         None => client.latest()?,
     };
-    if release.version <= current && (!options.force || options.check) {
-        return Ok(Outcome::UpToDate {
-            current,
-            latest: release.version,
-        });
-    }
-    if options.check {
-        return Ok(Outcome::Available {
-            current,
-            latest: release.version,
-        });
+    match decide(&current, &release.version, options.check, options.force) {
+        Decision::UpToDate => {
+            return Ok(Outcome::UpToDate {
+                current,
+                latest: release.version,
+            });
+        }
+        Decision::Available => {
+            return Ok(Outcome::Available {
+                current,
+                latest: release.version,
+            });
+        }
+        Decision::Install => {}
     }
 
     let arch = target_arch()?;

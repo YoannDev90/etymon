@@ -5,9 +5,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use etymon_update::{
-    BINARIES, Release, archive_name, checksum_name, extract_binaries, install_binaries,
-    normalize_tag, parse_sha256, verify_sha256,
+    BINARIES, Decision, Release, archive_name, checksum_name, decide, extract_binaries,
+    install_binaries, normalize_tag, parse_sha256, verify_sha256,
 };
+use semver::Version;
+
+fn version(text: &str) -> Version {
+    Version::parse(text).expect("version")
+}
 
 fn archive(path: &Path, files: &[(&str, &[u8])]) {
     let file = File::create(path).expect("create archive");
@@ -31,6 +36,51 @@ fn archive(path: &Path, files: &[(&str, &[u8])]) {
         .expect("finish tar")
         .finish()
         .expect("finish gzip");
+}
+
+#[test]
+fn versions_choose_the_next_action() {
+    let current = version("0.3.0");
+    assert_eq!(
+        decide(&current, &version("0.4.0"), false, false),
+        Decision::Install
+    );
+    assert_eq!(
+        decide(&current, &version("0.3.1"), false, false),
+        Decision::Install
+    );
+    assert_eq!(
+        decide(&current, &version("0.3.0"), false, false),
+        Decision::UpToDate
+    );
+    assert_eq!(
+        decide(&current, &version("0.2.9"), false, false),
+        Decision::UpToDate
+    );
+    assert_eq!(
+        decide(&current, &version("0.4.0"), true, false),
+        Decision::Available
+    );
+    assert_eq!(
+        decide(&current, &version("0.3.0"), true, false),
+        Decision::UpToDate
+    );
+    assert_eq!(
+        decide(&current, &version("0.3.0"), false, true),
+        Decision::Install
+    );
+    assert_eq!(
+        decide(&current, &version("0.3.0"), true, true),
+        Decision::UpToDate
+    );
+    assert_eq!(
+        decide(&current, &version("0.4.0-rc.1"), false, false),
+        Decision::Install
+    );
+    assert_eq!(
+        decide(&version("0.4.0-rc.1"), &version("0.4.0"), false, false),
+        Decision::Install
+    );
 }
 
 #[test]
