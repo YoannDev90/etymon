@@ -6,6 +6,7 @@ mod fsck;
 mod gc;
 mod git;
 mod history;
+mod index;
 mod json;
 mod objects;
 mod remote;
@@ -211,6 +212,48 @@ pub enum CasAction {
     },
 }
 
+/// What to do with portable derived artifacts.
+#[derive(Subcommand)]
+pub enum IndexAction {
+    /// List artifacts in the local portable store.
+    List {
+        /// Restrict to one artifact kind, such as `semantic-rust`.
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    /// Verify every artifact against its key and content hash.
+    Verify,
+    /// Publish a manifest and its artifacts to a content-addressed server.
+    Publish {
+        /// Server address, as host:port.
+        #[arg(long)]
+        server: String,
+        /// Restrict to one artifact kind.
+        #[arg(long)]
+        kind: Option<String>,
+        /// PEM root certificate to pin the server; requires --tls-server-name.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Server name in the certificate; defaults to `localhost`.
+        #[arg(long)]
+        tls_server_name: Option<String>,
+    },
+    /// Fetch a manifest and its artifacts from a content-addressed server.
+    Fetch {
+        /// Manifest object identifier printed by `index publish`.
+        manifest: String,
+        /// Server address, as host:port.
+        #[arg(long)]
+        server: String,
+        /// PEM root certificate to pin the server; requires --tls-server-name.
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        /// Server name in the certificate; defaults to `localhost`.
+        #[arg(long)]
+        tls_server_name: Option<String>,
+    },
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Create an empty repository.
@@ -365,6 +408,12 @@ enum Command {
         /// Operation to perform.
         #[command(subcommand)]
         action: GitAction,
+    },
+    /// Inspect, verify, publish or fetch portable derived artifacts.
+    Index {
+        /// Operation to perform.
+        #[command(subcommand)]
+        action: IndexAction,
     },
     /// Serve, fetch or publish content-addressed objects.
     Cas {
@@ -524,6 +573,13 @@ enum Command {
         /// Revision to read; `HEAD` by default.
         #[arg(default_value = "HEAD")]
         rev: String,
+    },
+    /// List the test files a change between two revisions reaches.
+    AffectedTests {
+        /// Older revision.
+        old: String,
+        /// Newer revision.
+        new: String,
     },
     /// Verify every object, ref and change, and report unreachable objects.
     Fsck {
@@ -770,6 +826,7 @@ fn run_json(command: Command) -> Result<()> {
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), true),
         Command::Callers { name, rev } => semantic::callers(&name, &rev, true),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, true),
+        Command::AffectedTests { old, new } => semantic::affected_tests(&old, &new, true),
         Command::Fsck { limit } => fsck::run(limit, true),
         Command::Backup {
             target,
@@ -797,6 +854,7 @@ fn run_json(command: Command) -> Result<()> {
             prune,
         } => objects::repack(dry_run, progress, prune, true),
         Command::Git { action } => git::run(action, true),
+        Command::Index { action } => index::run(action, true),
         Command::Clone {
             server,
             directory,
@@ -959,6 +1017,7 @@ fn run_human(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Git { action } => git::run(action, false),
+        Command::Index { action } => index::run(action, false),
         Command::Cas { action } => cas::run(action),
         Command::Token {
             principal,
@@ -1032,6 +1091,7 @@ fn run_human(command: Command) -> Result<()> {
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), false),
         Command::Callers { name, rev } => semantic::callers(&name, &rev, false),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, false),
+        Command::AffectedTests { old, new } => semantic::affected_tests(&old, &new, false),
         Command::Fsck { limit } => fsck::run(limit, false),
         Command::Backup {
             target,

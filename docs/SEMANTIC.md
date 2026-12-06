@@ -161,8 +161,17 @@ A call is recorded when the callee resolves to a symbol declared in the same fil
 `self.method()` to the enclosing impl, `Type::method` verbatim, and a bare `name`
 to the enclosing impl first, then to the top level.
 
-A call reached through a variable is dropped. This file cannot tell what type the
-variable holds, and a wrong edge is worse than no edge.
+A method call through a receiver is resolved when the function states or makes the
+type obvious: a parameter type, a `let` with a type, a `let` from `Type::new()` or
+a unit-struct value. `parser.parse()` then becomes an edge to `Parser::parse`. A
+receiver bound to two different types is dropped rather than guessed, and a
+receiver whose type is not stated is still invisible: a wrong edge is worse than
+no edge.
+
+A call written inside a macro is read from the macro's token tree. `println!`,
+`format!` and `vec!` hold tokens rather than expressions, so the scanner looks for
+a name or a path followed by `(` in the tree and resolves it exactly like a normal
+call. A macro name itself is not a call.
 
 A bare name that the file cannot resolve is not dropped: it is kept as a candidate,
 and a repository pass tries again through the file's `use` declarations. That is
@@ -175,13 +184,10 @@ under `module::name`. A candidate `tokenize` in a file that says
 `use crate::tokenize;` becomes an edge to the `tokenize` of the crate root.
 `self::`, `super::` and aliases are followed; a glob is not.
 
-Two limits remain, and both matter:
-
-- **Calls written inside a macro are invisible.** `format!`, `println!` and `vec!`
-  take a token tree, not expressions, so `println!("{}", parse(x))` produces no
-  link. This is the largest hole, and it covers a lot of everyday Rust.
-- **Methods reached through a value are invisible.** `parser.parse()` needs to know
-  the type of `parser`, which is a type-checking problem and not a parsing one.
+What remains is a type-checking problem, not a parsing one: a receiver whose type
+comes from a field, a trait object, a generic bound or a function return type that
+does not name its type. Those calls stay candidates or disappear; no edge is
+invented for them.
 
 ```
 $ etymon callers tokenize
@@ -195,6 +201,31 @@ main                         src/lib.rs:14
 
 `callers` lists direct callers. `impact` walks the reverse graph breadth first, so
 the output is ordered by distance: what breaks first, then what breaks next.
+
+## Choosing tests
+
+`etymon affected-tests OLD NEW` answers the question a change asks: which test
+files can it reach?
+
+```sh
+$ etymon affected-tests HEAD~1 HEAD
+base 1b2c...
+revision 9a8f...
+3 changed symbol(s), 1 test file(s)
+tests/check.rs  checks
+```
+
+The command takes the semantic diff between the two revisions, then walks the
+reverse call graph from every changed symbol. A `Test` edge counts like a call, so
+a test that calls a helper that calls the changed function is still reached. A
+symbol removed by the change is looked up in the older graph, because that is the
+only revision where its callers exist. Only test files present in the newer
+revision are reported: a deleted test is not a test to run.
+
+`tests/` is the test boundary. Unit tests inside a source file are part of that
+file's symbols and call graph, but they are not reported as a separate test file.
+
+The JSON form is described in `docs/JSON.md`.
 
 ## Renames that are not renames
 

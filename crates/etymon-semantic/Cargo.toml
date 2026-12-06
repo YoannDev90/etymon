@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 etymon-core = { path = "../etymon-core", version = "0.3.0" }
+etymon-index = { path = "../etymon-index", version = "0.3.0" }
 blake3 = { workspace = true }
 tree-sitter = "0.25"
 tree-sitter-bash = "0.25"

@@ -314,10 +314,12 @@ Each item here is an experiment with a measurable outcome, not a default.
 
 - **Portable index store.** A content-addressed store for derived artifacts —
   commit graph, symbol graph, chunk manifests, path filters — sharded on disk,
-  with reachability-based GC and an optional remote for publishing and fetching.
-  Artifacts are immutable and keyed by `(kind, subject object ID, schema
-  version)`, which is what makes them shareable across clones, machines and
-  agents without locking.
+  with an optional remote for publishing and fetching. Artifacts are immutable
+  and keyed by `(kind, subject object ID, schema version)`, which is what makes
+  them shareable across clones, machines and agents without locking.
+  Implemented for semantic extracts (`semantic-<language>`) and flattened trees
+  (`tree`); the other kinds fit the same key, file and manifest and are added
+  with their consumer. See `docs/INDEX.md`.
 - **Content-defined chunking.** Implemented for format 3: FastCDC with a fixed
   gear-table seed, a 64 KiB minimum, a 256 KiB target and a 1 MiB maximum. Blobs
   below 1 MiB stay inline. A chunked blob is a normal blob whose stored file is

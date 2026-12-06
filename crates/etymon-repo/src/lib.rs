@@ -338,6 +338,15 @@ impl Repo {
         Self::metadata_dir(&self.root).join("workspaces")
     }
 
+    /// Returns the directory holding portable derived artifacts.
+    ///
+    /// This is separate from the stat cache (`.etymon/index`) and from source
+    /// history: deleting it costs a rebuild, never a commit.
+    #[must_use]
+    pub fn artifacts_dir(&self) -> PathBuf {
+        Self::metadata_dir(&self.root).join("artifacts")
+    }
+
     /// Path of the daemon socket.
     #[must_use]
     pub fn socket_path(&self) -> PathBuf {

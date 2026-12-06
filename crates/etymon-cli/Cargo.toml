@@ -28,6 +28,7 @@ etymon-daemon = { path = "../etymon-daemon", version = "0.3.0" }
 etymon-diff = { path = "../etymon-diff", version = "0.3.0" }
 etymon-gc = { path = "../etymon-gc", version = "0.3.0" }
 etymon-git = { path = "../etymon-git", version = "0.3.0" }
+etymon-index = { path = "../etymon-index", version = "0.3.0" }
 etymon-log = { path = "../etymon-log", version = "0.3.0" }
 etymon-odb = { path = "../etymon-odb", version = "0.3.0" }
 etymon-refs = { path = "../etymon-refs", version = "0.3.0" }

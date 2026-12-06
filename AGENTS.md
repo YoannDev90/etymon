@@ -64,6 +64,8 @@ authorization, and `etymon gc` roots.
   `--around` focuses a call neighbourhood; `--html` writes a self-contained
   canvas view with no network dependency.
 - `docs/CAS.md` describes the HTTP object plane, its ranges and resumable uploads.
+- `docs/INDEX.md` describes the portable derived-artifact store, its key, file and
+  manifest formats, and the `etymon index` commands.
 - `benches/daemon.sh` measures agents committing at once; `benches/compress.sh`,
   `benches/chunk.sh`, `benches/repack.sh` and `benches/repack-scale.sh` measure
   compression, chunk reuse, the migration and repack memory/time.
@@ -202,6 +204,10 @@ authorization, and `etymon gc` roots.
   `distance` 0 and a `status`; a caller has `distance` 1 and `test` when the edge is
   a test edge. Only resolved call and test edges are kept, and the ids are remapped
   so the answer stays small.
+- `affected-tests OLD NEW` takes the semantic diff and walks the reverse call
+  graph from every changed symbol, counting `Test` edges. A removed symbol is
+  looked up in the old graph; only test files present in the new revision are
+  reported. `tests/` is the test boundary.
 - Extraction is per blob and pure; anything that needs another file (an import, a
   module path) happens at query time in the CLI. A per-blob cache must never hold
   an answer that depends on a file it has not read.
@@ -219,6 +225,11 @@ authorization, and `etymon gc` roots.
   still work. The cache is
   `.etymon/semantic/<language>-v<extractor_version>/<blob oid>`: bump
   `SemanticExtractor::version` when a query or grammar changes its answer.
+  The cache mirrors every extract into `.etymon/artifacts` as a portable
+  `semantic-<language>` artifact; a local miss reads the artifact store, and a
+  corrupt artifact is a miss. The Rust extractor is version 2: it scans macro
+  token trees and resolves a receiver whose type a parameter, a typed `let` or a
+  `Type::new()` value makes obvious; an ambiguous receiver is dropped.
 - Golden vectors are checked in. An encoding change must update them in the same
   commit, and the diff is the review.
 - Raft peers speak TCP. `ETYMON_RAFT_PEERS` (`id@host:port,...`),
@@ -263,6 +274,8 @@ authorization, and `etymon gc` roots.
   blobs and modes only; `status` and the semantic pass read through it, and a
   new commit reads only the trees on the path to a changed file. It is a cache:
   missing or corrupt entries fall back to a walk.
+  It mirrors the same bytes as a portable `tree` artifact, so another clone can
+  reuse a flattened tree without walking it.
 - The object store keeps a `store-bytes` counter beside `objects/`; a quota write
   reserves bytes under `store-bytes.lock` before the object is written, and `gc`
   subtracts on removal. The counter is a cache, not durable state; a missing or

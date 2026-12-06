@@ -43,6 +43,7 @@ sharing of derived intelligence.
   command reference and examples in English, French, Spanish and Chinese.
 - [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
 - [docs/SEMANTIC.md](docs/SEMANTIC.md) — extraction, symbols, call graph and cache.
+- [docs/INDEX.md](docs/INDEX.md) — portable, shareable derived artifacts.
 - [docs/LANGUAGES.md](docs/LANGUAGES.md) — the tree-sitter language audit.
 - [docs/GIT.md](docs/GIT.md) — Git import/export bridge, fidelity report and limits.
 - [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.
@@ -51,9 +52,9 @@ sharing of derived intelligence.
 ## Status
 
 Early, and working: object store, atomic log, daemon, workspaces, semantic diff and
-call graph across 31 tree-sitter grammars, a review screen, and a first Git import/export
-bridge for loose and packed SHA-1 and SHA-256 objects, with incremental and
-resumable import.
+call graph across 31 tree-sitter grammars, affected-test selection, a portable
+derived-artifact index, a review screen, and a first Git import/export bridge for
+loose and packed SHA-1 and SHA-256 objects, with incremental and resumable import.
 
 ## License
 

@@ -1333,6 +1333,101 @@ fn callers_and_impact_walk_the_call_graph() {
 }
 
 #[test]
+fn affected_tests_lists_tests_reached_by_a_change() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::create_dir(root.join("tests")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("tests/check.rs"),
+        b"use crate::tokenize;\n\n#[test]\nfn checks() {\n    let _ = tokenize(\"ab\");\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let old = head_oid(root);
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.chars().count()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let new = head_oid(root);
+
+    let human = stdout(&run(root, &["affected-tests", &old, &new]));
+    assert!(human.contains("tests/check.rs"), "{human}");
+    assert!(human.contains("checks"), "{human}");
+
+    let report = json_stdout(&run(root, &["affected-tests", &old, &new, "--json"]));
+    assert_eq!(report["command"], "affected-tests");
+    assert_eq!(report["base"], old);
+    assert_eq!(report["revision"], new);
+    assert!(
+        report["tests"]
+            .as_array()
+            .expect("tests")
+            .iter()
+            .any(|test| test["path"] == "tests/check.rs")
+    );
+}
+
+#[test]
+fn portable_semantic_artifacts_publish_and_fetch() {
+    let source = tempfile::tempdir().expect("tempdir");
+    let root = source.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn helper(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    // A semantic command fills both the local cache and the portable store.
+    assert!(run(root, &["callers", "helper"]).status.success());
+    let listed = json_stdout(&run(root, &["index", "list", "--json"]));
+    assert!(listed["count"].as_u64().expect("count") >= 1, "{listed}");
+
+    let mut server = Server::bind(Store::open(root.join(".etymon")), "127.0.0.1:0").expect("bind");
+    let addr = server.addr().to_string();
+    let published = stdout(&run(root, &["index", "publish", "--server", &addr]));
+    let manifest = published.trim();
+    assert_eq!(manifest.len(), 64, "{published}");
+
+    let target = tempfile::tempdir().expect("tempdir");
+    assert!(run(target.path(), &["init"]).status.success());
+    let fetched = run(
+        target.path(),
+        &["index", "fetch", manifest, "--server", &addr],
+    );
+    assert!(
+        fetched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    let target_list = json_stdout(&run(target.path(), &["index", "list", "--json"]));
+    assert_eq!(
+        target_list["count"].as_u64().expect("count"),
+        listed["count"].as_u64().expect("count")
+    );
+    let verified = run(target.path(), &["index", "verify"]);
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    server.shutdown();
+}
+
+#[test]
 fn map_exports_the_code_graph() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -1700,7 +1795,7 @@ fn semantic_commands_read_python_and_javascript() {
 }
 
 #[test]
-fn a_call_inside_a_macro_is_not_seen() {
+fn a_call_inside_a_macro_is_seen() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     assert!(run(root, &["init"]).status.success());
@@ -1714,7 +1809,8 @@ fn a_call_inside_a_macro_is_not_seen() {
     assert!(run(root, &["commit", "-m", "one"]).status.success());
 
     let callers = stdout(&run(root, &["callers", "tokenize"]));
-    assert!(callers.is_empty(), "{callers}");
+    assert!(callers.contains("main"), "{callers}");
+    assert!(callers.contains("src/lib.rs:6"), "{callers}");
 }
 
 #[test]

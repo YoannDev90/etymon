@@ -880,6 +880,151 @@ pub fn impact(name: &str, rev: &str, json_output: bool) -> Result<()> {
     Ok(())
 }
 
+/// Lists the test files a change between two revisions reaches.
+///
+/// The traversal starts at every symbol the semantic diff changed and walks the
+/// reverse call graph, including `Test` edges. A test is reported once, with the
+/// symbols that made it relevant. Only test files that still exist in the newer
+/// revision are reported: a deleted test is not a test to run.
+pub fn affected_tests(old: &str, new: &str, json_output: bool) -> Result<()> {
+    let repo = discover()?;
+    let cache = cache_for(&repo)?;
+    let old_commit = resolve(&repo, old)?;
+    let new_commit = resolve(&repo, new)?;
+
+    let old_files = collect(&repo, &cache, old_commit)?;
+    let old_tests = collect_tests(&repo, &cache, old_commit)?;
+    let new_files = collect(&repo, &cache, new_commit)?;
+    let new_tests = collect_tests(&repo, &cache, new_commit)?;
+
+    let before = symbols_of_all(&old_files, &old_tests);
+    let after = symbols_of_all(&new_files, &new_tests);
+    let changes = etymon_semantic::compare(&before, &after);
+
+    let name = repo
+        .root()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("repository");
+    let old_map = Graph::build(name, &old_files, &old_tests);
+    let new_map = Graph::build(name, &new_files, &new_tests);
+    let old_index = symbol_index(&old_map);
+    let new_index = symbol_index(&new_map);
+    let old_reverse = reverse_calls(&old_map);
+    let new_reverse = reverse_calls(&new_map);
+    let existing_tests: BTreeSet<String> =
+        new_tests.iter().map(|(path, _, _)| path.clone()).collect();
+
+    let mut selected: BTreeMap<(String, String), bool> = BTreeMap::new();
+    for change in &changes {
+        let (symbol, path, _, _, removed) = change_target(change);
+        selected.insert((path, symbol.name.clone()), removed);
+    }
+
+    let mut tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for ((path, symbol), removed) in selected {
+        let (graph, index, reverse) = if removed {
+            (&old_map, &old_index, &old_reverse)
+        } else {
+            (&new_map, &new_index, &new_reverse)
+        };
+        let Some(&target) = index.get(&(path.clone(), symbol.clone())) else {
+            continue;
+        };
+        if is_test_path(&path) && existing_tests.contains(&path) {
+            tests
+                .entry(path.clone())
+                .or_default()
+                .insert(symbol.clone());
+        }
+
+        let mut stack = vec![target];
+        let mut seen = HashSet::from([target]);
+        while let Some(current) = stack.pop() {
+            let Some(callers) = reverse.get(&current) else {
+                continue;
+            };
+            for &caller in callers {
+                if !seen.insert(caller) {
+                    continue;
+                }
+                let Some(node) = graph.node(caller) else {
+                    continue;
+                };
+                let Some(caller_path) = node.path.clone() else {
+                    continue;
+                };
+                if is_test_path(&caller_path) && existing_tests.contains(&caller_path) {
+                    tests
+                        .entry(caller_path.clone())
+                        .or_default()
+                        .insert(node.name.clone());
+                }
+                stack.push(caller);
+            }
+        }
+    }
+
+    if json_output {
+        let entries: Vec<Value> = tests
+            .iter()
+            .map(|(path, symbols)| {
+                json!({
+                    "path": path,
+                    "symbols": symbols.iter().collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        json::emit(&json::value(
+            "affected-tests",
+            json!({
+                "base": old_commit.to_hex(),
+                "revision": new_commit.to_hex(),
+                "changes": changes.len(),
+                "tests": entries,
+            }),
+        ))?;
+        return Ok(());
+    }
+
+    println!("base {}", old_commit.to_hex());
+    println!("revision {}", new_commit.to_hex());
+    println!(
+        "{} changed symbol(s), {} test file(s)",
+        changes.len(),
+        tests.len()
+    );
+    for (path, symbols) in &tests {
+        println!(
+            "{path}  {}",
+            symbols
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn reverse_calls(graph: &Graph) -> HashMap<NodeId, Vec<NodeId>> {
+    let mut reverse: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+    for edge in graph.edges() {
+        if matches!(edge.kind, EdgeKind::Call | EdgeKind::Test)
+            && edge.confidence == Some(Confidence::Resolved)
+        {
+            reverse.entry(edge.to).or_default().push(edge.from);
+        }
+    }
+    reverse
+}
+
+fn is_test_path(path: &str) -> bool {
+    path.strip_prefix("./")
+        .unwrap_or(path)
+        .starts_with("tests/")
+}
+
 /// Whether a qualified name answers to a name typed by hand.
 fn is_named(qualified: &str, name: &str) -> bool {
     qualified == name || qualified.ends_with(&format!("::{name}"))
@@ -890,14 +1035,16 @@ fn label(symbol: &etymon_semantic::Symbol) -> String {
 }
 
 pub(crate) fn cache_for(repo: &Repo) -> Result<Cache> {
-    Ok(Cache::open(
+    Ok(Cache::open_with_artifacts(
         Repo::metadata_dir(repo.root()).join("semantic"),
+        Some(repo.artifacts_dir()),
     )?)
 }
 
 fn tree_cache_for(repo: &Repo) -> Result<TreeCache> {
-    Ok(TreeCache::open(
+    Ok(TreeCache::open_with_artifacts(
         Repo::metadata_dir(repo.root()).join("trees-v1"),
+        Some(repo.artifacts_dir()),
     )?)
 }
 

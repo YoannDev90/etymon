@@ -403,3 +403,83 @@ fn identical_bodies_do_not_rotate_the_names() {
         "{changes:?}"
     );
 }
+
+#[test]
+fn a_call_inside_a_macro_is_linked() {
+    let found = links(
+        "fn helper() -> usize {\n    1\n}\n\nfn main() {\n    println!(\"{}\", helper());\n}\n",
+    );
+
+    assert_eq!(
+        found,
+        vec![Link {
+            from: "main".to_string(),
+            to: "helper".to_string(),
+            line: 6,
+        }]
+    );
+}
+
+#[test]
+fn a_method_call_through_a_typed_parameter_is_linked() {
+    let found = links(
+        "struct Parser;\n\nimpl Parser {\n    fn parse(&self) {}\n}\n\nfn run(parser: &Parser) {\n    parser.parse();\n}\n",
+    );
+
+    assert_eq!(
+        found,
+        vec![Link {
+            from: "run".to_string(),
+            to: "Parser::parse".to_string(),
+            line: 8,
+        }]
+    );
+}
+
+#[test]
+fn a_method_call_through_an_inferred_local_is_linked() {
+    let found = links(
+        "struct Parser;\n\nimpl Parser {\n    fn new() -> Self {\n        Self\n    }\n\n    fn parse(&self) {}\n}\n\nfn main() {\n    let parser = Parser::new();\n    parser.parse();\n}\n",
+    );
+
+    assert_eq!(
+        found,
+        vec![
+            Link {
+                from: "main".to_string(),
+                to: "Parser::new".to_string(),
+                line: 12,
+            },
+            Link {
+                from: "main".to_string(),
+                to: "Parser::parse".to_string(),
+                line: 13,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_method_call_inside_a_macro_uses_the_local_type() {
+    let found = links(
+        "struct Parser;\n\nimpl Parser {\n    fn parse(&self) {}\n}\n\nfn main() {\n    let parser = Parser;\n    println!(\"{}\", parser.parse());\n}\n",
+    );
+
+    assert!(
+        found.contains(&Link {
+            from: "main".to_string(),
+            to: "Parser::parse".to_string(),
+            line: 9,
+        }),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_receiver_bound_to_two_types_is_dropped() {
+    let found = links(
+        "struct A;\nstruct B;\n\nimpl A {\n    fn go(&self) {}\n}\n\nimpl B {\n    fn go(&self) {}\n}\n\nfn run(flag: bool) {\n    let value = A;\n    if flag {\n        let value = B;\n        value.go();\n    }\n    value.go();\n}\n",
+    );
+
+    assert!(found.is_empty(), "{found:?}");
+}

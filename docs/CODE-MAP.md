@@ -19,8 +19,9 @@ shape of answer.
 
 The graph is not a compiler. It inherits the limits of extraction:
 
-- a call written inside a macro is invisible;
-- a method reached through a value is invisible;
+- a call written inside a macro is read from its token tree;
+- a method reached through a value is visible only when the function states or
+  makes the receiver's type obvious;
 - an import that cannot be resolved is not guessed.
 
 Those limits are part of the answer. An edge carries its confidence, and an

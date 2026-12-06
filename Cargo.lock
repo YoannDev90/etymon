@@ -546,6 +546,7 @@ dependencies = [
  "etymon-diff",
  "etymon-gc",
  "etymon-git",
+ "etymon-index",
  "etymon-log",
  "etymon-odb",
  "etymon-refs",
@@ -653,6 +654,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "etymon-index"
+version = "0.3.0"
+dependencies = [
+ "etymon-core",
+ "etymon-storage",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "etymon-lease"
 version = "0.3.0"
 dependencies = [
@@ -709,6 +721,7 @@ version = "0.3.0"
 dependencies = [
  "etymon-core",
  "etymon-graph",
+ "etymon-index",
  "etymon-odb",
  "etymon-refs",
  "etymon-storage",
@@ -733,6 +746,7 @@ version = "0.3.0"
 dependencies = [
  "blake3",
  "etymon-core",
+ "etymon-index",
  "tempfile",
  "thiserror",
  "tree-sitter",

@@ -36,8 +36,9 @@ q quit   1/2/3 view   tab next   j/k move   1/5   3 reached, 1 test file(s)
 
 The walk goes three steps and stops: a call graph is not a tree, and the reach of a
 widely used name is the whole program. What it finds is what the extractor could see,
-so a call inside a macro is missing and the screen cannot say so — an empty impact
-means "nothing that this repository's extractor can follow", not "nothing".
+so a call through a receiver whose type is not stated is missing and the screen
+cannot say so — an empty impact means "nothing that this repository's extractor
+can follow", not "nothing".
 
 A symbol that calls itself is not listed as reached by its own change.
 
@@ -193,7 +194,8 @@ not the one it left.
 
 The detail panel shows the callers the graph knows about. It says "no caller known
 in this repository" rather than nothing, because the two mean different things: no
-caller, or a caller the extractor could not see, such as a call inside a macro.
+caller, or a caller the extractor could not see, such as a call through a
+receiver whose type is not stated.
 
 ## The body pane
 

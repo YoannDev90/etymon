@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use etymon_core::id::Id128;
 use etymon_core::oid::{OID_LEN, Oid};
 use etymon_core::tree::EntryMode;
+use etymon_index::{Key, Store as ArtifactStore};
 
 use crate::Error;
 use crate::worktree::{Files, ObjectStore};
@@ -26,6 +27,7 @@ const VERSION: u8 = 1;
 #[derive(Clone, Debug)]
 pub struct TreeCache {
     dir: PathBuf,
+    artifacts: Option<ArtifactStore>,
 }
 
 impl TreeCache {
@@ -34,9 +36,20 @@ impl TreeCache {
     /// A directory that cannot be created is not an error: reads miss and writes
     /// are dropped, and every caller falls back to walking the tree.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
+        Self::open_with_artifacts(dir, None::<PathBuf>)
+    }
+
+    /// Opens the cache and mirrors every summary into a portable artifact store.
+    pub fn open_with_artifacts(
+        dir: impl Into<PathBuf>,
+        artifacts: Option<impl Into<PathBuf>>,
+    ) -> Result<Self, Error> {
         let dir = dir.into();
         let _ = fs::create_dir_all(&dir);
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            artifacts: artifacts.map(ArtifactStore::open),
+        })
     }
 
     /// Returns the directory holding the summaries.
@@ -46,10 +59,20 @@ impl TreeCache {
     }
 
     /// Returns one summary from the cache, or `None` for a miss.
+    ///
+    /// A missing local file falls back to the portable artifact store. A corrupt
+    /// artifact is a miss too: the tree can always be walked again.
     #[must_use]
     pub fn get(&self, tree: Oid) -> Option<Files> {
-        let bytes = fs::read(self.path(tree)).ok()?;
-        decode(&bytes)
+        if let Some(files) = fs::read(self.path(tree))
+            .ok()
+            .and_then(|bytes| decode(&bytes))
+        {
+            return Some(files);
+        }
+        let key = artifact_key(tree)?;
+        let artifact = self.artifacts.as_ref()?.get(&key).ok()?;
+        decode(&artifact.bytes)
     }
 
     /// Stores one summary.
@@ -58,9 +81,18 @@ impl TreeCache {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let encoded = encode(files);
         let temporary = path.with_extension(format!("tmp-{}", Id128::now().to_hex()));
-        fs::write(&temporary, encode(files))?;
+        fs::write(&temporary, &encoded)?;
         fs::rename(&temporary, &path)?;
+
+        // The portable copy is a cache: a read-only or full artifact store must
+        // not stop a tree from being flattened.
+        if let Some(artifacts) = &self.artifacts
+            && let Some(key) = artifact_key(tree)
+        {
+            let _ = artifacts.put(key, &encoded);
+        }
         Ok(())
     }
 
@@ -98,6 +130,12 @@ impl TreeCache {
         let _ = self.put(tree, &files);
         Ok(files)
     }
+}
+
+/// The portable key of a flattened tree.
+#[must_use]
+pub fn artifact_key(tree: Oid) -> Option<Key> {
+    Key::new("tree", tree, u32::from(VERSION)).ok()
 }
 
 fn encode(files: &Files) -> Vec<u8> {

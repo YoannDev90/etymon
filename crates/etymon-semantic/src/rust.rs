@@ -1,6 +1,6 @@
 //! Rust, read with tree-sitter.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use tree_sitter::{Node, Parser};
@@ -21,6 +21,10 @@ impl SemanticExtractor for Rust {
 
     fn supports(&self, path: &Path) -> bool {
         path.extension().is_some_and(|extension| extension == "rs")
+    }
+
+    fn version(&self) -> u32 {
+        2
     }
 
     fn extract(&self, source: &[u8]) -> Result<Extract, Error> {
@@ -50,7 +54,12 @@ impl SemanticExtractor for Rust {
         let mut calls = Vec::new();
         for (node, name) in &functions {
             let scope = name.rsplit_once("::").map_or("", |(parent, _)| parent);
-            collect_calls(*node, source, name, scope, &table, &mut links, &mut calls);
+            let resolver = Resolver {
+                scope,
+                table: &table,
+                types: local_types(*node, source, scope, &table),
+            };
+            collect_calls(*node, source, name, &resolver, &mut links, &mut calls);
         }
 
         let mut imports = Vec::new();
@@ -203,37 +212,62 @@ fn impl_name(node: &Node<'_>, source: &[u8]) -> String {
     }
 }
 
-/// Collects the calls inside one function, keeping only those that resolve to a
-/// symbol declared in the same file.
+/// What one function knows about names while its calls are read.
+struct Resolver<'a, 's> {
+    scope: &'a str,
+    table: &'a HashSet<&'s str>,
+    types: HashMap<String, String>,
+}
+
+/// Collects the calls inside one function.
+///
+/// A normal call expression is read directly. A macro token tree is scanned as
+/// tokens because tree-sitter deliberately does not parse expressions inside
+/// `println!`, `format!` or `vec!`; a call written there is still a call.
 fn collect_calls(
     node: Node<'_>,
     source: &[u8],
     caller: &str,
-    scope: &str,
-    table: &HashSet<&str>,
+    resolver: &Resolver<'_, '_>,
     links: &mut Vec<Link>,
     calls: &mut Vec<Call>,
 ) {
+    if node.kind() == "macro_invocation" {
+        let mut cursor = node.walk();
+        if let Some(tree) = node
+            .named_children(&mut cursor)
+            .find(|child| child.kind() == "token_tree")
+        {
+            collect_macro_calls(tree, source, caller, resolver, links, calls);
+        }
+    }
+
     if node.kind() == "call_expression"
         && let Some(function) = node.child_by_field_name("function")
         && let Some(callee) = callee_name(function, source)
     {
         let line = node.start_position().row + 1;
-        match resolve(&callee, scope, table) {
-            Some(to) => links.push(Link {
-                from: caller.to_string(),
-                to,
-                line,
-            }),
+        match resolve(&callee, resolver) {
+            Some(to) => push_link(
+                links,
+                Link {
+                    from: caller.to_string(),
+                    to,
+                    line,
+                },
+            ),
             None => {
                 // A bare name may come from an import: leave it for the
                 // repository pass, which knows the other files.
                 if !callee.contains("::") && !callee.contains('.') {
-                    calls.push(Call {
-                        from: caller.to_string(),
-                        name: callee,
-                        line,
-                    });
+                    push_call(
+                        calls,
+                        Call {
+                            from: caller.to_string(),
+                            name: callee,
+                            line,
+                        },
+                    );
                 }
             }
         }
@@ -241,7 +275,267 @@ fn collect_calls(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_calls(child, source, caller, scope, table, links, calls);
+        collect_calls(child, source, caller, resolver, links, calls);
+    }
+}
+
+#[derive(Debug)]
+struct Token {
+    kind: String,
+    text: String,
+    line: usize,
+}
+
+fn collect_macro_calls(
+    tree: Node<'_>,
+    source: &[u8],
+    caller: &str,
+    resolver: &Resolver<'_, '_>,
+    links: &mut Vec<Link>,
+    calls: &mut Vec<Call>,
+) {
+    let mut tokens = Vec::new();
+    flatten_tokens(tree, source, &mut tokens);
+
+    let mut index = 0;
+    while index < tokens.len() {
+        if !is_name_token(&tokens[index]) {
+            index += 1;
+            continue;
+        }
+
+        let mut path = tokens[index].text.clone();
+        let mut end = index + 1;
+        while end + 1 < tokens.len() && tokens[end].text == "." && is_name_token(&tokens[end + 1]) {
+            path.push('.');
+            path.push_str(&tokens[end + 1].text);
+            end += 2;
+        }
+
+        let mut start = index;
+        while start >= 2 && tokens[start - 1].text == "::" && is_name_token(&tokens[start - 2]) {
+            path = format!("{}::{path}", tokens[start - 2].text);
+            start -= 2;
+        }
+
+        if tokens.get(end).is_some_and(|token| token.text == "(") {
+            let line = tokens[index].line;
+            match resolve(&path, resolver) {
+                Some(to) => push_link(
+                    links,
+                    Link {
+                        from: caller.to_string(),
+                        to,
+                        line,
+                    },
+                ),
+                None => {
+                    if !path.contains("::") && !path.contains('.') {
+                        push_call(
+                            calls,
+                            Call {
+                                from: caller.to_string(),
+                                name: path,
+                                line,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        index = end;
+    }
+}
+
+fn flatten_tokens(node: Node<'_>, source: &[u8], out: &mut Vec<Token>) {
+    if node.child_count() == 0 {
+        if let Ok(text) = node.utf8_text(source)
+            && !text.is_empty()
+        {
+            out.push(Token {
+                kind: node.kind().to_string(),
+                text: text.to_string(),
+                line: node.start_position().row + 1,
+            });
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        flatten_tokens(child, source, out);
+    }
+}
+
+fn is_name_token(token: &Token) -> bool {
+    matches!(
+        token.kind.as_str(),
+        "identifier" | "field_identifier" | "type_identifier"
+    )
+}
+
+fn push_link(links: &mut Vec<Link>, link: Link) {
+    if !links.iter().any(|existing| {
+        existing.from == link.from && existing.to == link.to && existing.line == link.line
+    }) {
+        links.push(link);
+    }
+}
+
+fn push_call(calls: &mut Vec<Call>, call: Call) {
+    if !calls.iter().any(|existing| {
+        existing.from == call.from && existing.name == call.name && existing.line == call.line
+    }) {
+        calls.push(call);
+    }
+}
+
+/// The variables whose type this function states or makes obvious.
+///
+/// A name that is bound to two different types is dropped rather than guessed:
+/// the point of the pass is a correct edge, not a larger graph.
+fn local_types(
+    function: Node<'_>,
+    source: &[u8],
+    scope: &str,
+    table: &HashSet<&str>,
+) -> HashMap<String, String> {
+    let impl_type = scope.rsplit_once("::").map_or(scope, |(parent, _)| parent);
+    let mut types = HashMap::new();
+    let mut ambiguous = HashSet::new();
+
+    if let Some(parameters) = function.child_by_field_name("parameters") {
+        let mut cursor = parameters.walk();
+        for parameter in parameters.named_children(&mut cursor) {
+            if parameter.kind() != "parameter" {
+                continue;
+            }
+            let Some(pattern) = parameter.child_by_field_name("pattern") else {
+                continue;
+            };
+            let Some(name) = pattern_name(pattern, source) else {
+                continue;
+            };
+            if let Some(ty) = parameter
+                .child_by_field_name("type")
+                .and_then(|node| type_name(node, source))
+            {
+                record_type(&mut types, &mut ambiguous, name, ty);
+            }
+        }
+    }
+
+    if let Some(body) = function.child_by_field_name("body") {
+        collect_lets(body, source, impl_type, table, &mut types, &mut ambiguous);
+    }
+    types
+}
+
+fn record_type(
+    types: &mut HashMap<String, String>,
+    ambiguous: &mut HashSet<String>,
+    name: String,
+    ty: String,
+) {
+    if ambiguous.contains(&name) {
+        return;
+    }
+    if types.get(&name).is_some_and(|existing| existing != &ty) {
+        types.remove(&name);
+        ambiguous.insert(name);
+        return;
+    }
+    types.insert(name, ty);
+}
+
+fn collect_lets(
+    node: Node<'_>,
+    source: &[u8],
+    impl_type: &str,
+    table: &HashSet<&str>,
+    types: &mut HashMap<String, String>,
+    ambiguous: &mut HashSet<String>,
+) {
+    if node.kind() == "function_item" {
+        return;
+    }
+    if node.kind() == "let_declaration"
+        && let Some(pattern) = node.child_by_field_name("pattern")
+        && let Some(name) = pattern_name(pattern, source)
+    {
+        let inferred = node
+            .child_by_field_name("type")
+            .and_then(|node| type_name(node, source))
+            .or_else(|| {
+                node.child_by_field_name("value")
+                    .and_then(|value| infer_value(value, source, impl_type, table))
+            });
+        if let Some(ty) = inferred {
+            record_type(types, ambiguous, name, ty);
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_lets(child, source, impl_type, table, types, ambiguous);
+    }
+}
+
+fn pattern_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    match node.kind() {
+        "identifier" => node.utf8_text(source).ok().map(ToString::to_string),
+        "mut_pattern" | "ref_pattern" | "reference_pattern" => {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor)
+                .find_map(|child| pattern_name(child, source))
+        }
+        _ => None,
+    }
+}
+
+fn type_name(node: Node<'_>, source: &[u8]) -> Option<String> {
+    let raw = node.utf8_text(source).ok()?.trim();
+    let raw = raw.strip_prefix('&').unwrap_or(raw).trim();
+    let raw = raw.strip_prefix("mut ").unwrap_or(raw).trim();
+    let raw = if raw.starts_with('\'') {
+        raw.split_once(' ').map_or(raw, |(_, rest)| rest.trim())
+    } else {
+        raw
+    };
+    let raw = raw.rsplit("::").next().unwrap_or(raw).trim();
+    (!raw.is_empty()).then(|| raw.to_string())
+}
+
+fn infer_value(
+    node: Node<'_>,
+    source: &[u8],
+    impl_type: &str,
+    table: &HashSet<&str>,
+) -> Option<String> {
+    match node.kind() {
+        "struct_expression" => node
+            .child_by_field_name("type")
+            .or_else(|| {
+                let mut cursor = node.walk();
+                node.named_children(&mut cursor)
+                    .find(|child| child.kind() == "type_identifier")
+            })
+            .and_then(|node| type_name(node, source)),
+        "call_expression" => {
+            let function = node.child_by_field_name("function")?;
+            let path = function.utf8_text(source).ok()?;
+            if path.starts_with("Self::") {
+                return Some(impl_type.to_string());
+            }
+            let (ty, _) = path.rsplit_once("::")?;
+            let ty = ty.rsplit("::").next().unwrap_or(ty);
+            (!ty.is_empty()).then(|| ty.to_string())
+        }
+        "identifier" => {
+            let name = node.utf8_text(source).ok()?;
+            let looks_like_type = name.chars().next().is_some_and(char::is_uppercase);
+            (looks_like_type && table.contains(name)).then(|| name.to_string())
+        }
+        _ => None,
     }
 }
 
@@ -329,23 +623,49 @@ fn callee_name(node: Node<'_>, source: &[u8]) -> Option<String> {
 ///
 /// `self.method()` is a method of the enclosing impl; `Type::method` must exist
 /// verbatim; a bare `name` is looked for in the enclosing impl first, then at the
-/// top level. Anything reached through a variable is dropped: this file cannot
-/// tell what type it holds, and a wrong edge is worse than no edge.
-fn resolve(callee: &str, scope: &str, table: &HashSet<&str>) -> Option<String> {
+/// top level. A receiver whose type the function states or makes obvious, such
+/// as `let parser = Parser::new()`, resolves through that type. Anything still
+/// unknown is dropped: a wrong edge is worse than no edge.
+fn resolve(callee: &str, resolver: &Resolver<'_, '_>) -> Option<String> {
     let callee = callee.strip_prefix("self.").unwrap_or(callee);
 
-    if callee.contains('.') {
-        return None;
+    if let Some((receiver, method)) = callee.split_once('.') {
+        if method.contains('.') {
+            return None;
+        }
+        let ty = resolver.types.get(receiver)?;
+        let qualified = format!("{ty}::{method}");
+        return resolver
+            .table
+            .contains(qualified.as_str())
+            .then_some(qualified);
     }
     if callee.contains("::") {
-        return table.contains(callee).then(|| callee.to_string());
+        if resolver.table.contains(callee) {
+            return Some(callee.to_string());
+        }
+        for prefix in ["crate::", "self::"] {
+            if let Some(rest) = callee.strip_prefix(prefix)
+                && resolver.table.contains(rest)
+            {
+                return Some(rest.to_string());
+            }
+        }
+        let parts: Vec<&str> = callee.split("::").collect();
+        for index in 1..parts.len() {
+            let suffix = parts[index..].join("::");
+            if resolver.table.contains(suffix.as_str()) {
+                return Some(suffix);
+            }
+        }
+        return None;
     }
-    if !scope.is_empty() {
-        let qualified = format!("{scope}::{callee}");
-        if table.contains(qualified.as_str()) {
+    if !resolver.scope.is_empty() {
+        let qualified = format!("{}::{callee}", resolver.scope);
+        if resolver.table.contains(qualified.as_str()) {
             return Some(qualified);
         }
     }
 
-    table.contains(callee).then(|| callee.to_string())
+    resolver.table.contains(callee).then(|| callee.to_string())
 }

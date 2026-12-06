@@ -142,6 +142,40 @@ A `moved` change has `from` and `to`; a `renamed` change has `path`, `from` and
 {"impact": [{"symbol": "...", "path": "...", "line": 12}]}
 ```
 
+### `affected-tests`
+
+```json
+{"base": "...", "revision": "...", "changes": 3,
+ "tests": [{"path": "tests/check.rs", "symbols": ["checks"]}]}
+```
+
+`tests` is sorted by path, and each `symbols` list is sorted. Only test files that
+exist in `revision` are reported. An empty `tests` array is a successful answer:
+no test file is reached.
+
+### `index`
+
+```json
+{"artifacts": [{"kind": "semantic-rust", "subject": "...", "schema": 2,
+                "oid": "...", "length": 812}],
+ "count": 1}
+```
+
+`index verify` reports problems instead:
+
+```json
+{"problems": [{"kind": "tree", "subject": "...", "schema": 1,
+               "message": "artifact ... declares ... but hashes to ..."}],
+ "checked": 4}
+```
+
+The envelope is `ok: false` when `problems` is not empty. `index publish` and
+`index fetch` report the manifest and the number of artifacts:
+
+```json
+{"manifest": "...", "artifacts": 2}
+```
+
 ### `review`
 
 `review --json` requires `--once`.
