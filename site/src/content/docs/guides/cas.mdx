@@ -12,7 +12,8 @@ verified against the identifier in the URL before it is written.
 ```sh
 etymon cas serve
 etymon cas serve --listen 127.0.0.1:8080
-etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080
+etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080 \
+  --tls-cert /etc/etymon/tls.pem --tls-key /etc/etymon/tls.key
 ```
 
 `--listen` defaults to `127.0.0.1:0`, which picks an ephemeral port. `--root`
@@ -112,12 +113,13 @@ from `etymon token` carries `read` or `append`:
 ```sh
 export ETYMON_AUTH_SECRET='...'
 export ETYMON_TOKEN="$(etymon token --principal agent-7 --scope read --scope append)"
-etymon cas serve --listen 127.0.0.1:8080
+etymon cas serve --listen 0.0.0.0:8080 --tls-cert server.pem --tls-key server.key
 ```
 
 Without a secret the server is open, which is what loopback development and tests
-use. The object plane speaks plain HTTP; put it behind a TLS terminator before
-exposing it beyond a trusted network.
+use. The object plane serves plain HTTP by default; `--tls-cert` and `--tls-key`
+terminate TLS in the server itself, and a secret is refused without them, so a
+token is never sent in clear.
 
 ## Rate limit
 

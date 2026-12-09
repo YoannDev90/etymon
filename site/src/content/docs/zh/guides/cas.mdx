@@ -10,7 +10,8 @@ description: "通过 HTTP 服务、获取和发布不可变对象。"
 ```sh
 etymon cas serve
 etymon cas serve --listen 127.0.0.1:8080
-etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080
+etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080 \
+  --tls-cert /etc/etymon/tls.pem --tls-key /etc/etymon/tls.key
 ```
 
 `--listen`默认为`127.0.0.1:0`，选择一个临时端口。`--root`默认仓库的`.etymon`目录。服务器会打印它绑定的地址。
@@ -86,10 +87,10 @@ etymon-refs 1
 ```sh
 export ETYMON_AUTH_SECRET='...'
 export ETYMON_TOKEN="$(etymon token --principal agent-7 --scope read --scope append)"
-etymon cas serve --listen 127.0.0.1:8080
+etymon cas serve --listen 0.0.0.0:8080 --tls-cert server.pem --tls-key server.key
 ```
 
-没有密钥时，服务器是开放的，这正是环回开发和测试所使用的。对象平面直接输出 HTTP;先把它放在 TLS 终端后面，再把它暴露在可信网络之外。
+没有密钥时，服务器是开放的，这正是环回开发和测试所使用的。对象平面默认使用明文 HTTP；`--tls-cert` 和 `--tls-key` 由服务器自身终止 TLS，没有它们时会拒绝密钥，因此令牌不会以明文发送。
 
 ## 速率限制
 

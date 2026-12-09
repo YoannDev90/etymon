@@ -355,7 +355,9 @@ authorization, and `etymon gc` roots.
   HTTP surface is `GET`/`HEAD`/`PUT`/`PATCH /objects/{oid}` with `Range`,
   `Content-Range`, `ETag`, `X-Total` and the `X-Partial-Length`/`X-Received`/
   `X-Expected-Offset` headers; `POST` finalizes a complete partial. `etymon cas serve|fetch|publish` is the client
-  side. There is no authentication or TLS yet; bind loopback only until #3.
+  side. `ETYMON_AUTH_SECRET` adds bearer tokens and requires
+  `--tls-cert`/`--tls-key`, so a token never travels in clear; without a secret
+  the server is open and belongs on loopback.
 - `etymon-transport` owns the wire format: a header block followed by a body, and
   a decimal-length frame around each message. The daemon re-exports its request
   and response types, so there is one encoder and one decoder. The wire is never

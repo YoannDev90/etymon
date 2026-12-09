@@ -135,5 +135,5 @@ manifest do not change.
 - `etymon gc` does not mark from it and does not delete it. An artifact for an
   object that was collected is harmless; it becomes useful again if the object
   returns.
-- There is no authentication in the CAS plane itself. Use TLS and the bearer
-  token, and bind loopback when the server is local.
+- The artifact store has no authentication of its own: it rides the CAS plane,
+  so use TLS and the bearer token, and bind loopback when the server is local.

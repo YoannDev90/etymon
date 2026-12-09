@@ -10,7 +10,8 @@ Le plan des objets déplace des objets immuables entre les magasins. Il est dél
 ```sh
 etymon cas serve
 etymon cas serve --listen 127.0.0.1:8080
-etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080
+etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080 \
+  --tls-cert /etc/etymon/tls.pem --tls-key /etc/etymon/tls.key
 ```
 
 `--listen` prend par défaut la valeur `127.0.0.1 :0`, qui sélectionne un port éphémère. `--root` prend par défaut le répertoire `.etymon` du dépôt. Le serveur affiche l’adresse à laquelle il s’est lié.
@@ -86,10 +87,10 @@ Les limites sont de 1 Gio par objet et de 64 Mio par corps de requête. Un obj
 ```sh
 export ETYMON_AUTH_SECRET='...'
 export ETYMON_TOKEN="$(etymon token --principal agent-7 --scope read --scope append)"
-etymon cas serve --listen 127.0.0.1:8080
+etymon cas serve --listen 0.0.0.0:8080 --tls-cert server.pem --tls-key server.key
 ```
 
-Sans secret, le serveur est ouvert, ce qui correspond à ce qui est utilisé pour le développement et les tests en boucle locale. Le plan des objets utilise le protocole HTTP en clair ; placez-le derrière un terminateur TLS avant de l’exposer en dehors d’un réseau de confiance.
+Sans secret, le serveur est ouvert, ce qui correspond à ce qui est utilisé pour le développement et les tests en boucle locale. Le plan des objets sert du HTTP en clair par défaut ; `--tls-cert` et `--tls-key` terminent TLS dans le serveur lui-même, et un secret est refusé sans eux, donc un jeton ne part jamais en clair.
 
 ## Limite de débit
 

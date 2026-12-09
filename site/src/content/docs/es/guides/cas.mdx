@@ -10,7 +10,8 @@ El plano de objetoss mueve objetos inmutables entre almacenes. Es deliberadament
 ```sh
 etymon cas serve
 etymon cas serve --listen 127.0.0.1:8080
-etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080
+etymon cas serve --root /srv/etymon-store --listen 0.0.0.0:8080 \
+  --tls-cert /etc/etymon/tls.pem --tls-key /etc/etymon/tls.key
 ```
 
 `--listen` por defecto utiliza `127.0.0.1:0`, que elige un puerto efímero. `--root` por defecto se asigna al directorio `.etymon` del repositorio. El servidor imprime la dirección que está vinculada.
@@ -86,10 +87,10 @@ Los límites son 1 GiB por objeto y 64 MiB por cuerpo de solicitud. Debe publica
 ```sh
 export ETYMON_AUTH_SECRET='...'
 export ETYMON_TOKEN="$(etymon token --principal agent-7 --scope read --scope append)"
-etymon cas serve --listen 127.0.0.1:8080
+etymon cas serve --listen 0.0.0.0:8080 --tls-cert server.pem --tls-key server.key
 ```
 
-Sin un secreto, el servidor está abierto, que es lo que usan el desarrollo y las pruebas de loopback. El plano objeto habla HTTP simple; Ponlo detrás de un terminador TLS antes de exponerlo más allá de una red confiable.
+Sin un secreto, el servidor está abierto, que es lo que usan el desarrollo y las pruebas de loopback. El plano de objetos sirve HTTP simple por defecto; `--tls-cert` y `--tls-key` terminan TLS en el propio servidor, y un secreto se rechaza sin ellos, así que un token nunca viaja en claro.
 
 ## Límite de tasa
 

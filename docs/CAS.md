@@ -78,8 +78,9 @@ token from `etymon token` carries `read` or `append`; `GET` and `HEAD` require
 accepted). The client reads `ETYMON_TOKEN`.
 
 Without a secret the server is open, which is what loopback development and the
-tests use. The object plane speaks plain HTTP; put it behind a TLS terminator
-before exposing it beyond a trusted network.
+tests use. The object plane serves plain HTTP by default; `--tls-cert` and
+`--tls-key` terminate TLS in the server itself, and `ETYMON_AUTH_SECRET` refuses
+to start without them, so a token is never sent in clear.
 
 ## Rate limit
 
