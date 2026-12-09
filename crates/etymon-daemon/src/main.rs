@@ -109,10 +109,13 @@ fn serve_many(root: &Path) -> ExitCode {
 }
 
 /// Returns the repositories directly under `root`, including `root` itself.
+///
+/// A repository that cannot be opened is reported and skipped: one broken
+/// directory must not take down the others.
 fn repositories(root: &Path) -> Result<Vec<Repo>, Box<dyn std::error::Error>> {
     let mut repos = Vec::new();
-    if root.join(".etymon/repo").is_file() {
-        repos.push(Repo::open(root)?);
+    if let Some(repo) = open_repository(root) {
+        repos.push(repo);
     }
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
@@ -120,12 +123,25 @@ fn repositories(root: &Path) -> Result<Vec<Repo>, Box<dyn std::error::Error>> {
             continue;
         }
         let path: PathBuf = entry.path();
-        if path.join(".etymon/repo").is_file() {
-            repos.push(Repo::open(&path)?);
+        if let Some(repo) = open_repository(&path) {
+            repos.push(repo);
         }
     }
     repos.sort_by(|a, b| a.root().cmp(b.root()));
     Ok(repos)
+}
+
+fn open_repository(path: &Path) -> Option<Repo> {
+    if !path.join(".etymon/repo").is_file() {
+        return None;
+    }
+    match Repo::open(path) {
+        Ok(repo) => Some(repo),
+        Err(error) => {
+            eprintln!("etyemond: skipping {}: {error}", path.display());
+            None
+        }
+    }
 }
 
 fn help() {

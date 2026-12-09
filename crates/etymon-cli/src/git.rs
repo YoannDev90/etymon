@@ -9,9 +9,11 @@ use crate::{GitAction, discover, json};
 /// Runs one Git bridge command.
 pub fn run(action: GitAction, json_output: bool) -> Result<()> {
     match action {
-        GitAction::Import { path, lfs } => {
+        GitAction::Import { path, lfs, strict } => {
             let repo = discover()?;
-            let report = if lfs {
+            let report = if strict {
+                etymon_git::import_lfs_strict(&repo, &path)
+            } else if lfs {
                 etymon_git::import_lfs(&repo, &path)
             } else {
                 etymon_git::import(&repo, &path)

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use etymon_core::object::Object;
-use etymon_git::{export, export_packed, import, import_lfs};
+use etymon_git::{export, export_packed, import, import_lfs, import_lfs_strict};
 use etymon_log::Log;
 use etymon_repo::Repo;
 use sha2::{Digest, Sha256};
@@ -201,7 +201,13 @@ fn a_packed_export_is_a_valid_git_repository() {
     let destination = destination.path().join("git");
     let exported = export_packed(&repo, &destination).expect("packed export");
     assert!(exported.is_clean(), "{:?}", exported.skipped);
-    assert!(only_pack_index(&destination).is_file());
+    let index = only_pack_index(&destination);
+    assert!(index.is_file());
+    // `verify-pack` checks every CRC and the pack trailer, which `fsck` does not.
+    git(
+        &destination,
+        &["verify-pack", "-v", index.to_str().expect("index path")],
+    );
     git(&destination, &["fsck", "--full", "--no-progress"]);
     assert_eq!(object_set(source.path()), object_set(&destination));
     assert_eq!(
@@ -321,6 +327,32 @@ fn lfs_pointers_expand_from_the_local_cache() {
         panic!("not a blob");
     };
     assert_eq!(bytes, content);
+}
+
+#[test]
+fn strict_lfs_import_refuses_a_missing_cached_object() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    let oid = "0".repeat(64);
+    let pointer =
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 17\n");
+    write(source.path(), "asset.bin", pointer.as_bytes());
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "lfs pointer"]);
+
+    let lenient_dir = tempdir().expect("lenient");
+    let lenient = Repo::init(lenient_dir.path()).expect("init lenient");
+    let report = import_lfs(&lenient, source.path()).expect("lenient import");
+    assert!(!report.is_clean(), "{report:?}");
+    assert!(
+        report.skipped.iter().any(|note| note.contains("lfs")),
+        "{report:?}"
+    );
+
+    let strict_dir = tempdir().expect("strict");
+    let strict = Repo::init(strict_dir.path()).expect("init strict");
+    let error = import_lfs_strict(&strict, source.path()).expect_err("strict import");
+    assert!(error.to_string().contains("lfs"), "{error}");
 }
 
 #[test]
@@ -455,6 +487,18 @@ fn a_sha256_repository_round_trips_through_a_pack() {
         "{}",
         String::from_utf8_lossy(&fsck.stderr)
     );
+
+    // The pack index widens every identifier and both checksums to 32 bytes.
+    let packed = tempdir().expect("packed");
+    let packed = packed.path().join("git");
+    let exported = export_packed(&repo, &packed).expect("packed export sha256");
+    assert!(exported.is_clean(), "{:?}", exported.skipped);
+    let index = only_pack_index(&packed);
+    git(
+        &packed,
+        &["verify-pack", "-v", index.to_str().expect("index path")],
+    );
+    assert_eq!(object_set(source.path()), object_set(&packed));
 }
 
 #[test]

@@ -20,12 +20,21 @@ pub fn run(action: RaftAction, json_output: bool) -> Result<()> {
             if json_output {
                 let entries: Vec<_> = members
                     .iter()
-                    .map(|member| json!({"id": member.id, "address": member.address}))
+                    .map(|member| {
+                        json!({
+                            "id": member.id,
+                            "address": member.address,
+                            "voter": member.voter,
+                            "leader": member.leader,
+                        })
+                    })
                     .collect();
                 json::emit(&json::value("raft", json!({"members": entries})))?;
             } else {
                 for member in &members {
-                    println!("{} {}", member.id, member.address);
+                    let role = if member.voter { "voter" } else { "learner" };
+                    let leader = if member.leader { " leader" } else { "" };
+                    println!("{} {} {role}{leader}", member.id, member.address);
                 }
             }
             Ok(())

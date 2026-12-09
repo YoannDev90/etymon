@@ -83,6 +83,36 @@ the local store as it was for that entry.
 `publish` and `fetch` take `--tls-ca` and `--tls-server-name` like the other CAS
 clients. `ETYMON_TOKEN` is sent only over TLS.
 
+## Signing
+
+```sh
+etymon index keygen --out signing.key
+etymon index publish --server HOST:PORT --sign-key signing.key
+etymon index fetch <manifest-oid> --server HOST:PORT --verify-key PUBLIC_KEY
+```
+
+`keygen` writes a 32-byte Ed25519 secret key and prints the public key. A signed
+publish uploads a `signed-index: 1` envelope instead of the bare manifest:
+
+```
+signed-index\t1
+manifest\t<manifest oid>
+signer\t<32-byte public key, hex>
+signature\t<64-byte signature, hex>
+```
+
+The envelope is an ordinary blob, so the server needs no new object type. The
+signature covers the canonical manifest bytes, not the envelope; `fetch` reads
+the envelope, downloads the manifest by the oid it names, verifies the signature
+over those bytes, and checks that the bytes hash to that oid.
+
+Without `--verify-key`, `fetch` checks the envelope's own signature and reports
+the signer, but says the result is not verified: a self-signed envelope proves
+only that the manifest was not altered after signing. With `--verify-key`, the
+signer must match the supplied key and the human output says `(verified)`; the
+JSON output carries `verified` and `signer`. A malformed envelope is an error,
+not a bare manifest.
+
 ## Kinds
 
 | kind | subject | schema | written by |

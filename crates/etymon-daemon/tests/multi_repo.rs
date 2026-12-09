@@ -39,6 +39,17 @@ fn one_daemon_serves_two_repositories() {
         );
     }
 
+    // `first` goes idle while `second` keeps answering: one repository leaving
+    // must not take the process, and the other repository, down with it.
+    let busy_until = Instant::now() + Duration::from_millis(2_500);
+    while Instant::now() < busy_until {
+        assert_eq!(
+            call(&second.socket_path(), &Request::Ping).expect("ping second"),
+            Response::Pong
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if child.try_wait().expect("wait").is_some() {

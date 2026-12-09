@@ -127,6 +127,10 @@ pub struct Member {
     pub id: u64,
     /// Peer address, as host:port.
     pub address: String,
+    /// Whether the node votes; a learner does not.
+    pub voter: bool,
+    /// Whether the node is the current leader.
+    pub leader: bool,
 }
 
 /// One live lease, as reported to clients.
@@ -519,7 +523,14 @@ impl Response {
                 block.push("response", "members")?;
                 for member in members {
                     body.extend_from_slice(
-                        format!("{}\t{}\n", member.id, member.address).as_bytes(),
+                        format!(
+                            "{}\t{}\t{}\t{}\n",
+                            member.id,
+                            member.address,
+                            u8::from(member.voter),
+                            u8::from(member.leader)
+                        )
+                        .as_bytes(),
                     );
                 }
             }
@@ -641,12 +652,25 @@ impl Response {
                 let mut members = Vec::new();
                 for line in text.lines().filter(|line| !line.is_empty()) {
                     let mut parts = line.split('\t');
+                    let id = parts
+                        .next()
+                        .and_then(|raw| raw.parse().ok())
+                        .ok_or_else(|| Error::Malformed("member id".to_string()))?;
+                    let address = parts.next().unwrap_or_default().to_string();
+                    // Older daemons sent only id and address; they listed voters.
+                    let voter = parts
+                        .next()
+                        .and_then(|raw| raw.parse::<u8>().ok())
+                        .is_none_or(|value| value != 0);
+                    let leader = parts
+                        .next()
+                        .and_then(|raw| raw.parse::<u8>().ok())
+                        .is_some_and(|value| value != 0);
                     members.push(Member {
-                        id: parts
-                            .next()
-                            .and_then(|raw| raw.parse().ok())
-                            .ok_or_else(|| Error::Malformed("member id".to_string()))?,
-                        address: parts.next().unwrap_or_default().to_string(),
+                        id,
+                        address,
+                        voter,
+                        leader,
                     });
                 }
                 Self::Members(members)
@@ -861,6 +885,8 @@ mod tests {
             Response::Members(vec![Member {
                 id: 1,
                 address: "127.0.0.1:7001".to_string(),
+                voter: true,
+                leader: true,
             }]),
             Response::NodeAdded { id: 3 },
             Response::NodeRemoved { id: 3 },
@@ -883,6 +909,25 @@ mod tests {
             let bytes = response.encode().expect("encode");
             assert_eq!(Response::decode(&bytes).expect("decode"), response);
         }
+    }
+
+    #[test]
+    fn members_from_an_older_daemon_default_to_voters() {
+        let mut block = HeaderBlock::new();
+        block.push("protocol", VERSION).expect("push");
+        block.push("response", "members").expect("push");
+        let mut bytes = block.encode();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"1\t127.0.0.1:7001\n");
+        assert_eq!(
+            Response::decode(&bytes).expect("decode"),
+            Response::Members(vec![Member {
+                id: 1,
+                address: "127.0.0.1:7001".to_string(),
+                voter: true,
+                leader: false,
+            }])
+        );
     }
 
     #[test]

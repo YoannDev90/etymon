@@ -3,6 +3,7 @@ class Etymon < Formula
   homepage "https://github.com/YoannDev90/etymon"
   version "@@VERSION@@"
   license "Unlicense"
+  depends_on :linux
 
   on_linux do
     on_arm do
@@ -12,17 +13,6 @@ class Etymon < Formula
     on_intel do
       url "https://github.com/YoannDev90/etymon/releases/download/v@@VERSION@@/etymon-v@@VERSION@@-linux-x86_64.tar.gz"
       sha256 "@@X86_64_SHA@@"
-    end
-  end
-
-  on_macos do
-    on_arm do
-      url "https://github.com/YoannDev90/etymon/releases/download/v@@VERSION@@/etymon-v@@VERSION@@-macos-aarch64.tar.gz"
-      sha256 "@@MACOS_AARCH64_SHA@@"
-    end
-    on_intel do
-      url "https://github.com/YoannDev90/etymon/releases/download/v@@VERSION@@/etymon-v@@VERSION@@-macos-x86_64.tar.gz"
-      sha256 "@@MACOS_X86_64_SHA@@"
     end
   end
 

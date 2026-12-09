@@ -89,9 +89,9 @@ authorization, and `etymon gc` roots.
 - `etymon completion <shell>` uses `clap_complete`; the Debian package and the
   Homebrew formula install the generated scripts.
 - `packaging/` has the `.deb` builder and the Homebrew template. The release
-  workflow builds x86-64 and arm64 for Linux and macOS, generates a CycloneDX
-  SBOM per architecture, signs every artifact with Sigstore keyless signing, and
-  renders `etymon.rb` from the four archive checksums.
+  workflow builds x86-64 and arm64 for Linux, generates a CycloneDX SBOM per
+  architecture, signs every artifact with Sigstore keyless signing, and renders
+  `etymon.rb` from the two archive checksums.
 - `install.sh` is the Linux installer: it resolves the latest tag (or
   `ETYMON_VERSION`), verifies the archive `.sha256`, and installs `etymon` and
   `etyemond`. `--auto-update` writes `etymon-update.service`/`.timer` for
@@ -253,8 +253,9 @@ authorization, and `etymon gc` roots.
   `ETYMON_RAFT_NODE_ID`, `ETYMON_RAFT_LISTEN` and `ETYMON_RAFT_SECRET` configure a
   cluster; `ETYMON_RAFT_BOOTSTRAP=1` on node 1 initializes the membership, and
   without `ETYMON_RAFT_PEERS` the single-node in-memory path is used.
-  `etymon raft members|add-node|remove-node` changes the committed membership
-  through the leader; the leader must have committed an entry in its term first.
+  `etymon raft members` reports every node's address, voter and leader flags;
+  `add-node`/`remove-node` change the committed membership through the leader,
+  which must have committed an entry in its term first.
   `TcpNetwork` refreshes peer addresses from committed membership, so a new node
   only needs the seed peers.
   Frames are length-prefixed JSON with a keyed BLAKE3 tag. `ETYMON_RAFT_TLS_CERT`,
@@ -271,8 +272,10 @@ authorization, and `etymon gc` roots.
   clients that find no daemon take the lock per append (`append_exclusive`), and a
   reader only truncates a torn tail when it can take the lock itself.
 - `etyemond --repos <dir>` serves every repository directly under `<dir>` in one
-  process, one thread and socket per repository; they share no state. Plain
-  `etyemond [path]` still serves one repository.
+  process, one thread and socket per repository; they share no state. Each idle
+  thread stops only its own repository and the process leaves once every thread
+  has returned; a repository that cannot be opened is reported and skipped.
+  Plain `etyemond [path]` still serves one repository.
 - `etyemond` appends through `etymon_log::RaftNode`, an OpenRaft single-node
   cluster by default. The application log stays canonical: the Raft state machine
   decodes each committed command and appends it with the same encoder, assigning
@@ -484,8 +487,9 @@ authorization, and `etymon gc` roots.
   disappeared. Export requires a target that is absent or an empty Git repository.
 - Import reads pack index v1/v2 and PACK v2/v3, resolves `OFS_DELTA` and
   `REF_DELTA` chains across local packs and loose bases, and verifies the
-  reconstructed object id. Alternates are not followed. Export never writes a
-  packfile; Git packs the loose objects afterwards.
+  reconstructed object id. Export writes loose objects by default and a PACK v2
+  with its index under `--pack`; the pack is streamed to a temporary file, then
+  renamed before any ref names it.
 - Import translates Git objects into Etymon objects and appends a single
   `ref.updated` log entry; it never writes a commit into the log directly. Export
   rebuilds Git bytes from Etymon objects, so there is no side table to keep in
@@ -497,8 +501,9 @@ authorization, and `etymon gc` roots.
   Git identifier in the Etymon tree entry, 20 or 32 bytes by format (rest zero);
   export reads it back. A gitlink created by Etymon itself has no raw Git
   identifier and is refused on export.
-- Alternates, LFS expansion and submodule fetching are not implemented. They are
-  reported as unsupported, never guessed. Import is resumable because objects are
-  content-addressed: rerun the same command after a crash.
+- Submodule fetching is not implemented; it is reported as unsupported, never
+  guessed. Alternates are followed recursively and LFS expansion is opt-in
+  (`--lfs`, with `--strict` to fail on a miss). Import is resumable because
+  objects are content-addressed: rerun the same command after a crash.
 - `docs/GIT.md` has the exact scope and fidelity limits. The round-trip suite is
   `cargo test -p etymon-git`; it shells out to the real `git`.

@@ -575,11 +575,15 @@ impl SignedManifest {
         }
         Ok(oid)
     }
+}
 
-    /// The blob identifier of the encoded envelope.
-    pub fn oid(&self) -> Result<Oid, Error> {
-        Ok(hash_payload(ObjectType::Blob, &self.encode()?))
-    }
+/// Whether `bytes` looks like a signed-index envelope, valid or not.
+///
+/// This distinguishes a malformed envelope from a plain manifest: the former is
+/// an error worth reporting, the latter may be fetched without `--verify-key`.
+#[must_use]
+pub fn is_signed_envelope(bytes: &[u8]) -> bool {
+    HeaderBlock::parse(bytes).is_ok_and(|(block, _)| block.get("signed-index").is_some())
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

@@ -18,7 +18,10 @@ someone holds a lease on cannot be advanced by anyone else.
 thing as a separate binary. `etyemond --repos <dir>` serves every repository
 directly under `<dir>` (and `<dir>` itself when it is one) in a single process,
 one thread and one socket per repository. The repositories stay isolated: each
-has its own log, Raft node and idle timer. The socket is removed when the daemon stops cleanly;
+has its own log, Raft node and idle timer, and one repository going idle or
+stopping removes only its own socket and leaves the others serving. A repository
+that cannot be opened is reported and skipped rather than stopping the process.
+The socket is removed when the daemon stops cleanly;
 if a daemon is killed, the leftover file makes the client fall back to a local
 append with a warning, because nothing is listening and so nothing is
 coordinating.
@@ -197,12 +200,15 @@ etymon raft add-node 4 10.0.0.4:7400
 etymon raft remove-node 4
 ```
 
-`add-node` registers the address as a learner, waits for it to catch up, then
-promotes it to a voter. `remove-node` removes a voter or a learner; removing the
-last voter is refused. Both commands are `admin` requests and must reach the
-leader; a follower answers `not the leader; retry on node <id>`. The leader must
-have committed an entry in its current term before a membership change, which
-`openraft` enforces with a clear error.
+`members` lists every node with its address, whether it is a voter (a learner
+does not vote) and whether it is the current leader. `add-node` registers the
+address as a learner, waits for it to catch up, then promotes it to a voter.
+`remove-node` removes a voter or a learner; removing the last voter is refused.
+Both commands are `admin` requests and must reach the leader. The CLI talks to
+the local daemon, so run the command on the leader; a follower answers
+`not the leader; run this command on node <id>`. The leader must have committed
+an entry in its current term before a membership change, which `openraft`
+enforces with a clear error.
 
 Peers learn addresses from the committed membership, so a new node only needs the
 seed peers in `ETYMON_RAFT_PEERS`; the leader supplies its address to the existing

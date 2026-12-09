@@ -608,7 +608,9 @@ impl RaftNode {
         Ok(())
     }
 
-    fn voters(&self) -> BTreeSet<u64> {
+    /// Returns the ids of the current voters, sorted.
+    #[must_use]
+    pub fn voters(&self) -> BTreeSet<u64> {
         let receiver = self.raft.metrics();
         let metrics = receiver.borrow_watched();
         metrics.membership_config.membership().voter_ids().collect()

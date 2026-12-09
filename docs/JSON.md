@@ -167,7 +167,7 @@ no test file is reached.
 ### `raft`
 
 ```json
-{"members": [{"id": 1, "address": "local"}]}
+{"members": [{"id": 1, "address": "local", "voter": true, "leader": true}]}
 ```
 
 `raft add-node` and `raft remove-node` report the node id:
@@ -195,12 +195,12 @@ no test file is reached.
 
 The envelope is `ok: false` when `problems` is not empty. `index publish` and
 `index fetch` report the manifest and the number of artifacts. A signed publish
-also names the envelope object and the public key; a signed fetch sets `signed`
-and names the key it verified:
+also names the envelope object and the public key; a signed fetch sets `signed`,
+`verified` (true only when `--verify-key` matched) and names the signer:
 
 ```json
 {"manifest": "...", "artifacts": 2, "signed_manifest": "...", "signer": "..."}
-{"manifest": "...", "artifacts": 2, "signed": true, "signer": "..."}
+{"manifest": "...", "artifacts": 2, "signed": true, "verified": true, "signer": "..."}
 ```
 
 `index keygen --json` reports the public key and the file that holds the secret

@@ -13,7 +13,8 @@ header keeps its own major format version.
 - Git import follows `objects/info/alternates` recursively, for loose objects
   and packs.
 - `etymon git import --lfs`: expands LFS pointers from the local
-  `.git/lfs/objects` cache and reports missing or invalid cached objects.
+  `.git/lfs/objects` cache and reports missing or invalid cached objects;
+  `--strict` fails the import instead.
 - `ETYMON_RAFT_MTLS`: requires Raft peers to present a certificate signed by
   `ETYMON_RAFT_TLS_CA`, in addition to the shared secret.
 - `etymon index keygen`, `index publish --sign-key` and
@@ -21,11 +22,12 @@ header keeps its own major format version.
   carried by a signed envelope object.
 - `etymon raft members`, `raft add-node` and `raft remove-node`: dynamic Raft
   membership through the leader, with peer addresses refreshed from the
-  committed configuration.
+  committed configuration. `members` reports whether each node is a voter and
+  which one is the leader.
 - `etyemond --repos <dir>`: one process serves every repository directly under a
-  directory, with one socket and thread per repository.
-- Release archives for macOS on Intel and Apple silicon, with matching Homebrew
-  formula entries.
+  directory, with one socket and thread per repository; an idle or stopped
+  repository no longer takes the others down, and a repository that cannot be
+  opened is skipped.
 
 ### Fixed
 
@@ -33,6 +35,11 @@ header keeps its own major format version.
   `.etymon` instead of scanning the repository's parent directory.
 - A worktree file over `ETYMON_MAX_OBJECT_BYTES` is rejected from its metadata
   before it is read, and the error names the path.
+- `git export --pack` streams objects to a temporary pack instead of holding the
+  whole history in memory, and writes the pack before any ref names it.
+- `index fetch` says whether a signature was checked against `--verify-key`;
+  a malformed signed envelope is reported as such instead of as an unsigned
+  manifest.
 
 ## [0.3.1] - 2026-12-06
 

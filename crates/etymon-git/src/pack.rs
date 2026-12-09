@@ -19,7 +19,7 @@ const MAX_DELTA_DEPTH: usize = 128;
 
 /// Every pack under `objects/pack`, indexed by object id.
 pub(crate) struct PackSet {
-    git_dir: PathBuf,
+    object_dirs: Vec<PathBuf>,
     hash: GitHash,
     packs: Vec<PackFile>,
     locations: HashMap<GitOid, Location>,
@@ -38,9 +38,9 @@ struct Location {
 
 impl PackSet {
     /// Scans `objects/pack` and parses every `.idx` it finds.
-    pub(crate) fn open(git_dir: &Path, hash: GitHash) -> Result<Self, Error> {
+    pub(crate) fn open(object_dirs: &[PathBuf], hash: GitHash) -> Result<Self, Error> {
         let mut paths = Vec::new();
-        for objects in super::object_dirs(git_dir)? {
+        for objects in object_dirs {
             let directory = objects.join("pack");
             let mut found = match fs::read_dir(&directory) {
                 Ok(entries) => entries
@@ -55,7 +55,7 @@ impl PackSet {
         paths.dedup();
 
         let mut set = Self {
-            git_dir: git_dir.to_path_buf(),
+            object_dirs: object_dirs.to_vec(),
             hash,
             packs: Vec::new(),
             locations: HashMap::new(),
@@ -81,7 +81,7 @@ impl PackSet {
     pub(crate) fn read(&mut self, oid: GitOid) -> Result<GitObject, Error> {
         let Some(location) = self.locations.get(&oid).copied() else {
             // A ref-delta base may be loose even when its delta is packed.
-            return super::read_loose(&self.git_dir, oid);
+            return super::read_loose(&self.object_dirs, oid);
         };
         let object = self.read_at(location.pack, location.offset, 0)?;
         let mut raw = Vec::with_capacity(object.payload.len() + 32);

@@ -155,6 +155,9 @@ pub enum GitAction {
         /// Expand Git LFS pointers from the local `.git/lfs/objects` cache.
         #[arg(long)]
         lfs: bool,
+        /// Fail when an LFS pointer cannot be expanded; requires --lfs.
+        #[arg(long, requires = "lfs")]
+        strict: bool,
     },
     /// Export this Etymon repository into a new or empty Git worktree.
     Export {

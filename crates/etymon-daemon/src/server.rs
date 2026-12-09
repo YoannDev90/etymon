@@ -11,6 +11,7 @@ use std::net::SocketAddr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -347,11 +348,18 @@ impl Daemon {
                 if !may_read(principal) {
                     return denied();
                 }
+                let leader = self.log.leader();
+                let voters = self.log.voters();
                 Response::Members(
                     self.log
                         .members()
                         .into_iter()
-                        .map(|(id, address)| Member { id, address })
+                        .map(|(id, address)| Member {
+                            voter: voters.contains(&id),
+                            leader: Some(id) == leader,
+                            id,
+                            address,
+                        })
                         .collect(),
                 )
             }
@@ -361,10 +369,7 @@ impl Daemon {
                 }
                 match self.log.add_node(id, &address) {
                     Ok(()) => Response::NodeAdded { id },
-                    Err(RaftError::NotLeader { leader }) => Response::Error(match leader {
-                        Some(leader) => format!("not the leader; retry on node {leader}"),
-                        None => "not the leader".to_string(),
-                    }),
+                    Err(RaftError::NotLeader { leader }) => Response::Error(not_leader(leader)),
                     Err(error) => Response::Error(error.to_string()),
                 }
             }
@@ -374,10 +379,7 @@ impl Daemon {
                 }
                 match self.log.remove_node(id) {
                     Ok(()) => Response::NodeRemoved { id },
-                    Err(RaftError::NotLeader { leader }) => Response::Error(match leader {
-                        Some(leader) => format!("not the leader; retry on node {leader}"),
-                        None => "not the leader".to_string(),
-                    }),
+                    Err(RaftError::NotLeader { leader }) => Response::Error(not_leader(leader)),
                     Err(error) => Response::Error(error.to_string()),
                 }
             }
@@ -586,15 +588,25 @@ fn lock(activity: &Mutex<Instant>) -> std::sync::MutexGuard<'_, Instant> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn watch_idle(activity: Arc<Mutex<Instant>>, socket: PathBuf, idle: Duration) {
+fn watch_idle(
+    activity: Arc<Mutex<Instant>>,
+    socket: PathBuf,
+    idle: Duration,
+    stop: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(1).min(idle));
+            if done.load(Ordering::SeqCst) {
+                return;
+            }
             if lock(&activity).elapsed() >= idle {
-                // Nothing has asked anything for a while: the next client starts a new
-                // daemon, and its index marker says so.
-                let _ = fs::remove_file(&socket);
-                std::process::exit(0);
+                // Nothing has asked anything for a while: stop this repository only.
+                // The self-connection wakes the accept loop so it sees `stop`.
+                stop.store(true, Ordering::SeqCst);
+                let _ = UnixStream::connect(&socket);
+                return;
             }
         }
     });
@@ -618,11 +630,22 @@ pub fn serve_with_policy(repo: &Repo, socket: &Path, policy: Policy) -> Result<(
     let listener = UnixListener::bind(socket)?;
 
     let activity = Arc::new(Mutex::new(Instant::now()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
     if let Some(idle) = idle_limit() {
-        watch_idle(Arc::clone(&activity), socket.to_path_buf(), idle);
+        watch_idle(
+            Arc::clone(&activity),
+            socket.to_path_buf(),
+            idle,
+            Arc::clone(&stop),
+            Arc::clone(&done),
+        );
     }
 
     for stream in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         let Ok(stream) = stream else { continue };
         // Held across the request so the idle check cannot fire in the middle of
         // one.
@@ -640,12 +663,22 @@ pub fn serve_with_policy(repo: &Repo, socket: &Path, policy: Policy) -> Result<(
         }
     }
 
+    done.store(true, Ordering::SeqCst);
     let _ = fs::remove_file(socket);
     Ok(())
 }
 
 fn denied() -> Response {
     Response::Error("not authorized".to_string())
+}
+
+fn not_leader(leader: Option<u64>) -> String {
+    match leader {
+        Some(leader) => format!(
+            "not the leader; run this command on node {leader} (the CLI talks to the local daemon)"
+        ),
+        None => "not the leader".to_string(),
+    }
 }
 
 fn may_read(principal: &Principal) -> bool {

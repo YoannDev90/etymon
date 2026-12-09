@@ -1819,6 +1819,18 @@ fn a_signed_semantic_manifest_publishes_and_fetches() {
         String::from_utf8_lossy(&fetched.stderr)
     );
     assert!(stdout(&fetched).contains("signed by"));
+    assert!(stdout(&fetched).contains("(verified)"));
+
+    let unverified = run(
+        target.path(),
+        &["index", "fetch", &signed, "--server", &addr],
+    );
+    assert!(
+        unverified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unverified.stderr)
+    );
+    assert!(stdout(&unverified).contains("not verified"));
 
     let other = source.path().join("other.key");
     let other_public = stdout(&run(

@@ -10,7 +10,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use etymon_cas::Store as CasStore;
 use etymon_core::hash::{decode_object, encode_object, hash_payload};
 use etymon_core::object::ObjectType;
-use etymon_index::{Manifest, SignedManifest, Store};
+use etymon_index::{Manifest, SignedManifest, Store, is_signed_envelope};
 use serde_json::json;
 
 use crate::json;
@@ -250,22 +250,26 @@ fn fetch(
     let input_oid = parse_oid(manifest)?;
     let client = cas::client(cas::parse_server(server)?, tls_ca, tls_server_name)?;
     let first = download_blob(&client, input_oid)?;
-    let (manifest_oid, manifest_bytes, signer) = match SignedManifest::decode(&first) {
+    let (manifest_oid, manifest_bytes, signer, verified) = match SignedManifest::decode(&first) {
         Ok(signed) => {
             let expected = match verify_key {
                 Some(value) => Some(read_verifying_key(value)?),
                 None => None,
             };
+            let verified = expected.is_some();
             let manifest_oid = signed.manifest;
             let manifest_bytes = download_blob(&client, manifest_oid)?;
             signed.verify(&manifest_bytes, expected.as_ref())?;
-            (manifest_oid, manifest_bytes, Some(signed.signer))
+            (manifest_oid, manifest_bytes, Some(signed.signer), verified)
         }
-        Err(_) => {
+        Err(error) => {
+            if is_signed_envelope(&first) {
+                bail!("the signed manifest envelope is invalid: {error}");
+            }
             if verify_key.is_some() {
                 bail!("the manifest is not signed");
             }
-            (input_oid, first, None)
+            (input_oid, first, None, false)
         }
     };
     let manifest = Manifest::decode(&manifest_bytes)?;
@@ -299,6 +303,7 @@ fn fetch(
             "manifest": manifest_oid.to_hex(),
             "artifacts": manifest.entries.len(),
             "signed": signer.is_some(),
+            "verified": verified,
         });
         if let Some(signer) = signer {
             value["signer"] = json!(hex_encode(&signer));
@@ -306,7 +311,14 @@ fn fetch(
         json::emit(&json::value("index", value))?;
     } else {
         if let Some(signer) = signer {
-            println!("signed by {}", hex_encode(&signer));
+            if verified {
+                println!("signed by {} (verified)", hex_encode(&signer));
+            } else {
+                println!(
+                    "self-signed by {} (not verified; pass --verify-key)",
+                    hex_encode(&signer)
+                );
+            }
         }
         println!("{} artifact(s) fetched", manifest.entries.len());
     }
