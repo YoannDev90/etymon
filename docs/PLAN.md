@@ -419,9 +419,10 @@ migration path, and the way a human can review work with existing tools.
 - **Import.** Implemented for loose objects, pack index v1/v2, PACK v2/v3 with
   `ofs` and `ref` deltas, `packed-refs` and symbolic refs, translated into Etymon
   objects. The Git index is not imported: Etymon has no staging area.
-- **Export.** Implemented for loose objects into a new or empty Git repository;
-  Etymon history is rebuilt with the repository's recorded SHA-1 or SHA-256
-  object identifiers and a minimal `HEAD`, refs and config. Git packs the result.
+- **Export.** Implemented into a new or empty Git repository, as loose objects by
+  default or as a PACK v2 file and its index with `--pack`; Etymon history is
+  rebuilt with the repository's recorded SHA-1 or SHA-256 object identifiers and
+  a minimal `HEAD`, refs and config.
 - **Exact round-trip.** Unknown commit fields, headers and signatures are preserved
   in `extra` and written back after the standard headers. The round-trip is exact
   for Git's canonical header order; see `docs/GIT.md`.
