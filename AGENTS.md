@@ -367,8 +367,8 @@ authorization, and `etymon gc` roots.
   accepts the new one. Claims are advisory path prefixes and overlap only at path
   component boundaries. The daemon exposes both through `Request::Acquire`/`Claim`;
   `etymon lease` and `etymon claim` are the client side. The daemon starts at epoch
-  1 and `Request::Advance` moves it forward, dropping both tables; there is no
-  leader election or CLI for that yet, and authorization is still missing.
+  1 and `Request::Advance` moves it forward, dropping both tables; it needs an
+  `admin` principal and has no CLI yet.
 - The daemon owns `.etymon/index`: clients send stamps with `Record`, and only the
   daemon writes the file, because only it can attest the watcher marker the stamps
   were taken under. Because of that, a commit starts a daemon when it finds none
