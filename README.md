@@ -67,7 +67,7 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 ## Documentation
 
 - [Documentation site](https://YoannDev90.github.io/etymon/) — install, guides,
-  command reference and examples in English, French, Spanish and Chinese.
+  command reference and examples.
 - [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
 - [docs/UPDATE.md](docs/UPDATE.md) — Linux installer, `etymon update` and the
   optional systemd timer.

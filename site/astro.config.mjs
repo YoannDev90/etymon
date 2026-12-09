@@ -10,12 +10,6 @@ export default defineConfig({
     starlight({
       title: 'etymon',
       description: 'Version control that understands your code.',
-      locales: {
-        root: { label: 'English', lang: 'en' },
-        fr: { label: 'Français', lang: 'fr' },
-        es: { label: 'Español', lang: 'es' },
-        zh: { label: '中文', lang: 'zh-CN' },
-      },
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/YoannDev90/etymon' },
       ],

@@ -12,8 +12,8 @@ write.
 
 ```text
 site/
-  astro.config.mjs        Starlight config, locale list, site URL
-  src/nav.mjs             sidebar groups and their translations
+  astro.config.mjs        Starlight config, site URL
+  src/nav.mjs             sidebar groups and items
   package.json            build, wiki:export, wiki:import, wiki:publish
   src/content/docs/       the source: English at the root
     index.mdx
@@ -22,7 +22,6 @@ site/
     guides/
     reference/
     contributing/
-    fr/ es/ zh/           translated copies, same slugs
   src/styles/custom.css
   scripts/
     wiki-lib.mjs          shared frontmatter and page-name helpers
@@ -59,14 +58,10 @@ The `slug` is the path under `src/content/docs/` without the extension:
 ## Add a page
 
 1. Create the MDX file in the right directory.
-2. Add it to the `GROUPS` array in `site/src/nav.mjs`, with its translations:
+2. Add it to the array in `site/src/nav.mjs`:
 
 ```js
-{ label: 'Search and navigate the map',
-  translations: { fr: 'Rechercher et naviguer dans la carte',
-                  es: 'Buscar y navegar por el mapa',
-                  zh: '搜索和导航代码图' },
-  slug: 'guides/map-search' },
+{ label: 'Search and navigate the map', slug: 'guides/map-search' },
 ```
 
 3. Run the build:
@@ -112,33 +107,16 @@ Every internal link uses the base explicitly:
 That is what makes the same content work at `YoannDev90.github.io/etymon/` and
 under a custom domain later.
 
-## Translations
+## One language
 
-English is the default locale and lives at the root of `src/content/docs/`.
-French, Spanish and Chinese live under `fr/`, `es/` and `zh/`, with the same slug.
-Starlight serves them at `/etymon/fr/`, `/etymon/es/` and `/etymon/zh/`.
+The documentation is English only. It was translated into French, Spanish and
+Chinese once, and the copies drifted: a guide would gain a paragraph and three
+translations would keep the old answer, so the site could contradict itself
+depending on the URL. Keeping four trees in step costs more than it returns, so
+there is one tree, one wiki and no `locales` block in `site/astro.config.mjs`.
 
-Declare the locales in `site/astro.config.mjs`:
-
-```js
-locales: {
-  root: { label: 'English', lang: 'en' },
-  fr: { label: 'Français', lang: 'fr' },
-  es: { label: 'Español', lang: 'es' },
-  zh: { label: '中文', lang: 'zh-CN' },
-},
-```
-
-Each translated page has its own frontmatter, and internal links carry the
-locale prefix:
-
-```md
-[Lire la carte du code](/etymon/fr/guides/code-map/)
-```
-
-Sidebar labels live in `site/src/nav.mjs`; every group and item has a
-`translations` map. The wiki export reads only the English root, so the wiki
-stays a single-language mirror while the site carries every translation.
+If a translation is wanted later, it starts as its own project with its own
+reviewer and a check that the headings still match the English source.
 
 ## Publish the site
 

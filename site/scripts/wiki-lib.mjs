@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, relative } from 'node:path';
 import { parse } from 'yaml';
 
 export const docsRoot = new URL('../src/content/docs/', import.meta.url).pathname;
@@ -24,11 +24,8 @@ export function pageName(title) {
     .replace(/\s+/g, '-');
 }
 
-const localeDirs = new Set(['fr', 'es', 'zh']);
-
 export function readDocs() {
   return walk(docsRoot)
-    .filter((path) => !localeDirs.has(relative(docsRoot, path).split(sep)[0]))
     .map((path) => {
       const raw = readFileSync(path, 'utf8');
       const match = raw.match(/^---\n([\s\S]*?)\n---\n?/);

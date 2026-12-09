@@ -1,0 +1,58 @@
+name: Dependencies
+
+# `deny.toml` denies yanked crates and known advisories, so this check can go
+# red while the code is unchanged. Running it weekly turns a surprise on a
+# release branch into an issue with a week to spare.
+
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check --locked
+      - name: Open an issue when the check fails
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Scheduled dependency check failed"
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "Scheduled dependency check failed in:title" \
+            --json number --jq 'length')
+          if [ "$open" != "0" ]; then
+            echo "an open issue already tracks this failure"
+            exit 0
+          fi
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$(cat <<EOF
+          \`cargo deny check --locked\` failed on \`main\` without a code change.
+
+          Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          Usually a crate in \`Cargo.lock\` was yanked or a new advisory names one.
+          Fix it by moving the crate:
+
+          \`\`\`sh
+          cargo update -p <crate>            # or --precise <version>
+          cargo deny check
+          \`\`\`
+
+          If the advisory does not apply, add it to \`deny.toml\` with the reason,
+          the way \`RUSTSEC-2026-0620\` is recorded.
+
+          This issue was opened by the scheduled workflow.
+          EOF
+          )"
