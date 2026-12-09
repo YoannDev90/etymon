@@ -40,17 +40,20 @@ Le rapport lisible tient en une ligne, suivie de lignes `skipped...` pour tout c
 - références sous `refs/`, `packed-refs` et références symboliques ;
 - `HEAD`, symbolique ou détaché ;
 - en-têtes de commit et de balise inconnus, conservés en tant que champs etymon `extra` ;
+- stockages d’objets alternatifs : `objects/info/alternates` est suivi récursivement, pour les objets lâches et les packs ;
+- pointeurs LFS, étendus depuis le cache local `.git/lfs/objects` avec `--lfs` ; `--strict` fait échouer l’import au lieu de conserver un pointeur qu’il ne peut pas étendre ;
 - un rapport de fidélité nommant chaque référence ou objet que le pont a refusé.
+
+L’exportation écrit des objets lâches par défaut, ou un fichier PACK v2 et son index avec `--pack` ; le pack est écrit et renommé avant qu’une référence ne le nomme.
 
 Les liens Git sont conservés sans récupération du sous-module : l’identifiant Git brut est stocké au début de l’identifiant de l’entrée de l’arborescence etymon, le reste étant nul. L’exportation le lit à nouveau avec la largeur du dépôt.
 
 ## Ce qui est refusé
 
-- stockages d’objets alternatifs : une base qui n’existe que dans `objects/info/alternates` est manquante, elle n’est pas récupérée silencieusement ;
-- Expansion des pointeurs LFS, récupération des sous-modules, greffes et sémantique de remplacement ;
-- exporter vers un fichier pack (Git peut compresser lui-même les objets non empaquetés) ;
+- récupération des sous-modules, greffes et sémantique de remplacement ;
+- récupération des objets LFS depuis un serveur LFS distant : seul le cache local est lu ;
 - un mode ou une référence non pris en charge, qui est répertorié dans le rapport et ignoré ;
-- une référence dont l’objet ne peut pas être résolu à partir d’un objet lâche ou d’un pack local.
+- une référence dont l’objet ne peut pas être résolu à partir d’un objet lâche, d’un pack local ou d’un alternate.
 
 Les objets écrits avant une échec ultérieur restent dans le magasin en tant qu’objets inaccessibles. `etymon fsck` les répertorie et `etymon gc` peut les supprimer.
 

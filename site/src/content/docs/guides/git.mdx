@@ -46,7 +46,14 @@ bridge refused. `--json` returns the same counts in the versioned envelope.
 - refs under `refs/`, `packed-refs`, and symbolic refs;
 - `HEAD`, symbolic or detached;
 - unknown commit and tag headers, preserved as Etymon `extra` fields;
+- alternate object stores: `objects/info/alternates` is followed recursively,
+  for loose objects and packs;
+- LFS pointers, expanded from the local `.git/lfs/objects` cache with `--lfs`;
+  `--strict` fails the import instead of keeping a pointer it cannot expand;
 - a fidelity report naming every ref or object the bridge refused.
+
+Export writes loose objects by default, or a PACK v2 file and its index under
+`--pack`; the pack is written and renamed before any ref names it.
 
 Gitlinks are preserved without fetching the submodule: the raw Git identifier is
 stored at the start of the Etymon tree entry's identifier, with the rest zero.
@@ -54,12 +61,11 @@ Export reads it back with the repository's width.
 
 ## What is refused
 
-- alternate object stores: a base that exists only in `objects/info/alternates`
-  is missing, not silently fetched;
-- LFS pointer expansion, submodule fetching, grafts and replace semantics;
-- export to a packfile (Git can pack the loose objects itself);
+- fetching submodule repositories, grafts and replace semantics;
+- fetching LFS objects from a remote LFS server: only the local cache is read;
 - an unsupported mode or ref, which is listed in the report and skipped;
-- a ref whose object cannot be resolved from a loose object or local pack.
+- a ref whose object cannot be resolved from a loose object, a local pack or an
+  alternate.
 
 Objects written before a later failure stay in the store as unreachable objects.
 `etymon fsck` lists them and `etymon gc` can remove them.

@@ -401,7 +401,8 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Scope: the first slice imports file, executable, symlink, subtree and
       gitlink modes, loose objects and packfiles (index v1/v2, PACK v2/v3,
       `ofs`/`ref` deltas), refs, `packed-refs`, symbolic refs and `HEAD`. A gitlink keeps
-      the raw Git SHA-1 or SHA-256 and is not fetched; LFS pointers stay blobs; notes, replace
+      the raw Git SHA-1 or SHA-256 and is not fetched; LFS pointers stay blobs unless
+      `--lfs` expands them; notes, replace
       refs and remote refs are ordinary refs when their names pass Etymon's grammar.
       Submodule content, grafts and worktree-specific state are not migrated.
 - [x] Incremental synchronisation: a second import updates moved refs, adds new
@@ -418,7 +419,8 @@ are all closed; what remains is design detail to settle as the code lands.
       resume mechanism. Objects are content-addressed and atomically written;
       the walk skips existing objects and a ref is updated only after its objects
       are durable. No journal is needed.
-- [x] Export writes loose objects and refs only; packing is left to Git.
+- [x] Export writes loose objects and refs by default; `--pack` writes a PACK v2
+      file and its index, with the pack durable before any ref names it.
 - [x] The fidelity report lists every skipped ref or unsupported tree mode, and the
       same fields are available with `--json`.
 

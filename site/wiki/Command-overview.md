@@ -447,7 +447,10 @@ Trains, applies or prunes the zstd dictionary used for compression.
 
 ```sh
 etymon git import ../source
+etymon git import ../source --lfs
+etymon git import ../source --lfs --strict
 etymon git export ../exported
+etymon git export ../exported --pack
 etymon git import ../source --json
 ```
 

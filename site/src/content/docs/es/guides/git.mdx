@@ -40,17 +40,20 @@ El informe humano es una línea, seguida de `skipped ...` líneas para cualquier
 - referencias bajo `refs/`, `packed-refs` y referencias simbólicas;
 - `HEAD`, simbólicos o desapegados;
 - encabezados de commit y tag desconocidos, conservados como campos etymon `extra`;
+- almacenes alternativos de objetos: `objects/info/alternates` se sigue de forma recursiva, para objetos sueltos y paquetes;
+- punteros LFS, expandidos desde la caché local `.git/lfs/objects` con `--lfs`; `--strict` hace fallar la importación en lugar de conservar un puntero que no puede expandir;
 - un informe de fidelidad nombrando cada referencia u objeto que el puente rechazó.
+
+La exportación escribe objetos sueltos por defecto, o un archivo PACK v2 y su índice con `--pack`; el paquete se escribe y renombra antes de que ninguna referencia lo nombre.
 
 Los gitlinks se conservan sin necesidad de recuperar el submódulo: el identificador Git en bruto se almacena al inicio del identificador de la entrada del árbol etymon, con el resto cero. Exportar lo lee de nuevo con el ancho del repositorio.
 
 ## Lo que se rechaza
 
-- almacenes alternativos de objetos: falta una base que existe solo en `objects/info/alternates`, no se recupera silenciosamente;
-- Expansión de punteros LFS, obtención de submódulos, injertos y semántica de reemplazo;
-- exportar a un archivo paquete (Git puede empaquetar los objetos sueltos él mismo);
+- obtención de submódulos, injertos y semántica de reemplazo;
+- obtención de objetos LFS desde un servidor LFS remoto: solo se lee la caché local;
 - un modo o ref no soportado, que aparece en el informe y se omite;
-- una ref cuyo objeto no puede resolverse desde un objeto suelto o un paquete local.
+- una ref cuyo objeto no puede resolverse desde un objeto suelto, un paquete local o un alternate.
 
 Los objetos escritos antes de un fallo posterior permanecen en la tienda como objetos inaccesibles. `etymon fsck` los enumera y `etymon gc` puede eliminarlos.
 

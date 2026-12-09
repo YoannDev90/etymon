@@ -515,7 +515,7 @@ objects, pack index v1/v2, `OFS_DELTA`/`REF_DELTA` chains, refs, `HEAD`,
 annotated tags, merge commits and gitlinks, with an explicit fidelity report.
 Import is incremental and resumable: a second run updates moved or removed refs,
 and rerunning after a crash skips content-addressed objects already written.
-Alternates, LFS expansion and submodule fetching remain.
+Alternates and opt-in LFS expansion are implemented; submodule fetching remains.
 
 Phase 3 is implemented: copy, overlayfs and btrfs materialisation, the stat
 cache, disposable overlays, workspace cleanup and limits, a hundred concurrent
