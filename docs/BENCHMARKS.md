@@ -46,8 +46,8 @@ The disk table predates format 2 compression and reports raw object bytes.
 benches/semantic-corpus.sh
 ```
 
-Measured 2026-11-26 with the corpus in
-`crates/etymon-semantic/tests/corpus.rs`. The corpus has 11 cases and 13
+Measured 2026-12-07 with the corpus in
+`crates/etymon-semantic/tests/corpus.rs`. The corpus has 13 cases and 17
 hand-labelled move, rename or shifted symbols:
 
 | Metric | Value |
@@ -66,8 +66,20 @@ all repositories. The `frame.rs` case is a real file rename from commit
 `1000c43`; its old and new revisions were read and every surviving symbol was
 labelled. The other cases use real functions from this repository with one
 hand-written transformation each. Negative cases cover ambiguous identical
-bodies, unrelated symbols and comment-only changes. Expand the corpus before
-quoting a precision or recall figure for a release.
+bodies, unrelated symbols and comment-only changes; the newer cases move two real
+helpers from `etymon-semantic` into one module with an edit, and swap two
+functions between files, which is the case where a matcher has two equally good
+candidates and must still pair each function with its own. Expand the corpus
+before quoting a precision or recall figure for a release.
+
+### Call edges resolved
+
+Measured 2026-12-07 with `etymon map --json` on a repository holding the 96
+`src/*.rs` files of this workspace, committed once, with `ETYMON_NO_DAEMON=1`.
+Before `Self::` and crate-rooted path calls were resolved, the map had 1,444
+resolved call edges; after, 1,495, and no edge disappeared. Two of the 51 new
+edges cross files, from `crate::`-qualified calls; the other 49 are
+`Self::method()` calls inside an `impl`.
 
 ## Commit graph
 

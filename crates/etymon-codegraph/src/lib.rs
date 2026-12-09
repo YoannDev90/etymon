@@ -320,7 +320,12 @@ impl Builder {
                 let Some(&from) = self.symbols.get(&(path.clone(), call.from.clone())) else {
                     continue;
                 };
-                let Some(target) = follow_import(extract, &call.name, module, &self.targets) else {
+                let target = if call.name.contains("::") {
+                    resolve_exact(&call.name, module, &self.targets)
+                } else {
+                    follow_import(extract, &call.name, module, &self.targets)
+                };
+                let Some(target) = target else {
                     continue;
                 };
                 let Some(to) = self.target_node(&target) else {
@@ -422,6 +427,16 @@ fn resolve(path: &str, module: &str, targets: &HashMap<String, Target>) -> Optio
     candidates(path, module)
         .into_iter()
         .find_map(|candidate| targets.get(&candidate).cloned())
+}
+
+/// Resolves a call written as a path, such as `crate::parse::tokenize()`.
+///
+/// The path is read once, with `crate`, `self` and `super` relative to the
+/// calling module. An import can fall back to the package name because a `use`
+/// says the name came into scope; a call path says exactly where it goes, and a
+/// wrong edge is worse than no edge.
+fn resolve_exact(path: &str, module: &str, targets: &HashMap<String, Target>) -> Option<Target> {
+    targets.get(&canonicalize(path, module)).cloned()
 }
 
 fn module_prefix(candidate: &str, targets: &HashMap<String, Target>) -> Option<Target> {
@@ -778,6 +793,104 @@ mod tests {
                 }],
             ),
         )];
+        let graph = Graph::build("demo", &files, &[]);
+        assert!(
+            graph
+                .edges()
+                .iter()
+                .all(|edge| edge.kind == EdgeKind::Contains)
+        );
+    }
+
+    #[test]
+    fn a_call_written_as_a_path_resolves_across_files() {
+        let files = vec![
+            file(
+                "src/lib.rs",
+                "crate",
+                extract(
+                    vec![symbol("main")],
+                    Vec::new(),
+                    Vec::new(),
+                    vec![Call {
+                        from: "main".to_string(),
+                        name: "crate::parse::tokenize".to_string(),
+                        line: 4,
+                    }],
+                ),
+            ),
+            file(
+                "src/parse.rs",
+                "crate::parse",
+                extract(vec![symbol("tokenize")], Vec::new(), Vec::new(), Vec::new()),
+            ),
+        ];
+        let graph = Graph::build("demo", &files, &[]);
+        let edge = graph
+            .edges()
+            .iter()
+            .find(|edge| edge.kind == EdgeKind::Call)
+            .expect("call edge");
+        assert_eq!(edge.to, id(&graph, "src/parse.rs", "tokenize"));
+        assert_eq!(edge.confidence, Some(Confidence::Resolved));
+    }
+
+    #[test]
+    fn a_path_call_reads_super_relative_to_the_calling_module() {
+        let files = vec![
+            file(
+                "src/a.rs",
+                "crate::a",
+                extract(vec![symbol("helper")], Vec::new(), Vec::new(), Vec::new()),
+            ),
+            file(
+                "src/a/b.rs",
+                "crate::a::b",
+                extract(
+                    vec![symbol("run")],
+                    Vec::new(),
+                    Vec::new(),
+                    vec![Call {
+                        from: "run".to_string(),
+                        name: "super::helper".to_string(),
+                        line: 3,
+                    }],
+                ),
+            ),
+        ];
+        let graph = Graph::build("demo", &files, &[]);
+        let edge = graph
+            .edges()
+            .iter()
+            .find(|edge| edge.kind == EdgeKind::Call)
+            .expect("call edge");
+        assert_eq!(edge.to, id(&graph, "src/a.rs", "helper"));
+        assert_eq!(edge.confidence, Some(Confidence::Resolved));
+    }
+
+    #[test]
+    fn a_path_call_to_a_symbol_that_does_not_exist_is_dropped() {
+        let files = vec![
+            file(
+                "src/lib.rs",
+                "crate",
+                extract(
+                    vec![symbol("main")],
+                    Vec::new(),
+                    Vec::new(),
+                    vec![Call {
+                        from: "main".to_string(),
+                        name: "crate::parse::missing".to_string(),
+                        line: 4,
+                    }],
+                ),
+            ),
+            file(
+                "src/parse.rs",
+                "crate::parse",
+                extract(vec![symbol("tokenize")], Vec::new(), Vec::new(), Vec::new()),
+            ),
+        ];
         let graph = Graph::build("demo", &files, &[]);
         assert!(
             graph

@@ -58,8 +58,9 @@ not for drawing a map, and it costs tokens without helping navigation.
 
 An edge also carries `line` when the source names one, and `confidence`:
 
-- `resolved`: the extractor resolved the name in its file, or the import table
-  resolved a candidate to exactly one symbol;
+- `resolved`: the extractor resolved the name in its file, the import table
+  resolved a candidate to exactly one symbol, or a call written as a path
+  (`crate::parse::tokenize()`, `super::helper()`) matched that path exactly;
 - `candidate`: the name was imported but no target could be resolved. The edge
   points at the module the import names, not at a guessed symbol.
 

@@ -283,6 +283,84 @@ const PYTHON_TOKENIZE: &str = r#"def tokenize(source):
     return source.split()
 "#;
 
+const RANK_OLD: &str = r#"/// Builds a sketch from the token hashes of one symbol.
+#[must_use]
+pub fn sketch(mut hashes: Vec<u64>) -> Vec<u64> {
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes.truncate(SKETCH);
+    hashes
+}
+
+/// Estimates the Jaccard similarity of two token sets.
+///
+/// The sample is the smallest hashes of the union: those are exactly the ones both
+/// sketches are guaranteed to contain, so membership is decidable.
+#[must_use]
+pub fn jaccard(left: &[u64], right: &[u64]) -> f32 {
+    if left.len() < MIN_TOKENS || right.len() < MIN_TOKENS {
+        return 0.0;
+    }
+
+    let mut union: Vec<u64> = left.iter().chain(right).copied().collect();
+    union.sort_unstable();
+    union.dedup();
+    let sample = &union[..union.len().min(SKETCH)];
+
+    let shared = sample
+        .iter()
+        .filter(|hash| left.binary_search(hash).is_ok() && right.binary_search(hash).is_ok())
+        .count();
+
+    shared as f32 / sample.len() as f32
+}
+"#;
+
+const RANK_NEW: &str = r#"/// Builds a sketch from the token hashes of one symbol.
+#[must_use]
+pub fn sketch(mut hashes: Vec<u64>) -> Vec<u64> {
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes.truncate(SKETCH);
+    hashes
+}
+
+/// Estimates the Jaccard similarity of two token sets.
+#[must_use]
+pub fn jaccard(left: &[u64], right: &[u64]) -> f32 {
+    if left.len() < MIN_TOKENS || right.len() < MIN_TOKENS {
+        return 0.0;
+    }
+
+    let mut union: Vec<u64> = left.iter().chain(right).copied().collect();
+    union.sort_unstable();
+    union.dedup();
+    let take = union.len().min(SKETCH);
+    let sample = &union[..take];
+
+    let shared = sample
+        .iter()
+        .filter(|hash| left.binary_search(hash).is_ok() && right.binary_search(hash).is_ok())
+        .count();
+
+    shared as f32 / sample.len() as f32
+}
+"#;
+
+const SWAP_A: &str = r#"fn alpha(input: &str) -> usize {
+    let mut total = 0;
+    for byte in input.bytes() {
+        total += usize::from(byte);
+    }
+    total
+}
+"#;
+
+const SWAP_B: &str = r#"fn beta(input: &str) -> String {
+    input.chars().rev().collect::<String>()
+}
+"#;
+
 fn case(
     name: &'static str,
     old: &[(&str, &str)],
@@ -469,6 +547,48 @@ fn cases() -> Vec<Case> {
                 new_name: "tokenize",
                 kind: LabelKind::Moved,
             }],
+        ),
+        case(
+            "two real helpers move to a new module",
+            &[("src/similarity.rs", RANK_OLD)],
+            &[("src/rank.rs", RANK_NEW)],
+            &[
+                Label {
+                    old_path: "src/similarity.rs",
+                    old_name: "sketch",
+                    new_path: "src/rank.rs",
+                    new_name: "sketch",
+                    kind: LabelKind::Moved,
+                },
+                Label {
+                    old_path: "src/similarity.rs",
+                    old_name: "jaccard",
+                    new_path: "src/rank.rs",
+                    new_name: "jaccard",
+                    kind: LabelKind::Shifted,
+                },
+            ],
+        ),
+        case(
+            "two functions swap files",
+            &[("src/a.rs", SWAP_A), ("src/b.rs", SWAP_B)],
+            &[("src/a.rs", SWAP_B), ("src/b.rs", SWAP_A)],
+            &[
+                Label {
+                    old_path: "src/a.rs",
+                    old_name: "alpha",
+                    new_path: "src/b.rs",
+                    new_name: "alpha",
+                    kind: LabelKind::Moved,
+                },
+                Label {
+                    old_path: "src/b.rs",
+                    old_name: "beta",
+                    new_path: "src/a.rs",
+                    new_name: "beta",
+                    kind: LabelKind::Moved,
+                },
+            ],
         ),
     ]
 }

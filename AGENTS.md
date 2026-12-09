@@ -244,9 +244,13 @@ authorization, and `etymon gc` roots.
   `SemanticExtractor::version` when a query or grammar changes its answer.
   The cache mirrors every extract into `.etymon/artifacts` as a portable
   `semantic-<language>` artifact; a local miss reads the artifact store, and a
-  corrupt artifact is a miss. The Rust extractor is version 2: it scans macro
+  corrupt artifact is a miss. The Rust extractor is version 3: it scans macro
   token trees and resolves a receiver whose type a parameter, a typed `let` or a
-  `Type::new()` value makes obvious; an ambiguous receiver is dropped.
+  `Type::new()` value makes obvious; an ambiguous receiver is dropped. It also
+  resolves `Self::method()` to the enclosing `impl` and keeps a call written as a
+  path from the crate root (`crate::`, `self::`, `super::`) for the repository
+  pass, which reads that path once and never applies the package-name fallback
+  that imports get.
 - Golden vectors are checked in. An encoding change must update them in the same
   commit, and the diff is the review.
 - Raft peers speak TCP. `ETYMON_RAFT_PEERS` (`id@host:port,...`),

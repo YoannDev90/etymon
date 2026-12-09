@@ -72,9 +72,9 @@ The fallback list carries the declarations a grammar's tags query does not name,
 such as Zig functions and Scala values.
 
 Extraction is deliberately syntactic. A same-file call is a link only when the
-callee resolves to a symbol in the file; an imported bare name becomes a candidate
-that the repository pass may resolve. Member calls through a variable are not
-guessed. Imports are parsed for the common forms of Python, JavaScript,
+callee resolves to a symbol in the file; an imported bare name or a path that
+starts at the crate root becomes a candidate that the repository pass may resolve.
+Member calls through a variable are not guessed. Imports are parsed for the common forms of Python, JavaScript,
 TypeScript, Java, C, C++, C#, Ruby, PHP, Go, Swift, Scala, Haskell, Dart, Kotlin
 and Elixir; other grammars still produce symbols and same-file links, and can grow
 import handling without changing the cache.
@@ -158,8 +158,9 @@ name, and pairing them would report a declaration as a modification of a functio
 ## Links
 
 A call is recorded when the callee resolves to a symbol declared in the same file:
-`self.method()` to the enclosing impl, `Type::method` verbatim, and a bare `name`
-to the enclosing impl first, then to the top level.
+`self.method()` and `Self::method()` to the enclosing impl, `Type::method`
+verbatim, and a bare `name` to the enclosing impl first, then to the top level.
+`Self` is certain inside an `impl`, so `Self::new()` is an edge and not a guess.
 
 A method call through a receiver is resolved when the function states or makes the
 type obvious: a parameter type, a `let` with a type, a `let` from `Type::new()` or
@@ -174,9 +175,14 @@ a name or a path followed by `(` in the tree and resolves it exactly like a norm
 call. A macro name itself is not a call.
 
 A bare name that the file cannot resolve is not dropped: it is kept as a candidate,
-and a repository pass tries again through the file's `use` declarations. That is
-the only reason the extract stays per-blob: one blob cannot see another, and
-guessing an edge from one file alone would be inventing one.
+and a repository pass tries again through the file's `use` declarations. A call
+written as a path from the crate root (`crate::parse::tokenize()`,
+`super::helper()`, `self::sibling()`) is kept the same way, and the repository pass
+reads the path once, relative to the calling module. There is no package-name
+fallback for a call: an import can fall back because a `use` says the name came
+into scope, while a call path says exactly where it goes. That is the only reason
+the extract stays per-blob: one blob cannot see another, and guessing an edge from
+one file alone would be inventing one.
 
 Each file is given the module it stands for (`src/lib.rs` is `crate`,
 `src/parse.rs` is `crate::parse`), and every symbol of the repository is indexed

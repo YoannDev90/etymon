@@ -24,7 +24,7 @@ impl SemanticExtractor for Rust {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn extract(&self, source: &[u8]) -> Result<Extract, Error> {
@@ -54,8 +54,10 @@ impl SemanticExtractor for Rust {
         let mut calls = Vec::new();
         for (node, name) in &functions {
             let scope = name.rsplit_once("::").map_or("", |(parent, _)| parent);
+            let impl_type = scope.split("::").next().filter(|name| !name.is_empty());
             let resolver = Resolver {
                 scope,
+                impl_type,
                 table: &table,
                 types: local_types(*node, source, scope, &table),
             };
@@ -215,6 +217,7 @@ fn impl_name(node: &Node<'_>, source: &[u8]) -> String {
 /// What one function knows about names while its calls are read.
 struct Resolver<'a, 's> {
     scope: &'a str,
+    impl_type: Option<&'a str>,
     table: &'a HashSet<&'s str>,
     types: HashMap<String, String>,
 }
@@ -257,9 +260,16 @@ fn collect_calls(
                 },
             ),
             None => {
-                // A bare name may come from an import: leave it for the
-                // repository pass, which knows the other files.
-                if !callee.contains("::") && !callee.contains('.') {
+                // A bare name may come from an import, and a path that starts at
+                // the crate root names its module outright; both are for the
+                // repository pass, which knows the other files. A receiver this
+                // file cannot type, or a path into another crate, stays dropped.
+                let resolvable_later = !callee.contains('.')
+                    && (!callee.contains("::")
+                        || callee.starts_with("crate::")
+                        || callee.starts_with("self::")
+                        || callee.starts_with("super::"));
+                if resolvable_later {
                     push_call(
                         calls,
                         Call {
@@ -627,6 +637,14 @@ fn callee_name(node: Node<'_>, source: &[u8]) -> Option<String> {
 /// as `let parser = Parser::new()`, resolves through that type. Anything still
 /// unknown is dropped: a wrong edge is worse than no edge.
 fn resolve(callee: &str, resolver: &Resolver<'_, '_>) -> Option<String> {
+    if let Some(rest) = callee.strip_prefix("Self::") {
+        let ty = resolver.impl_type?;
+        let qualified = format!("{ty}::{rest}");
+        return resolver
+            .table
+            .contains(qualified.as_str())
+            .then_some(qualified);
+    }
     let callee = callee.strip_prefix("self.").unwrap_or(callee);
 
     if let Some((receiver, method)) = callee.split_once('.') {

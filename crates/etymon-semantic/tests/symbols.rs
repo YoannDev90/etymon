@@ -483,3 +483,50 @@ fn a_receiver_bound_to_two_types_is_dropped() {
 
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn a_call_through_the_impl_type_resolves_to_the_enclosing_impl() {
+    let found = links(
+        "struct Parser;\n\nimpl Parser {\n    fn new() -> Self {\n        Self\n    }\n\n    fn build() -> Self {\n        Self::new()\n    }\n}\n",
+    );
+
+    assert_eq!(
+        found,
+        vec![Link {
+            from: "Parser::build".to_string(),
+            to: "Parser::new".to_string(),
+            line: 9,
+        }]
+    );
+}
+
+#[test]
+fn a_call_written_as_a_path_from_the_crate_root_is_kept() {
+    let extract = Rust
+        .extract(
+            b"fn main() {\n    crate::parse::tokenize(\"x\");\n    super::helper();\n    self::sibling();\n    other::crate_::call();\n}\n",
+        )
+        .expect("extract");
+
+    assert!(extract.links.is_empty(), "{:?}", extract.links);
+    assert_eq!(
+        extract.calls,
+        vec![
+            etymon_semantic::Call {
+                from: "main".to_string(),
+                name: "crate::parse::tokenize".to_string(),
+                line: 2,
+            },
+            etymon_semantic::Call {
+                from: "main".to_string(),
+                name: "super::helper".to_string(),
+                line: 3,
+            },
+            etymon_semantic::Call {
+                from: "main".to_string(),
+                name: "self::sibling".to_string(),
+                line: 4,
+            },
+        ]
+    );
+}
