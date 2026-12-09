@@ -14,6 +14,10 @@ pub fn run(action: RaftAction, json_output: bool) -> Result<()> {
         RaftAction::Members => Request::Members,
         RaftAction::AddNode { id, address } => Request::AddNode { id, address },
         RaftAction::RemoveNode { id } => Request::RemoveNode { id },
+        RaftAction::Epoch { advance } => match advance {
+            Some(epoch) => Request::Advance { epoch },
+            None => Request::Epoch,
+        },
     };
     match etymon_daemon::call(&socket, &request)? {
         Response::Members(members) => {
@@ -55,7 +59,21 @@ pub fn run(action: RaftAction, json_output: bool) -> Result<()> {
             }
             Ok(())
         }
+        Response::Epoch { epoch } => epoch_report(epoch, false, json_output),
+        Response::Advanced { epoch } => epoch_report(epoch, true, json_output),
         Response::Error(message) => bail!("{message}"),
         other => bail!("unexpected response from the daemon: {other:?}"),
+    }
+}
+
+fn epoch_report(epoch: u64, advanced: bool, json_output: bool) -> Result<()> {
+    if json_output {
+        json::emit(&json::value(
+            "raft",
+            json!({"epoch": epoch, "advanced": advanced}),
+        ))
+    } else {
+        println!("{epoch}");
+        Ok(())
     }
 }

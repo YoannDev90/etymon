@@ -285,6 +285,39 @@ fn leader_failover_stays_under_two_seconds_and_rejects_stale_epoch() {
 }
 
 #[test]
+fn a_resumed_follower_forwards_writes_and_catches_up() {
+    let cluster = Cluster::start();
+    let (leader, _) = cluster.wait_for_leader(Duration::from_secs(5));
+    let first = entry("refs/heads/main", 6, 1);
+    cluster.append_until(leader, &first, Duration::from_secs(5));
+    cluster.wait_for_ref("refs/heads/main", Duration::from_secs(10));
+
+    let paused = (0..3)
+        .find(|index| *index != leader)
+        .expect("a follower to pause");
+    cluster.signal(paused, "STOP");
+    let missed = entry("refs/heads/while-paused", 7, 1);
+    cluster.append_until(leader, &missed, Duration::from_secs(10));
+    cluster.signal(paused, "CONT");
+
+    // The follower missed an entry while it was stopped. A write sent to it must
+    // reach the leader and come back committed, not be applied at the follower's
+    // stale sequence, and the follower must end up holding both entries.
+    let after = entry("refs/heads/after-resume", 8, 1);
+    cluster.append_until(paused, &after, Duration::from_secs(15));
+    cluster.wait_for_ref("refs/heads/after-resume", Duration::from_secs(15));
+    for index in 0..3 {
+        let state = cluster.state(index);
+        assert_eq!(state.sequence, 3, "node {} fell behind", index + 1);
+        assert!(
+            state.refs.contains_key("refs/heads/while-paused"),
+            "node {} lost the entry it missed",
+            index + 1
+        );
+    }
+}
+
+#[test]
 fn a_restarted_follower_catches_up() {
     let mut cluster = Cluster::start();
     let (leader, _) = cluster.wait_for_leader(Duration::from_secs(5));

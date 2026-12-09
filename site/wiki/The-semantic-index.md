@@ -107,14 +107,17 @@ name, and pairing them would report a declaration as a modification of a functio
 ## The call graph
 
 A call is recorded when the callee resolves to a symbol declared in the same file:
-`self.method()` to the enclosing impl, `Type::method` verbatim, and a bare `name`
-to the enclosing impl first, then to the top level.
+`self.method()` and `Self::method()` to the enclosing impl, `Type::method`
+verbatim, and a bare `name` to the enclosing impl first, then to the top level.
 
 A call through a variable is dropped. The extractor cannot tell what type the
 variable holds, and a wrong edge is worse than no edge. A bare name the file
 cannot resolve is kept as a candidate, and a repository pass tries again through
-the file's `use` declarations. That is why the extract stays per blob: one blob
-cannot see another.
+the file's `use` declarations. A call written as a path from the crate root
+(`crate::parse::tokenize()`, `super::helper()`) is kept the same way and resolved
+by reading the path once; unlike an import it gets no package-name fallback,
+because a call path says exactly where it goes. That is why the extract stays per
+blob: one blob cannot see another.
 
 Each file is given the module it stands for (`src/lib.rs` is `crate`,
 `src/parse.rs` is `crate::parse`), and every symbol is indexed under
@@ -124,7 +127,8 @@ aliases are followed; a glob is not.
 
 Two limits matter:
 
-- calls written inside a macro are invisible (`format!`, `println!`, `vec!`);
+- a call inside a macro is read from the macro's token tree, so `vec![helper()]`
+  is followed but a call assembled by a `macro_rules!` expansion is not;
 - a call through a trait object or a dynamically dispatched method is not
   resolved unless the syntax names the type.
 

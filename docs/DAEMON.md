@@ -98,7 +98,9 @@ should not discover their collision after the fact.
   only the timestamp written to the log, never the expiry source.
 - The leader epoch fences tokens. Advancing the epoch clears every lease and
   claim, and a token from the previous term is refused even if its TTL has not
-  elapsed.
+  elapsed. `etymon raft epoch` prints the epoch; `etymon raft epoch --advance N`
+  moves it, is an `admin` request, and refuses an epoch that is not greater than
+  the current one.
 - Attribution is the authenticated principal. The daemon records that principal
   in the log; it never trusts a client-supplied actor or holder.
 - v1 has no automatic renewal loop. A client that needs a longer lease must renew
@@ -198,13 +200,17 @@ bootstrap. On the leader:
 etymon raft members
 etymon raft add-node 4 10.0.0.4:7400
 etymon raft remove-node 4
+etymon raft epoch
+etymon raft epoch --advance 7
 ```
 
 `members` lists every node with its address, whether it is a voter (a learner
 does not vote) and whether it is the current leader. `add-node` registers the
 address as a learner, waits for it to catch up, then promotes it to a voter.
 `remove-node` removes a voter or a learner; removing the last voter is refused.
-Both commands are `admin` requests and must reach the leader. The CLI talks to
+Both commands are `admin` requests and must reach the leader. The same holds for
+`etymon raft epoch --advance`, which fences the term: it drops every lease and
+claim, so run it on the leader after a failover. The CLI talks to
 the local daemon, so run the command on the leader; a follower answers
 `not the leader; run this command on node <id>`. The leader must have committed
 an entry in its current term before a membership change, which `openraft`

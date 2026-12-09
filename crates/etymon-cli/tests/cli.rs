@@ -3631,6 +3631,50 @@ fn raft_members_reports_the_single_node() {
 }
 
 #[test]
+fn the_leader_epoch_moves_forward_and_drops_every_lease() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    let daemon = start_daemon(root);
+
+    assert_eq!(stdout(&run(root, &["raft", "epoch"])).trim(), "1");
+    let report = json_stdout(&run(root, &["raft", "epoch", "--json"]));
+    assert_eq!(report["epoch"], 1);
+    assert_eq!(report["advanced"], false);
+
+    let token = stdout(&run(
+        root,
+        &["lease", "acquire", "refs/heads/main", "--holder", "alice"],
+    ))
+    .trim()
+    .to_string();
+    assert!(!token.is_empty());
+
+    let moved = run(root, &["raft", "epoch", "--advance", "2"]);
+    assert!(
+        moved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    assert_eq!(stdout(&moved).trim(), "2");
+    assert_eq!(stdout(&run(root, &["raft", "epoch"])).trim(), "2");
+    assert!(
+        stdout(&run(root, &["lease", "list"])).contains("no leases"),
+        "a lease from the previous term survived"
+    );
+
+    let stale = run(root, &["raft", "epoch", "--advance", "2"]);
+    assert!(!stale.status.success());
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("stale leader epoch"),
+        "{}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+
+    drop(daemon);
+}
+
+#[test]
 fn status_refuses_to_run_from_the_metadata_directory() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");

@@ -240,6 +240,12 @@ pub enum RaftAction {
         /// Node id.
         id: u64,
     },
+    /// Print the leader epoch, or move it forward and drop every lease and claim.
+    Epoch {
+        /// New epoch; it must be greater than the current one.
+        #[arg(long)]
+        advance: Option<u64>,
+    },
 }
 
 /// What to do with portable derived artifacts.

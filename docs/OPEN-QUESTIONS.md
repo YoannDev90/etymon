@@ -202,7 +202,7 @@ are all closed; what remains is design detail to settle as the code lands.
       keeps the state hash but not the removed entry bytes. Tamper evidence is
       `fsck` and content hashes, not signatures: an operator who can rewrite the
       log can rewrite the audit. A signed audit trail remains a future security
-      feature.
+      feature; section 10 is the design.
 - [x] Leader discovery: a client may append through any node. `RaftLog::append`
       retries and forwards to the known leader over the configured peer transport,
       and `Request::Leader` exposes the current leader. Deployment uses stable
@@ -423,6 +423,54 @@ are all closed; what remains is design detail to settle as the code lands.
       file and its index, with the pack durable before any ref names it.
 - [x] The fidelity report lists every skipped ref or unsupported tree mode, and the
       same fields are available with `--json`.
+
+## 10. Signed audit trail
+
+The log is canonical and hashed, but nothing binds an entry to who wrote it: a
+process with write access to `.etymon/log` can drop an entry, reorder two, or
+rewrite an actor, and `fsck` still passes because every object and every entry
+re-encodes canonically. This is acceptable for a single-user repository and is
+not acceptable once a team relies on the log to say who merged what.
+
+Three options, from cheapest to strongest:
+
+- [ ] **Chain the entries.** A new entry version carries `previous: [u8; 32]`,
+      the BLAKE3 of the canonical previous entry, and `fsck` verifies the chain
+      from the first entry. This detects truncation, reordering and edits by
+      anyone who does not recompute every later entry. It does not stop the
+      writer itself, who can rebuild the whole chain; it does make silent edits
+      expensive and leaves a hole in the middle that a checkpoint can name.
+- [ ] **Sign checkpoints.** Every `N` entries (and on every snapshot), the
+      daemon signs `(sequence, state_hash)` with an operator key and appends the
+      signature as an ordinary entry. `fsck --audit-key <file>` verifies every
+      checkpoint and every entry between two checkpoints. Cost: key generation
+      and distribution, one signature per checkpoint, and a rotation entry that
+      is itself signed by the old key.
+- [ ] **Sign every entry.** The daemon signs each entry's canonical bytes. This
+      is the strongest and the most expensive: one signature per write, a key
+      per principal if entries must be non-repudiable by their author, and the
+      public keys must reach every reader before it can verify.
+
+Recommendation: chain first, checkpoints second. The chain is a format change
+and nothing else, and it is what makes a checkpoint meaningful; per-entry
+signatures can be added later as a new entry version without touching the
+chain.
+
+Open sub-questions:
+
+- Which principal signs in a cluster: only the leader, or every node
+  countersigning what it applied? The leader is simpler and matches the one
+  writer; countersignatures would record a follower's agreement but multiply
+  the key material.
+- Where the public key lives: `.etymon/audit.pub` next to the header is easy and
+  is also what an attacker with write access can replace, so verification needs
+  a key supplied from outside the repository (`--audit-key`).
+- Whether GC deletion is audited. Objects are content-addressed and the chain
+  covers the refs that name them, but a collection that removes an object is
+  currently only a log entry with no signature.
+- Whether the actor stays in the entry forever. A signed trail makes the actor
+  non-repudiable and permanent, which is a privacy cost that needs a stated
+  retention rule before the signatures land.
 
 ## Known tensions in the current plan
 
