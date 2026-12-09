@@ -41,6 +41,15 @@ header keeps its own major format version.
   a malformed signed envelope is reported as such instead of as an unsigned
   manifest.
 
+### Security
+
+- `serde` moves off the yanked `serde_derive` 1.0.229, and `serde_json` moves
+  from 1.0.154 to 1.0.157, which closes RUSTSEC-2026-0649, RUSTSEC-2026-0650
+  and RUSTSEC-2026-0659: `RawValue` validation, stack use while parsing
+  untrusted input, and a non-UTF-8 error message. Raft peer frames and the
+  `etymon update` release response are JSON parsed from the network, so the
+  stack advisory is reachable.
+
 ## [0.3.1] - 2026-12-06
 
 ### Added
