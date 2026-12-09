@@ -17,6 +17,7 @@ fn free_addr() -> SocketAddr {
 
 fn entry(name: &str) -> Entry {
     Entry {
+        previous: None,
         id: EntryId::now(),
         actor: "cluster-test".to_string(),
         epoch: 1,

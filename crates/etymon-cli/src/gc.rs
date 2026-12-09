@@ -229,6 +229,7 @@ fn close_epoch(raw: &str, json_output: bool) -> Result<()> {
 fn entry(log: &Log, operations: Vec<Operation>) -> Entry {
     let state = log.state();
     Entry {
+        previous: None,
         id: EntryId::now(),
         actor: actor(),
         epoch: state.epoch.max(1),

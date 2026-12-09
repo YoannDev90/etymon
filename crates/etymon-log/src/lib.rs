@@ -97,6 +97,16 @@ pub enum Error {
     /// A required header is missing or malformed.
     #[error("log entry is missing {0}")]
     MissingField(&'static str),
+    /// An entry does not link to the one before it.
+    #[error("broken chain at sequence {sequence}: expected {expected}, found {found}")]
+    BrokenChain {
+        /// Sequence of the entry whose link is wrong.
+        sequence: u64,
+        /// Hash of the entry before it.
+        expected: etymon_core::oid::Oid,
+        /// Link the entry carries.
+        found: etymon_core::oid::Oid,
+    },
     /// An entry skipped a sequence number.
     #[error("sequence gap: expected {expected}, found {found}")]
     SequenceGap {

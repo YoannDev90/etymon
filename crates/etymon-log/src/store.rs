@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use etymon_core::oid::Oid;
 use etymon_core::varint;
 
 use crate::{DEFAULT_MAX_ENTRY_BYTES, Entry, Error, MAX_ENTRY_BYTES_ENV, Snapshot, State};
@@ -23,6 +24,9 @@ pub struct Log {
     snapshot: PathBuf,
     entries: Vec<Entry>,
     state: State,
+    /// Hash of the last entry, the link the next entry will carry. `None` when the
+    /// log starts at a version 1 snapshot, which has no anchor.
+    head: Option<Oid>,
     /// Held when this handle is the writer, so that readers can tell an append is
     /// in progress and leave a partial frame alone.
     writer: Option<File>,
@@ -34,9 +38,14 @@ impl Log {
         let dir = dir.as_ref();
         fs::create_dir_all(dir)?;
         let snapshot = dir.join("snapshot");
-        let state = match fs::read(&snapshot) {
-            Ok(bytes) => Snapshot::decode(&bytes)?.state,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
+        let (mut state, mut head) = match fs::read(&snapshot) {
+            Ok(bytes) => {
+                let snapshot = Snapshot::decode(&bytes)?;
+                (snapshot.state, snapshot.last)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (State::default(), Some(Oid::ZERO))
+            }
             Err(error) => return Err(Error::Io(error)),
         };
         let mut segment = find_segment(dir)?
@@ -54,19 +63,10 @@ impl Log {
                         let (payloads, good) = split_frames(&bytes);
                         file.set_len(good as u64)?;
                         file.sync_all()?;
-                        return Self::replay(dir, segment, snapshot, state, payloads);
+                        return Self::replay(dir, segment, snapshot, state, head, payloads);
                     }
                 }
-                let mut entries = Vec::with_capacity(payloads.len());
-                let mut state = state;
-                for payload in payloads {
-                    let entry = Entry::decode(payload)?;
-                    if entry.sequence <= state.sequence {
-                        continue;
-                    }
-                    state.apply(&entry)?;
-                    entries.push(entry);
-                }
+                let entries = apply_payloads(payloads, &mut state, &mut head)?;
                 (entries, state)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), state),
@@ -87,6 +87,7 @@ impl Log {
             snapshot,
             entries,
             state,
+            head,
             writer: None,
         })
     }
@@ -126,17 +127,10 @@ impl Log {
         mut segment: PathBuf,
         snapshot: PathBuf,
         mut state: State,
+        mut head: Option<Oid>,
         payloads: Vec<&[u8]>,
     ) -> Result<Self, Error> {
-        let mut entries = Vec::with_capacity(payloads.len());
-        for payload in payloads {
-            let entry = Entry::decode(payload)?;
-            if entry.sequence <= state.sequence {
-                continue;
-            }
-            state.apply(&entry)?;
-            entries.push(entry);
-        }
+        let entries = apply_payloads(payloads, &mut state, &mut head)?;
         if entries.is_empty() && state.sequence > 0 {
             let next = segment_path(dir, state.sequence.saturating_add(1));
             if next != segment {
@@ -151,6 +145,7 @@ impl Log {
             snapshot,
             entries,
             state,
+            head,
             writer: None,
         })
     }
@@ -171,6 +166,7 @@ impl Log {
         let fresh = Self::open(&self.dir)?;
         entry.sequence = fresh.state.sequence + 1;
         entry.epoch = fresh.state.epoch.max(1);
+        entry.previous = fresh.head;
 
         let mut state = fresh.state.clone();
         state.apply(&entry)?;
@@ -178,6 +174,7 @@ impl Log {
         let payload = entry.encode()?;
         check_entry_size(&payload)?;
         append_frame(&self.segment, &payload)?;
+        self.head = Some(entry_hash(&payload));
         self.state = state;
         self.entries.push(entry);
         Ok(())
@@ -204,7 +201,7 @@ impl Log {
     /// Captures the state at the current sequence, for a snapshot plus tail.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot::capture(&self.state)
+        Snapshot::capture(&self.state, self.head)
     }
 
     /// Writes a durable snapshot and removes the entries it covers.
@@ -243,10 +240,13 @@ impl Log {
             .cloned()
             .collect();
         let mut state = snapshot.state.clone();
+        let mut head = snapshot.last;
         for entry in &tail {
             state.apply(entry)?;
+            head = Some(entry.hash()?);
         }
         self.state = state;
+        self.head = head;
         self.rewrite_segment(&tail)?;
         self.entries = tail;
         Ok(())
@@ -283,7 +283,8 @@ impl Log {
     }
 
     /// Appends an entry, then applies it. An invalid entry writes nothing.
-    pub fn append(&mut self, entry: Entry) -> Result<(), Error> {
+    pub fn append(&mut self, mut entry: Entry) -> Result<(), Error> {
+        entry.previous = self.head;
         let mut state = self.state.clone();
         state.apply(&entry)?;
 
@@ -291,10 +292,56 @@ impl Log {
         check_entry_size(&payload)?;
         append_frame(&self.segment, &payload)?;
 
+        self.head = Some(entry_hash(&payload));
         self.state = state;
         self.entries.push(entry);
         Ok(())
     }
+
+    /// Returns the hash of the last entry, which the next one will link to.
+    #[must_use]
+    pub fn head(&self) -> Option<Oid> {
+        self.head
+    }
+}
+
+/// Decodes, verifies and applies the frames of one segment, advancing `head`.
+fn apply_payloads(
+    payloads: Vec<&[u8]>,
+    state: &mut State,
+    head: &mut Option<Oid>,
+) -> Result<Vec<Entry>, Error> {
+    let mut entries = Vec::with_capacity(payloads.len());
+    for payload in payloads {
+        let entry = Entry::decode(payload)?;
+        if entry.sequence <= state.sequence {
+            continue;
+        }
+        check_link(&entry, *head)?;
+        state.apply(&entry)?;
+        *head = Some(entry_hash(payload));
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+/// Rejects an entry whose link does not name the entry before it.
+fn check_link(entry: &Entry, head: Option<Oid>) -> Result<(), Error> {
+    let Some(previous) = entry.previous else {
+        return Ok(());
+    };
+    match head {
+        Some(head) if head != previous => Err(Error::BrokenChain {
+            sequence: entry.sequence,
+            expected: head,
+            found: previous,
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn entry_hash(payload: &[u8]) -> Oid {
+    Oid::from_bytes(*blake3::hash(payload).as_bytes())
 }
 
 fn check_entry_size(payload: &[u8]) -> Result<(), Error> {

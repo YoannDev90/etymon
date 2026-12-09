@@ -39,6 +39,7 @@ fn reflog_is_newest_first_and_filtered() {
         (3, "refs/heads/main", old, new),
     ] {
         log.append(Entry {
+            previous: None,
             id: EntryId::now(),
             actor: "tester".to_string(),
             epoch: 1,

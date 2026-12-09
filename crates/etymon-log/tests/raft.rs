@@ -11,6 +11,7 @@ use openraft::{BasicNode, ServerState};
 
 fn entry(name: &str, value: u8) -> Entry {
     Entry {
+        previous: None,
         id: EntryId::now(),
         actor: "test".to_string(),
         epoch: 1,

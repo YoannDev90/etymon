@@ -16,6 +16,7 @@ fn id(byte: u8) -> Id128 {
 
 fn entry(sequence: u64, operations: Vec<Operation>) -> Entry {
     Entry {
+        previous: None,
         id: id(sequence as u8),
         actor: "agent-1".into(),
         epoch: 1,
@@ -37,6 +38,34 @@ fn sealed(change: u8, commit: u8) -> Operation {
         change: id(change),
         commit: oid(commit),
     }
+}
+
+/// The one segment a fresh log writes.
+fn segment_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("00000000000000000001.log")
+}
+
+/// Splits a segment into the payload of each frame.
+fn payloads(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut position = 0;
+    while position < bytes.len() {
+        let (length, used) = etymon_core::varint::read(&bytes[position..]).expect("length");
+        let start = position + used;
+        let end = start + length as usize;
+        out.push(bytes[start..end].to_vec());
+        position = end + 8;
+    }
+    out
+}
+
+/// Frames a payload the way the store does: length, payload, checksum.
+fn frame(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    etymon_core::varint::write(&mut out, payload.len() as u64);
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&blake3::hash(payload).as_bytes()[..8]);
+    out
 }
 
 fn ref_update(name: &str, old: Oid, new: Oid) -> Operation {
@@ -313,13 +342,162 @@ fn a_newer_entry_version_is_refused_and_an_old_one_still_replays() {
     let encoded = original.encode().expect("encode");
     assert_eq!(Entry::decode(&encoded).expect("decode"), original);
 
-    let newer = String::from_utf8(encoded)
+    assert!(String::from_utf8_lossy(&encoded).starts_with("entry: 1\n"));
+
+    let newer = String::from_utf8(encoded.clone())
+        .expect("utf8")
+        .replacen("entry: 1", "entry: 3", 1);
+    assert!(matches!(
+        Entry::decode(newer.as_bytes()),
+        Err(Error::UnsupportedEntryVersion(version)) if version == "3"
+    ));
+
+    let chained = String::from_utf8(encoded)
         .expect("utf8")
         .replacen("entry: 1", "entry: 2", 1);
     assert!(matches!(
-        Entry::decode(newer.as_bytes()),
-        Err(Error::UnsupportedEntryVersion(version)) if version == "2"
+        Entry::decode(chained.as_bytes()),
+        Err(Error::MissingField("previous"))
     ));
+}
+
+#[test]
+fn entries_link_to_the_hash_of_the_one_before() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    for index in 1..=3u8 {
+        log.append(entry(u64::from(index), vec![created(index)]))
+            .expect("append");
+    }
+    let entries = log.entries();
+    assert_eq!(entries[0].previous, Some(Oid::ZERO));
+    assert_eq!(entries[1].previous, Some(entries[0].hash().expect("hash")));
+    assert_eq!(entries[2].previous, Some(entries[1].hash().expect("hash")));
+    assert_eq!(log.head(), Some(entries[2].hash().expect("hash")));
+
+    let reopened = Log::open(dir.path()).expect("reopen");
+    assert_eq!(reopened.entries(), entries);
+    assert_eq!(reopened.head(), log.head());
+}
+
+#[test]
+fn an_edited_entry_breaks_the_chain() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    for index in 1..=3u8 {
+        log.append(entry(u64::from(index), vec![created(index)]))
+            .expect("append");
+    }
+    let segment = segment_path(dir.path());
+    drop(log);
+
+    // Rewrite the second entry with another actor, keeping its id and sequence.
+    let bytes = fs::read(&segment).expect("read");
+    let payloads = payloads(&bytes);
+    let mut edited = Entry::decode(&payloads[1]).expect("decode");
+    edited.actor = "intruder".to_string();
+    let mut rebuilt = Vec::new();
+    for (index, payload) in payloads.iter().enumerate() {
+        let bytes = if index == 1 {
+            edited.encode().expect("encode")
+        } else {
+            payload.to_vec()
+        };
+        rebuilt.extend_from_slice(&frame(&bytes));
+    }
+    fs::write(&segment, &rebuilt).expect("write");
+
+    assert!(matches!(
+        Log::open(dir.path()),
+        Err(Error::BrokenChain { sequence: 3, .. })
+    ));
+}
+
+#[test]
+fn a_deleted_entry_breaks_the_chain() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    for index in 1..=3u8 {
+        log.append(entry(u64::from(index), vec![created(index)]))
+            .expect("append");
+    }
+    let segment = segment_path(dir.path());
+    drop(log);
+
+    let bytes = fs::read(&segment).expect("read");
+    let mut rebuilt = Vec::new();
+    for (index, payload) in payloads(&bytes).iter().enumerate() {
+        if index == 1 {
+            continue;
+        }
+        rebuilt.extend_from_slice(&frame(payload));
+    }
+    fs::write(&segment, &rebuilt).expect("write");
+
+    assert!(matches!(
+        Log::open(dir.path()),
+        Err(Error::BrokenChain { sequence: 3, .. })
+    ));
+}
+
+#[test]
+fn a_version_one_log_chains_from_its_last_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    log.append(entry(1, vec![created(1)])).expect("append");
+
+    // Rewrite the stored entry as a version 1 one, as an older build would have.
+    let segment = segment_path(dir.path());
+    let stored = log.entries()[0].clone();
+    drop(log);
+    let legacy = Entry {
+        previous: None,
+        ..stored.clone()
+    };
+    fs::write(&segment, frame(&legacy.encode().expect("encode"))).expect("write");
+
+    let mut log = Log::open(dir.path()).expect("an old log still opens");
+    assert_eq!(log.head(), Some(legacy.hash().expect("hash")));
+
+    log.append(entry(2, vec![created(2)])).expect("append");
+    assert_eq!(
+        log.entries()[1].previous,
+        Some(legacy.hash().expect("hash"))
+    );
+}
+
+#[test]
+fn a_snapshot_anchors_the_tail_it_keeps() {
+    let source = tempfile::tempdir().expect("tempdir");
+    let mut origin = Log::open(source.path()).expect("open");
+    for index in 1..=3u8 {
+        origin
+            .append(entry(u64::from(index), vec![created(index)]))
+            .expect("append");
+    }
+    let anchor = origin.entries()[2].hash().expect("hash");
+    let mut prefix = State::default();
+    for stored in origin.entries() {
+        prefix.apply(stored).expect("prefix");
+    }
+    let snapshot = Snapshot::capture(&prefix, Some(anchor));
+    drop(origin);
+
+    // A node bootstraps from that snapshot and appends its own tail.
+    let boot = tempfile::tempdir().expect("bootstrap");
+    let mut log = Log::open(boot.path()).expect("fresh");
+    log.install_snapshot(&snapshot).expect("install");
+    assert_eq!(log.head(), Some(anchor));
+    log.append(entry(4, vec![created(4)])).expect("append");
+    log.append(entry(5, vec![created(5)])).expect("append");
+    let tail = log.entries().to_vec();
+    assert_eq!(tail[0].previous, Some(anchor));
+    assert_eq!(tail[1].previous, tail[0].hash().ok());
+    drop(log);
+
+    let reopened = Log::open(boot.path()).expect("reopen");
+    assert_eq!(reopened.entries(), tail);
+    assert_eq!(reopened.head(), tail[1].hash().ok());
 }
 
 #[test]
@@ -402,7 +580,8 @@ fn a_snapshot_plus_its_tail_matches_the_full_replay() {
         }
         state
     };
-    let snapshot = Snapshot::capture(&prefix);
+    let anchor = Some(log.entries()[1].hash().expect("anchor"));
+    let snapshot = Snapshot::capture(&prefix, anchor);
     let decoded = Snapshot::decode(&snapshot.encode()).expect("decode");
     let replay = decoded.replay(&entries[2..]).expect("tail");
     assert_eq!(replay.hash(), log.state().hash());
@@ -484,7 +663,7 @@ fn a_snapshot_plus_its_tail_bootstraps_the_same_state() {
         for entry in &entries[..3] {
             state.apply(entry).expect("prefix");
         }
-        Snapshot::capture(&state)
+        Snapshot::capture(&state, Some(original.entries()[2].hash().expect("anchor")))
     };
 
     let bootstrap = tempfile::tempdir().expect("bootstrap");

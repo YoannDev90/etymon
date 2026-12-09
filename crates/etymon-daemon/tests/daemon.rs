@@ -75,6 +75,7 @@ fn now() -> i64 {
 
 fn entry(name: &str, new: u8) -> Entry {
     Entry {
+        previous: None,
         id: EntryId::now(),
         actor: "test".to_string(),
         epoch: 1,

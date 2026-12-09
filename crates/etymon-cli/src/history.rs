@@ -142,6 +142,7 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool) -> Result<()>
 
     let change = ChangeId::now();
     let entry = Entry {
+        previous: None,
         id: EntryId::now(),
         actor: actor(),
         epoch: state.epoch.max(1),
@@ -287,6 +288,7 @@ pub fn branch(
     }
 
     let entry = Entry {
+        previous: None,
         id: EntryId::now(),
         actor: actor(),
         epoch: log.state().epoch.max(1),
@@ -435,6 +437,7 @@ pub fn tag(
 fn append_ref_update(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {
     validate_ref_name(&name)?;
     let entry = Entry {
+        previous: None,
         id: EntryId::now(),
         actor: actor(),
         epoch: log.state().epoch.max(1),
@@ -697,6 +700,7 @@ fn commit_workspace(mut workspace: Workspace, message: &str, offline: bool) -> R
 
     let change = ChangeId::now();
     let entry = Entry {
+        previous: None,
         id: EntryId::now(),
         actor: actor(),
         epoch: state.epoch.max(1),
@@ -1261,6 +1265,7 @@ fn append_ref(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {
     let sequence = log.state().sequence + 1;
     let epoch = log.state().epoch.max(1);
     let entry = Entry {
+        previous: None,
         id: EntryId::now(),
         actor: actor(),
         epoch,

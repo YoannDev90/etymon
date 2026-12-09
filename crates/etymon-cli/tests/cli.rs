@@ -3108,6 +3108,48 @@ fn fsck_accepts_a_clean_repository() {
 }
 
 #[test]
+fn fsck_names_the_sequence_where_the_log_chain_breaks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    fs::write(root.join("a.txt"), b"two\n").expect("write");
+    assert!(run(root, &["commit", "-m", "next"]).status.success());
+    let _ = run(root, &["daemon", "--stop"]);
+
+    // Rewrite the second entry with another actor, keeping its frame valid.
+    let segment = root.join(".etymon/log/00000000000000000001.log");
+    let bytes = fs::read(&segment).expect("read segment");
+    let mut frames = Vec::new();
+    let mut position = 0;
+    while position < bytes.len() {
+        let (length, used) = etymon_core::varint::read(&bytes[position..]).expect("length");
+        let start = position + used;
+        let end = start + length as usize;
+        frames.push(bytes[start..end].to_vec());
+        position = end + 8;
+    }
+    assert_eq!(frames.len(), 2);
+    // Editing the first entry breaks the link the second one carries.
+    let mut edited = etymon_log::Entry::decode(&frames[0]).expect("decode");
+    edited.actor = "intruder".to_string();
+    let payload = edited.encode().expect("encode");
+    let mut rebuilt = Vec::new();
+    for frame in [payload.as_slice(), frames[1].as_slice()] {
+        etymon_core::varint::write(&mut rebuilt, frame.len() as u64);
+        rebuilt.extend_from_slice(frame);
+        rebuilt.extend_from_slice(&blake3::hash(frame).as_bytes()[..8]);
+    }
+    fs::write(&segment, &rebuilt).expect("write segment");
+
+    let out = run(root, &["fsck"]);
+    assert!(!out.status.success(), "fsck accepted a broken chain");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("broken chain at sequence 2"), "{stderr}");
+}
+
+#[test]
 fn fsck_reports_an_unreachable_object_without_failing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

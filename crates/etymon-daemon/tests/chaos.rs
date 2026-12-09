@@ -19,6 +19,7 @@ fn free_addr() -> SocketAddr {
 
 fn entry(name: &str, value: u8, epoch: u64) -> Entry {
     Entry {
+        previous: None,
         id: EntryId::now(),
         actor: "chaos".to_string(),
         epoch,

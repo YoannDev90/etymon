@@ -136,6 +136,9 @@ fn expect<'a>(fields: &[&'a str], keys: &[&str], line: &str) -> Result<Vec<&'a s
 /// One entry of the operation log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    /// Hash of the previous entry's canonical bytes; `None` when the entry was
+    /// written before entries were chained, or right after a version 1 snapshot.
+    pub previous: Option<Oid>,
     /// Entry identifier.
     pub id: EntryId,
     /// Principal that produced the entry.
@@ -154,7 +157,13 @@ impl Entry {
     /// Encodes the entry: a header block, a blank line, then one line per operation.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut block = HeaderBlock::new();
-        block.push("entry", "1")?;
+        match self.previous {
+            Some(previous) => {
+                block.push("entry", "2")?;
+                block.push("previous", previous.to_hex())?;
+            }
+            None => block.push("entry", "1")?,
+        }
         block.push("id", self.id.to_hex())?;
         block.push("actor", self.actor.clone())?;
         block.push("epoch", self.epoch.to_string())?;
@@ -171,15 +180,29 @@ impl Entry {
         Ok(out)
     }
 
+    /// Returns the BLAKE3 of the entry's canonical bytes: the link the next entry
+    /// carries, and what a snapshot anchors to.
+    pub fn hash(&self) -> Result<Oid, Error> {
+        Ok(Oid::from_bytes(*blake3::hash(&self.encode()?).as_bytes()))
+    }
+
     /// Decodes an entry, rejecting anything unknown or malformed.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let (block, body) = HeaderBlock::parse(bytes)?;
 
-        if block.get("entry") != Some("1") {
-            return Err(Error::UnsupportedEntryVersion(
-                block.get("entry").unwrap_or("").to_string(),
-            ));
-        }
+        let previous = match block.get("entry") {
+            Some("1") => None,
+            Some("2") => Some(Oid::from_hex(
+                block
+                    .get("previous")
+                    .ok_or(Error::MissingField("previous"))?,
+            )?),
+            other => {
+                return Err(Error::UnsupportedEntryVersion(
+                    other.unwrap_or("").to_string(),
+                ));
+            }
+        };
 
         let id = ChangeId::from_hex(block.get("id").ok_or(Error::MissingField("id"))?)?;
         let actor = block
@@ -209,6 +232,7 @@ impl Entry {
         }
 
         Ok(Self {
+            previous,
             id,
             actor,
             epoch,

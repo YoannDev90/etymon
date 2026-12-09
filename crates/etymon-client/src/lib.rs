@@ -164,6 +164,7 @@ mod tests {
 
     fn entry(id: u8, actor: &str) -> Entry {
         Entry {
+            previous: None,
             id: EntryId::from_bytes([id; 16]),
             actor: actor.to_string(),
             epoch: 1,

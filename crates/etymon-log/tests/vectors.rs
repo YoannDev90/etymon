@@ -12,6 +12,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn entry() -> Entry {
     Entry {
+        previous: None,
         id: Id128::from_bytes([0x01; 16]),
         actor: "agent-1".into(),
         epoch: 3,
@@ -34,7 +35,17 @@ fn entry() -> Entry {
 #[test]
 fn entry_vectors_are_stable() {
     let bytes = entry().encode().expect("encode");
-    let table = format!("log entry two operations\t{}\n", hex(&bytes));
+    let chained = Entry {
+        previous: Some(Oid::from_bytes([0x05; 32])),
+        ..entry()
+    }
+    .encode()
+    .expect("encode");
+    let table = format!(
+        "log entry two operations\t{}\nlog entry chained\t{}\n",
+        hex(&bytes),
+        hex(&chained)
+    );
     print!("BEGIN-VECTORS\n{table}END-VECTORS\n");
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/entries.txt");

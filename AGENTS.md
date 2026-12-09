@@ -147,7 +147,15 @@ authorization, and `etymon gc` roots.
   stale workspaces without `--force`, so a concurrent creation wins a race.
 - Log schema: `entry: 1` plus the operation names. A new field needs a new
   operation name or entry version; an older reader refuses what it does not know,
-  so readers upgrade before the writer. `docs/FORMAT.md` section 13 is normative.
+  so readers upgrade before the writer. `docs/FORMAT.md` section 14 is normative.
+- `entry: 2` chains the log: `previous` is the BLAKE3 of the previous entry's
+  canonical bytes, derived by the store like `sequence` and never trusted from a
+  client. `entry: 1` stays readable and unlinked, so the chain starts at the first
+  chained entry. `Log::open` verifies the tail it replays and `fsck` inherits that,
+  naming the sequence where the chain breaks. A version 2 snapshot carries the same
+  anchor (`last`); a version 1 one has none, so the first entry after it is written
+  unchained. Editing entry N is caught by entry N+1's link, so a log with a single
+  entry cannot be checked against itself.
 - Leases expire only on the daemon's monotonic clock; a leader change drops every
   token, and a client that loses the daemon backs off and re-acquires. Claims
   overlap at path-component boundaries and produce a deterministic conflict.

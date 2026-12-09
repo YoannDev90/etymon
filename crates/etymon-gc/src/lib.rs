@@ -570,6 +570,7 @@ mod roots_tests {
         let sequence = log.state().sequence + 1;
         let epoch = log.state().epoch.max(1);
         log.append(Entry {
+            previous: None,
             id: EntryId::now(),
             actor: "tester".to_string(),
             epoch,
@@ -648,6 +649,7 @@ mod roots_tests {
         Outbox::open(repo.outbox_dir())
             .expect("outbox")
             .push(&Entry {
+                previous: None,
                 id: EntryId::now(),
                 actor: "tester".to_string(),
                 epoch: 1,

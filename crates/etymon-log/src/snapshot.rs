@@ -9,7 +9,8 @@ use etymon_core::oid::Oid;
 use crate::{ChangeState, Entry, Error, Id128, State};
 
 const MAGIC: &[u8] = b"etymon-snapshot";
-const VERSION: u8 = 1;
+const VERSION_1: u8 = 1;
+const VERSION_2: u8 = 2;
 const CHECKSUM: usize = 32;
 
 /// A snapshot of the log state at a sequence number.
@@ -17,14 +18,18 @@ const CHECKSUM: usize = 32;
 pub struct Snapshot {
     /// State captured at the snapshot boundary.
     pub state: State,
+    /// Hash of the last entry the snapshot covers, so the tail after it can be
+    /// chained; `None` for a version 1 snapshot, which carries no anchor.
+    pub last: Option<Oid>,
 }
 
 impl Snapshot {
-    /// Captures the current state.
+    /// Captures the current state and the hash of the entry at its sequence.
     #[must_use]
-    pub fn capture(state: &State) -> Self {
+    pub fn capture(state: &State, last: Option<Oid>) -> Self {
         Self {
             state: state.clone(),
+            last,
         }
     }
 
@@ -33,8 +38,17 @@ impl Snapshot {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
-        out.push(VERSION);
-        encode_state(&mut out, &self.state);
+        match self.last {
+            Some(last) => {
+                out.push(VERSION_2);
+                encode_state(&mut out, &self.state);
+                out.extend_from_slice(last.as_bytes());
+            }
+            None => {
+                out.push(VERSION_1);
+                encode_state(&mut out, &self.state);
+            }
+        }
         let checksum = blake3::hash(&out);
         out.extend_from_slice(checksum.as_bytes());
         out
@@ -55,11 +69,22 @@ impl Snapshot {
         let (&version, state) = rest
             .split_first()
             .ok_or(Error::CorruptSnapshot("snapshot version is missing"))?;
-        if version != VERSION {
-            return Err(Error::UnsupportedSnapshotVersion(version));
-        }
+        let (state, last) = match version {
+            VERSION_1 => (state, None),
+            VERSION_2 => {
+                let split = state
+                    .len()
+                    .checked_sub(32)
+                    .ok_or(Error::CorruptSnapshot("snapshot anchor is missing"))?;
+                let (state, anchor) = state.split_at(split);
+                let anchor: [u8; 32] = anchor.try_into().expect("split at len - 32");
+                (state, Some(Oid::from_bytes(anchor)))
+            }
+            other => return Err(Error::UnsupportedSnapshotVersion(other)),
+        };
         Ok(Self {
             state: decode_state(state)?,
+            last,
         })
     }
 

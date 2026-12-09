@@ -434,12 +434,13 @@ not acceptable once a team relies on the log to say who merged what.
 
 Three options, from cheapest to strongest:
 
-- [ ] **Chain the entries.** A new entry version carries `previous: [u8; 32]`,
-      the BLAKE3 of the canonical previous entry, and `fsck` verifies the chain
-      from the first entry. This detects truncation, reordering and edits by
-      anyone who does not recompute every later entry. It does not stop the
-      writer itself, who can rebuild the whole chain; it does make silent edits
-      expensive and leaves a hole in the middle that a checkpoint can name.
+- [x] **Chain the entries.** `entry: 2` carries `previous`, the BLAKE3 of the
+      canonical previous entry; `Log::open` and `fsck` verify the chain and name
+      the sequence where it breaks, and a version 2 snapshot anchors the tail it
+      keeps. This detects truncation, reordering and edits by anyone who does not
+      recompute every later entry. It does not stop the writer itself, who can
+      rebuild the whole chain; it does make silent edits expensive and leaves a
+      hole in the middle that a checkpoint can name.
 - [ ] **Sign checkpoints.** Every `N` entries (and on every snapshot), the
       daemon signs `(sequence, state_hash)` with an operator key and appends the
       signature as an ordinary entry. `fsck --audit-key <file>` verifies every

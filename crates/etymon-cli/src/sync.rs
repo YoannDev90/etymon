@@ -351,6 +351,7 @@ fn append_updates(log: &mut Log, updates: Vec<(String, Oid, Oid)>, via_daemon: b
         return Ok(());
     }
     let entry = Entry {
+        previous: None,
         id: EntryId::now(),
         actor: actor(),
         epoch: log.state().epoch.max(1),

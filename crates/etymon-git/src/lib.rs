@@ -396,6 +396,7 @@ fn import_with(repo: &Repo, worktree: &Path, lfs: bool, strict_lfs: bool) -> Res
     )?;
     if !operations.is_empty() {
         let entry = Entry {
+            previous: None,
             id: Id128::now(),
             actor: "git-import".to_string(),
             epoch: 1,

@@ -476,7 +476,7 @@ The format makes these v3 scope choices:
 ## 13. State snapshots
 
 A snapshot is a bootstrap aid, not a log entry. Its body is canonical binary:
-magic `etymon-snapshot`, version `1`, then the state at a sequence number. The
+magic `etymon-snapshot`, version `1` or `2`, then the state at a sequence number. The
 state carries the sequence, the leader epoch, every ref (including
 `refs/etymon/gc/*`), every change with its base, sealed commit and creator, and
 every policy value, each in sorted order. Counts and lengths are unsigned
@@ -486,6 +486,12 @@ unsealed one flag `0`. A 32-byte BLAKE3 checksum follows the body. Decoding
 rejects a bad magic, an unknown version, a bad checksum, a duplicate key, a
 non-canonical string and trailing bytes.
 
+Version 2 adds one field after the state: `last`, the 32-byte BLAKE3 of the last
+entry the snapshot covers, so the tail after it can be chained across the cut. It
+is the zero oid when the snapshot covers no entry. Version 1 has no anchor, and a
+reader that finds one cannot verify the first entry after it; that entry is
+therefore written without a link (see 14) and the chain resumes with the next.
+
 A snapshot plus the log entries after its sequence must replay to exactly the
 state of the full log; the state hash is the comparison. The snapshot is written
 before the covered prefix is removed, and the tail is kept until the snapshot is
@@ -494,10 +500,26 @@ Raft snapshots; the Raft metadata and retained tail are described in 6.5 and 6.6
 
 ## 14. Log schema versions and migration
 
-A log entry is `entry: 1`. That version covers the header fields and the operation
-grammar. A reader accepts only the versions it knows: an entry with `entry: 2` is
-refused, never partially applied. Operations are versioned by name: `op:
-change.created`, `op: change.sealed` and `op: ref.updated` are the version 1 set.
+A log entry is `entry: 1` or `entry: 2`. Version 1 covers the header fields and the
+operation grammar. Version 2 adds exactly one header field, `previous`: the
+32-byte BLAKE3 of the previous entry's canonical bytes, written as 64 hex
+characters. The zero oid means the entry is the first of the log. A reader accepts
+only the versions it knows and refuses the rest, never partially applying them.
+Operations are versioned by name: `op: change.created`, `op: change.sealed`,
+`op: ref.updated` and `op: policy.set` are the version 1 set.
+
+- `previous` is derived by the writer from the head of the log, exactly like
+  `sequence`: a client never chooses it, and a value a client sends is replaced.
+  An entry built by a client is `entry: 1` and is written back as `entry: 2`.
+- An `entry: 1` entry carries no link. It is accepted wherever it appears and its
+  hash becomes the head for the entry after it, so a log written before chaining
+  keeps working and the chain starts at the first `entry: 2`.
+- The first entry after a version 1 snapshot has no known anchor and is written as
+  `entry: 1`; the chain resumes with the entry after it.
+- A reader that replays a tail verifies every `entry: 2` link against the hash of
+  the entry before it, and refuses the log at the sequence where it breaks. An
+  entry is hashed over its canonical bytes, so a link covers the entry's id, actor,
+  epoch, sequence, time and operations together.
 
 - An operation has exactly the fields its table row lists. A missing field, an
   extra field or a repeated field is malformed, not an optional extension.
