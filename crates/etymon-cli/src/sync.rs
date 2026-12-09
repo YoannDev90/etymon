@@ -150,11 +150,11 @@ pub fn push(
     tags: bool,
     tls_ca: Option<PathBuf>,
     tls_server_name: Option<String>,
+    verify: bool,
     json_output: bool,
 ) -> Result<()> {
     let repo = discover()?;
     let server = remote_addr(&repo, server, remote_name)?;
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
     let log = Log::open(repo.log_dir())?;
 
     let branch = match branch {
@@ -164,6 +164,15 @@ pub fn push(
             .ok_or_else(|| anyhow!("HEAD is detached; pass --branch"))?
             .to_string(),
     };
+    crate::hooks::aborting(
+        &crate::hooks::runner(&repo),
+        "pre-push",
+        repo.root(),
+        &[remote_name.to_string(), server.clone()],
+        &[("ETYMON_BRANCH", branch.clone())],
+        verify,
+    )?;
+    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
     let ref_name = format!("refs/heads/{branch}");
     validate_ref_name(&ref_name)?;
     let local = *log

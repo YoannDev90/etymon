@@ -389,6 +389,16 @@ authorization, and `etymon gc` roots.
   then nothing writes the index, and commits scan. `ETYMON_DAEMON_IDLE` is how many
   seconds of silence the daemon allows itself before it leaves (600 by default, 0 to
   stay). `etymon daemon --stop` asks it to leave now.
+- `etymon-hooks` runs repository hooks like Git's: `pre-commit`, `commit-msg`,
+  `post-commit`, `pre-push` and `post-merge`, as executable files under
+  `.etymon/hooks/`. `pre-commit` and `commit-msg` abort the commit, `pre-push`
+  aborts the push, and the post hooks only warn. The runner derives everything
+  from the file (`installed` = regular file with an execute bit); `--no-verify`
+  skips the aborting hooks of one command and `ETYMON_NO_HOOKS` skips all of
+  them. `commit-msg` gets `.etymon/COMMIT_EDITMSG` and may rewrite it. Hooks are
+  local metadata: never cloned, exported, backed up or fsck'd, and they are code
+  running with the caller's permissions, not a boundary. `docs/HOOKS.md` is the
+  reference.
 - `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
   Git sidecar, objects, dictionaries, log, outbox) with a BLAKE3 manifest;
   `etymon restore <dir> <target>` verifies every digest and length before it

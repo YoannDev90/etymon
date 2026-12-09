@@ -626,6 +626,7 @@ dependencies = [
  "etymon-diff",
  "etymon-gc",
  "etymon-git",
+ "etymon-hooks",
  "etymon-index",
  "etymon-log",
  "etymon-odb",
@@ -733,6 +734,14 @@ name = "etymon-graph"
 version = "0.3.1"
 dependencies = [
  "etymon-core",
+]
+
+[[package]]
+name = "etymon-hooks"
+version = "0.3.1"
+dependencies = [
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

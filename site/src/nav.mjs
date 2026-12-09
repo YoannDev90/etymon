@@ -25,6 +25,7 @@ export default [
       { label: "Read the code map", slug: "guides/code-map" },
       { label: "Search and navigate the map", slug: "guides/map-search" },
       { label: "Review a change", slug: "guides/review" },
+      { label: "Repository hooks", slug: "guides/hooks" },
       { label: "Run the daemon", slug: "guides/daemon" },
       { label: "Content-addressed storage", slug: "guides/cas" },
       { label: "Backup, restore and verify", slug: "guides/backup-restore" },

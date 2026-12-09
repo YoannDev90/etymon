@@ -75,6 +75,8 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 - [docs/INDEX.md](docs/INDEX.md) — portable, shareable derived artifacts.
 - [docs/LANGUAGES.md](docs/LANGUAGES.md) — the tree-sitter language audit.
 - [docs/GIT.md](docs/GIT.md) — Git import/export bridge, fidelity report and limits.
+- [docs/HOOKS.md](docs/HOOKS.md) — repository hooks: which ones run, and how to
+  skip them.
 - [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.
 - [docs/RELEASE.md](docs/RELEASE.md) — format-3 compatibility, migration and limits.
 
@@ -82,8 +84,9 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 
 Early, and working: object store, atomic log, daemon, workspaces, semantic diff and
 call graph across 31 tree-sitter grammars, affected-test selection, a portable
-derived-artifact index, a review screen, and a first Git import/export bridge for
-loose and packed SHA-1 and SHA-256 objects, with incremental and resumable import.
+derived-artifact index, a review screen, repository hooks, and a first Git
+import/export bridge for loose and packed SHA-1 and SHA-256 objects, with
+incremental and resumable import.
 
 ## License
 

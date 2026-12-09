@@ -6,6 +6,7 @@ mod fsck;
 mod gc;
 mod git;
 mod history;
+mod hooks;
 mod index;
 mod json;
 mod objects;
@@ -248,6 +249,21 @@ pub enum RaftAction {
     },
 }
 
+/// What to do with the repository hooks.
+#[derive(Subcommand)]
+pub enum HookAction {
+    /// List every hook, whether it is installed, and where it lives.
+    List,
+    /// Run one hook by hand, with the arguments given.
+    Run {
+        /// Hook name, such as `pre-commit`.
+        name: String,
+        /// Arguments passed to the hook.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
 /// What to do with portable derived artifacts.
 #[derive(Subcommand)]
 pub enum IndexAction {
@@ -363,9 +379,17 @@ enum Command {
         /// Queue the commit instead of appending it now.
         #[arg(long)]
         offline: bool,
+        /// Skip the pre-commit and commit-msg hooks.
+        #[arg(long)]
+        no_verify: bool,
     },
     /// Send queued offline commits to the daemon.
     Sync,
+    /// List the repository hooks, or run one by hand.
+    Hook {
+        #[command(subcommand)]
+        action: Option<HookAction>,
+    },
     /// Clone a remote repository into an empty directory.
     Clone {
         /// Remote object-plane address, as host:port.
@@ -417,6 +441,9 @@ enum Command {
         /// Push every local tag too.
         #[arg(long)]
         tags: bool,
+        /// Skip the pre-push hook.
+        #[arg(long)]
+        no_verify: bool,
         /// Root certificate for a TLS remote.
         #[arg(long)]
         tls_ca: Option<PathBuf>,
@@ -861,6 +888,7 @@ fn run_json(command: Command) -> Result<()> {
             true,
         ),
         Command::Snapshot => remote::snapshot(true),
+        Command::Hook { action } => hooks::run(action, true),
         Command::Log { oid, limit } => history::log(oid.as_deref(), limit, true),
         Command::Integrate {
             reference,
@@ -969,6 +997,7 @@ fn run_json(command: Command) -> Result<()> {
             branch,
             force,
             tags,
+            no_verify,
             tls_ca,
             tls_server_name,
         } => sync::push(
@@ -979,6 +1008,7 @@ fn run_json(command: Command) -> Result<()> {
             tags,
             tls_ca,
             tls_server_name,
+            !no_verify,
             true,
         ),
         Command::Pull {
@@ -1023,12 +1053,15 @@ fn run_human(command: Command) -> Result<()> {
             message,
             branch,
             offline,
+            no_verify,
         } => history::commit(
             &message,
             branch.as_deref(),
             offline || std::env::var_os("ETYMON_OFFLINE").is_some(),
+            !no_verify,
         ),
         Command::Sync => history::sync(),
+        Command::Hook { action } => hooks::run(action, false),
         Command::Clone {
             server,
             directory,
@@ -1063,6 +1096,7 @@ fn run_human(command: Command) -> Result<()> {
             branch,
             force,
             tags,
+            no_verify,
             tls_ca,
             tls_server_name,
         } => sync::push(
@@ -1073,6 +1107,7 @@ fn run_human(command: Command) -> Result<()> {
             tags,
             tls_ca,
             tls_server_name,
+            !no_verify,
             false,
         ),
         Command::Pull {

@@ -87,7 +87,7 @@ etymon commit -m "Advance a branch" --branch feature
 
 `-m/--message` is required. `-b/--branch` advances the named branch instead of
 the branch `HEAD` follows. `--offline` queues the entry in the outbox instead of
-appending it now.
+appending it now. `--no-verify` skips the `pre-commit` and `commit-msg` hooks.
 
 ### `etymon sync`
 
@@ -161,7 +161,8 @@ etymon push --force
 Uploads the objects reachable from the branch, then replaces the remote refs
 document with an `If-Match` precondition. A branch that would not fast-forward is
 refused unless `--force` is given. `--tags` pushes every local tag. The local
-tracking ref is updated after the remote accepts the change.
+tracking ref is updated after the remote accepts the change. `--no-verify` skips
+the `pre-push` hook.
 
 ### `etymon pull`
 
@@ -203,6 +204,19 @@ etymon snapshot
 ```
 
 Writes a durable snapshot and compacts the operation log.
+
+### `etymon hook`
+
+```sh
+etymon hook
+etymon hook list
+etymon hook run pre-commit
+etymon hook run commit-msg .etymon/COMMIT_EDITMSG
+```
+
+Lists the hooks with whether each one is installed, or runs one by hand and exits
+with its status. `--json` reports the same as objects. See
+[Repository hooks](/guides/hooks/).
 
 ### `etymon fsck`
 

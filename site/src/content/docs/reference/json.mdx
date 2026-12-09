@@ -54,6 +54,7 @@ status still reports failure, even when a JSON error object was printed.
 | `clone`, `fetch`, `push`, `pull` | yes | remote refs workflow |
 | `log` | yes | |
 | `fsck` | yes | |
+| `hook` | yes | list; `hook run` is not |
 | `approve` | yes | |
 | `map` | yes | not with `--html` |
 | `semantic-diff` | yes | |
@@ -185,6 +186,18 @@ objects uploaded by this push, and `tags` counts local tags sent because
 
 `parents` is empty for the root commit. `time` is seconds since the Unix epoch.
 `--limit N` truncates the list and sets `truncated` when more commits existed.
+
+### `hook`
+
+```json
+{"dir": ".etymon/hooks", "disabled": false,
+ "hooks": [{"name": "pre-commit", "kind": "aborting",
+            "summary": "before a commit is written",
+            "installed": true, "path": ".etymon/hooks/pre-commit"}]}
+```
+
+`kind` is `aborting` or `advisory`; `disabled` says whether `ETYMON_NO_HOOKS` is
+set. `etymon hook run` prints the hook's own output, not an envelope.
 
 ### `fsck`
 

@@ -236,6 +236,18 @@ key:
 
 `notes` records branches dropped because they were gone, moved or invalid.
 
+### `hook`
+
+```json
+{"dir": ".etymon/hooks", "disabled": false,
+ "hooks": [{"name": "pre-commit", "kind": "aborting",
+            "summary": "before a commit is written",
+            "installed": true, "path": ".etymon/hooks/pre-commit"}]}
+```
+
+`kind` is `aborting` or `advisory`; `disabled` says whether `ETYMON_NO_HOOKS` is
+set. `etymon hook run` prints the hook's own output, not an envelope.
+
 ### `fsck`
 
 ```json

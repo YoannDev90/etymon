@@ -3107,6 +3107,254 @@ fn fsck_accepts_a_clean_repository() {
     assert!(text.contains("0 unreachable"), "{text}");
 }
 
+fn install_hook(root: &Path, name: &str, body: &str) {
+    let dir = root.join(".etymon/hooks");
+    fs::create_dir_all(&dir).expect("hooks dir");
+    let path = dir.join(name);
+    fs::write(&path, body).expect("write hook");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+}
+
+#[test]
+fn a_failing_pre_commit_hook_stops_the_commit_and_no_verify_skips_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    install_hook(
+        root,
+        "pre-commit",
+        "#!/bin/sh\necho \"$ETYMON_BRANCH\" > seen.txt\necho blocked by the hook >&2\nexit 3\n",
+    );
+
+    let refused = run(root, &["commit", "-m", "base"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("blocked by the hook"), "{stderr}");
+    assert!(stderr.contains("pre-commit hook failed"), "{stderr}");
+    assert!(
+        stdout(&run(root, &["log"])).is_empty(),
+        "nothing was committed"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("seen.txt")).expect("hook ran"),
+        "main\n"
+    );
+    assert!(
+        stdout(&run(root, &["reflog"])).contains("no reflog"),
+        "no ref moved"
+    );
+
+    let forced = run(root, &["commit", "-m", "base", "--no-verify"]);
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert_eq!(stdout(&run(root, &["log"])).matches("commit ").count(), 1);
+}
+
+#[test]
+fn a_commit_msg_hook_rewrites_the_message() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    install_hook(
+        root,
+        "commit-msg",
+        "#!/bin/sh\nprintf '\\n\\nReviewed-by: hook\\n' >> \"$1\"\n",
+    );
+
+    let committed = run(root, &["commit", "-m", "subject"]);
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+
+    let log = run(root, &["--json", "log", "--limit", "1"]);
+    let value: serde_json::Value = serde_json::from_slice(&log.stdout).expect("json log");
+    let message = value["commits"][0]["message"].as_str().expect("message");
+    assert!(message.starts_with("subject"), "{message}");
+    assert!(message.contains("Reviewed-by: hook"), "{message}");
+}
+
+#[test]
+fn a_failing_post_commit_hook_warns_but_keeps_the_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    install_hook(root, "post-commit", "#!/bin/sh\ntouch ran\nexit 1\n");
+
+    let committed = run(root, &["commit", "-m", "base"]);
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&committed.stderr);
+    assert!(
+        stderr.contains("warning: post-commit hook failed"),
+        "{stderr}"
+    );
+    assert!(root.join("ran").exists(), "the hook ran in the worktree");
+    assert_eq!(stdout(&run(root, &["log"])).matches("commit ").count(), 1);
+}
+
+#[test]
+fn a_pre_push_hook_can_stop_the_push() {
+    let source = tempfile::tempdir().expect("source");
+    let remote = tempfile::tempdir().expect("remote");
+    assert!(run(source.path(), &["init"]).status.success());
+    fs::write(source.path().join("a.txt"), b"one\n").expect("write");
+    assert!(
+        run(source.path(), &["commit", "-m", "one"])
+            .status
+            .success()
+    );
+    let server = Server::bind(Store::open(remote.path()), "127.0.0.1:0").expect("bind");
+    let addr = server.addr().to_string();
+    install_hook(
+        source.path(),
+        "pre-push",
+        "#!/bin/sh\necho \"$1 $2\" > pushed.txt\nexit 1\n",
+    );
+
+    let refused = run(source.path(), &["push", "--server", &addr]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("pre-push hook failed"), "{stderr}");
+    let seen = fs::read_to_string(source.path().join("pushed.txt")).expect("hook ran");
+    assert!(seen.contains("origin"), "{seen}");
+    assert!(seen.contains(&addr), "{seen}");
+
+    let pushed = run(source.path(), &["push", "--server", &addr, "--no-verify"]);
+    assert!(
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
+}
+
+#[test]
+fn a_workspace_commit_runs_the_hook_in_the_workspace_tree() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(run(repo, &["init"]).status.success());
+    fs::write(repo.join("a.txt"), b"one\n").expect("write");
+    assert!(run(repo, &["commit", "-m", "first"]).status.success());
+
+    let workspace = repo.join("ws");
+    let checkout = run(
+        repo,
+        &["checkout", "main", workspace.to_str().expect("path")],
+    );
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+    install_hook(
+        repo,
+        "pre-commit",
+        "#!/bin/sh\npwd > seen.txt\nprintf '%s\\n' \"$ETYMON_BRANCH\" >> seen.txt\n",
+    );
+
+    fs::write(workspace.join("a.txt"), b"changed\n").expect("write");
+    let committed = run(&workspace, &["commit", "-m", "change"]);
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+
+    let seen = fs::read_to_string(workspace.join("seen.txt")).expect("hook ran");
+    let lines: Vec<&str> = seen.lines().collect();
+    assert_eq!(
+        Path::new(lines[0]).canonicalize().expect("canonical"),
+        workspace.canonicalize().expect("canonical workspace")
+    );
+    assert_eq!(lines[1], "main");
+    assert_eq!(
+        stdout(&run(&workspace, &["status"])).trim(),
+        "A seen.txt",
+        "a file the hook wrote after the scan is not in the commit"
+    );
+}
+
+#[test]
+fn hook_lists_every_hook_and_runs_one_by_hand() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    let listed = stdout(&run(root, &["hook"]));
+    for name in [
+        "pre-commit",
+        "commit-msg",
+        "post-commit",
+        "pre-push",
+        "post-merge",
+    ] {
+        assert!(listed.contains(name), "{listed}");
+    }
+    assert!(listed.contains(".etymon/hooks"), "{listed}");
+
+    let unknown = run(root, &["hook", "run", "pre-rebase"]);
+    assert!(!unknown.status.success());
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("unknown hook"),
+        "{}",
+        String::from_utf8_lossy(&unknown.stderr)
+    );
+
+    let missing = run(root, &["hook", "run", "pre-commit"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("not installed"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+
+    install_hook(root, "pre-commit", "#!/bin/sh\ntouch manual \"$@\"\n");
+    let ran = run(root, &["hook", "run", "pre-commit", "one", "two"]);
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(root.join("manual").exists());
+
+    let listed = stdout(&run(root, &["hook"]));
+    let line = listed
+        .lines()
+        .find(|line| line.starts_with("pre-commit"))
+        .expect("pre-commit row");
+    assert!(line.contains("installed"), "{line}");
+}
+
+#[test]
+fn no_hooks_in_the_environment_skips_every_hook() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    install_hook(root, "pre-commit", "#!/bin/sh\nexit 1\n");
+
+    let committed = run_env(root, &["commit", "-m", "base"], &[("ETYMON_NO_HOOKS", "1")]);
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+}
+
 #[test]
 fn fsck_names_the_sequence_where_the_log_chain_breaks() {
     let dir = tempfile::tempdir().expect("tempdir");

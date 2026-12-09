@@ -538,3 +538,11 @@ Operations are versioned by name: `op: change.created`, `op: change.sealed`,
   exchange `protocol: 1`; a peer with another version is refused. A follower that
   does not understand an operation must not accept the entry, so a rolling upgrade
   upgrades readers first and the writer last.
+
+## 15. Local metadata
+
+`.etymon/HEAD`, `.etymon/index`, `.etymon/ready`, the workspace markers and
+`.etymon/hooks/` are local state, not part of the durable format: they are not
+objects, not log entries, and `etymon backup` does not copy them. A hook is an
+executable file under `.etymon/hooks/<name>`; its presence and its execute bit
+decide whether it runs, and nothing about it is encoded anywhere.

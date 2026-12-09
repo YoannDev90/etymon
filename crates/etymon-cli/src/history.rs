@@ -24,10 +24,10 @@ use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
 
 pub(crate) const MAIN: &str = etymon_refs::MAIN;
 
-pub fn commit(message: &str, branch: Option<&str>, offline: bool) -> Result<()> {
+pub fn commit(message: &str, branch: Option<&str>, offline: bool, verify: bool) -> Result<()> {
     match Workspace::find(Path::new("."))? {
-        Some(workspace) => commit_workspace(workspace, message, offline),
-        None => commit_root(message, branch, offline),
+        Some(workspace) => commit_workspace(workspace, message, offline, verify),
+        None => commit_root(message, branch, offline, verify),
     }
 }
 
@@ -47,7 +47,7 @@ fn projected_state(log: &Log, outbox: &Outbox, offline: bool) -> Result<State> {
     Ok(log.state().clone())
 }
 
-fn commit_root(message: &str, branch: Option<&str>, offline: bool) -> Result<()> {
+fn commit_root(message: &str, branch: Option<&str>, offline: bool, verify: bool) -> Result<()> {
     let repo = discover()?;
     let _gc = repo.lock_gc_shared()?;
     let mut log = Log::open(repo.log_dir())?;
@@ -126,6 +126,18 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool) -> Result<()>
         return Ok(());
     }
 
+    let hooks = crate::hooks::runner(&repo);
+    let env = [("ETYMON_BRANCH", branch.clone())];
+    crate::hooks::aborting(&hooks, "pre-commit", repo.root(), &[], &env, verify)?;
+    let message = crate::hooks::commit_msg(
+        &hooks,
+        repo.root(),
+        message,
+        &crate::hooks::message_path(&repo),
+        &env,
+        verify,
+    )?;
+
     let tree = fold(base_tree, &changes, repo.objects())?;
     let identity = identity_from_env()?;
     let base = head.unwrap_or(Oid::ZERO);
@@ -169,6 +181,13 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool) -> Result<()>
         remote::append(&mut log, entry)?;
         remote::record(&stats, marker)?;
     }
+    crate::hooks::advisory(
+        &hooks,
+        "post-commit",
+        repo.root(),
+        &[commit_oid.to_hex()],
+        &env,
+    );
     println!("{commit_oid}");
     Ok(())
 }
@@ -571,7 +590,12 @@ fn short(oid: &Oid) -> String {
     }
 }
 
-fn commit_workspace(mut workspace: Workspace, message: &str, offline: bool) -> Result<()> {
+fn commit_workspace(
+    mut workspace: Workspace,
+    message: &str,
+    offline: bool,
+    verify: bool,
+) -> Result<()> {
     let root = workspace.root().to_path_buf();
     let repo = workspace.repo().clone();
     let mut log = Log::open(repo.log_dir())?;
@@ -682,6 +706,22 @@ fn commit_workspace(mut workspace: Workspace, message: &str, offline: bool) -> R
         (merged, tip, true)
     };
 
+    let hooks = crate::hooks::runner(&repo);
+    let branch = ref_name
+        .strip_prefix("refs/heads/")
+        .unwrap_or(&ref_name)
+        .to_string();
+    let env = [("ETYMON_BRANCH", branch)];
+    crate::hooks::aborting(&hooks, "pre-commit", &root, &[], &env, verify)?;
+    let message = crate::hooks::commit_msg(
+        &hooks,
+        &root,
+        message,
+        &crate::hooks::message_path(&repo),
+        &env,
+        verify,
+    )?;
+
     let identity = identity_from_env()?;
     let parents: Vec<Oid> = if parent == Oid::ZERO {
         Vec::new()
@@ -737,6 +777,7 @@ fn commit_workspace(mut workspace: Workspace, message: &str, offline: bool) -> R
     if offline {
         eprintln!("queued {commit_oid}; run `etymon sync`");
     }
+    crate::hooks::advisory(&hooks, "post-commit", &root, &[commit_oid.to_hex()], &env);
     println!("{commit_oid}");
     Ok(())
 }
@@ -808,11 +849,28 @@ pub fn integrate(reference: &str, force: bool) -> Result<()> {
         }
     };
 
+    let cwd = match &workspace {
+        Some(workspace) => workspace.root().to_path_buf(),
+        None => repo.root().to_path_buf(),
+    };
     let tip = merge_into(&repo, &mut log, &ref_name, ours, reference, force, false)?;
     match workspace {
         Some(workspace) if tip != ours => catch_up(&repo, workspace, ours, tip)?,
         None if tip != ours => sync_root(&repo, ours, tip)?,
         _ => {}
+    }
+    if tip != ours {
+        let branch = ref_name
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&ref_name)
+            .to_string();
+        crate::hooks::advisory(
+            &crate::hooks::runner(&repo),
+            "post-merge",
+            &cwd,
+            &[tip.to_hex()],
+            &[("ETYMON_BRANCH", branch)],
+        );
     }
     Ok(())
 }
@@ -1017,6 +1075,13 @@ pub fn integrate_all(force: bool, json_output: bool) -> Result<()> {
             Ok(merged) => {
                 ours = merged;
                 done += 1;
+                crate::hooks::advisory(
+                    &crate::hooks::runner(&repo),
+                    "post-merge",
+                    repo.root(),
+                    &[merged.to_hex()],
+                    &[("ETYMON_BRANCH", MAIN.to_string())],
+                );
                 ready.remove(0);
                 repo.write_ready(&ready)?;
             }
