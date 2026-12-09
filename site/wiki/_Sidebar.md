@@ -25,6 +25,7 @@
 - [Content-addressed storage](Content-addressed-storage)
 - [Backup, restore and verify](Backup-restore-and-verify)
 - [Garbage collection and repacking](Garbage-collection-and-repacking)
+- [Repository hooks](Repository-hooks)
 
 ## Reference
 
