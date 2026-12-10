@@ -33,7 +33,7 @@ with the permissions of whoever typed the command.
 | `pre-commit` | after the change is known, before the commit object is written | stops the commit |
 | `commit-msg` | with the message file, before the commit object is written | stops the commit |
 | `post-commit` | after the commit is appended (or queued offline) | warns, the commit stands |
-| `pre-push` | before any object or ref is uploaded | stops the push |
+| `pre-push` | when the push would move something, before any object or ref is uploaded | stops the push |
 | `post-merge` | after `integrate` or `pull` merged a branch into the worktree | warns, the merge stands |
 
 The order for a commit is `pre-commit`, then `commit-msg`, then the commit, then
@@ -56,12 +56,19 @@ Every hook inherits the client's environment and gets:
 - `ETYMON_HOOK`: its own name.
 - `ETYMON_ROOT`: the repository root, the directory holding `.etymon`.
 - `ETYMON_BRANCH`: the branch being committed or pushed, without `refs/heads/`.
+- `ETYMON_PUSH_OLD`, `ETYMON_PUSH_NEW`: the remote tip and the tip being pushed, for `pre-push`.
+- `ETYMON_PUSH_TAGS`: the tags the push would move, comma-separated and empty when none.
 
 The working directory is the tree being committed: the workspace root for a
 workspace commit, the repository root otherwise.
 
-Standard output and standard error are relayed as they are. `pre-push` runs
-before the client connects to the remote, so a refusal costs no network traffic.
+Standard output and standard error are relayed as they are.
+
+`pre-push` runs once the client has read the remote refs and checked that the
+push is a fast-forward, and before it uploads anything. So the hook knows what
+would move, a refusal still costs no object upload, and a push that would change
+nothing does not run the hook at all: `etymon push` prints `everything up to
+date` and exits. Reading the remote refs is one `GET /refs`; it writes nothing.
 
 ## The message file
 

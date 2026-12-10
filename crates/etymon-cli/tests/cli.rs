@@ -3218,12 +3218,16 @@ fn a_pre_push_hook_can_stop_the_push() {
             .status
             .success()
     );
+    let head = json_stdout(&run(source.path(), &["--json", "branch"]))["branches"][0]["commit"]
+        .as_str()
+        .expect("commit id")
+        .to_string();
     let server = Server::bind(Store::open(remote.path()), "127.0.0.1:0").expect("bind");
     let addr = server.addr().to_string();
     install_hook(
         source.path(),
         "pre-push",
-        "#!/bin/sh\necho \"$1 $2\" > pushed.txt\nexit 1\n",
+        "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' \"$1\" \"$2\" \"$ETYMON_BRANCH\" \"$ETYMON_PUSH_OLD\" \"$ETYMON_PUSH_NEW\" \"$ETYMON_PUSH_TAGS\" > pushed.txt\nexit 1\n",
     );
 
     let refused = run(source.path(), &["push", "--server", &addr]);
@@ -3231,8 +3235,13 @@ fn a_pre_push_hook_can_stop_the_push() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("pre-push hook failed"), "{stderr}");
     let seen = fs::read_to_string(source.path().join("pushed.txt")).expect("hook ran");
-    assert!(seen.contains("origin"), "{seen}");
-    assert!(seen.contains(&addr), "{seen}");
+    let fields: Vec<&str> = seen.trim().split('|').collect();
+    assert_eq!(fields[0], "origin");
+    assert_eq!(fields[1], addr);
+    assert_eq!(fields[2], "main");
+    assert_eq!(fields[3], Oid::ZERO.to_hex(), "nothing was on the remote");
+    assert_eq!(fields[4], head);
+    assert_eq!(fields[5], "", "no tag was pushed");
 
     let pushed = run(source.path(), &["push", "--server", &addr, "--no-verify"]);
     assert!(
@@ -3240,6 +3249,58 @@ fn a_pre_push_hook_can_stop_the_push() {
         "{}",
         String::from_utf8_lossy(&pushed.stderr)
     );
+}
+
+#[test]
+fn a_push_with_nothing_to_send_skips_the_hook() {
+    let source = tempfile::tempdir().expect("source");
+    let remote = tempfile::tempdir().expect("remote");
+    assert!(run(source.path(), &["init"]).status.success());
+    fs::write(source.path().join("a.txt"), b"one\n").expect("write");
+    assert!(
+        run(source.path(), &["commit", "-m", "one"])
+            .status
+            .success()
+    );
+    let server = Server::bind(Store::open(remote.path()), "127.0.0.1:0").expect("bind");
+    let addr = server.addr().to_string();
+    let first = run(source.path(), &["push", "--server", &addr]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    install_hook(source.path(), "pre-push", "#!/bin/sh\ntouch ran\nexit 1\n");
+    let again = run(source.path(), &["push", "--server", &addr]);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert!(stdout(&again).contains("up to date"), "{}", stdout(&again));
+    assert!(
+        !source.path().join("ran").exists(),
+        "a push that moves nothing does not run the hook"
+    );
+
+    let json = json_stdout(&run(source.path(), &["--json", "push", "--server", &addr]));
+    assert_eq!(json["up_to_date"], serde_json::Value::Bool(true));
+    assert_eq!(json["objects"], serde_json::json!(0));
+    assert!(!source.path().join("ran").exists());
+
+    let tagged = run(source.path(), &["tag", "v1"]);
+    assert!(
+        tagged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tagged.stderr)
+    );
+    let refused = run(source.path(), &["push", "--server", &addr, "--tags"]);
+    assert!(
+        !refused.status.success(),
+        "a tag is something to send, so the hook runs"
+    );
+    assert!(source.path().join("ran").exists());
 }
 
 #[test]

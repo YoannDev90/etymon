@@ -164,14 +164,6 @@ pub fn push(
             .ok_or_else(|| anyhow!("HEAD is detached; pass --branch"))?
             .to_string(),
     };
-    crate::hooks::aborting(
-        &crate::hooks::runner(&repo),
-        "pre-push",
-        repo.root(),
-        &[remote_name.to_string(), server.clone()],
-        &[("ETYMON_BRANCH", branch.clone())],
-        verify,
-    )?;
     let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
     let ref_name = format!("refs/heads/{branch}");
     validate_ref_name(&ref_name)?;
@@ -200,6 +192,49 @@ pub fn push(
     check_fast_forward(&repo, old, local, force)?;
     check_tags(&advertised.refs, &local_tags, force)?;
 
+    let moved_tags: Vec<&str> = local_tags
+        .iter()
+        .filter(|(name, oid)| advertised.refs.get(*name) != Some(*oid))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if old == local && moved_tags.is_empty() {
+        if json_output {
+            crate::json::emit(&crate::json::value(
+                "push",
+                serde_json::json!({
+                    "remote": remote_name,
+                    "server": server,
+                    "branch": branch,
+                    "old": old.to_hex(),
+                    "new": local.to_hex(),
+                    "objects": 0,
+                    "tags": 0,
+                    "up_to_date": true,
+                }),
+            ))?;
+        } else {
+            println!(
+                "everything up to date: {branch} is {} on {remote_name}",
+                short(local)
+            );
+        }
+        return Ok(());
+    }
+
+    crate::hooks::aborting(
+        &crate::hooks::runner(&repo),
+        "pre-push",
+        repo.root(),
+        &[remote_name.to_string(), server.clone()],
+        &[
+            ("ETYMON_BRANCH", branch.clone()),
+            ("ETYMON_PUSH_OLD", old.to_hex()),
+            ("ETYMON_PUSH_NEW", local.to_hex()),
+            ("ETYMON_PUSH_TAGS", moved_tags.join(",")),
+        ],
+        verify,
+    )?;
+
     let mut tips = vec![local];
     tips.extend(local_tags.values().copied());
     let objects = collect_objects(&repo, &tips)?;
@@ -225,6 +260,7 @@ pub fn push(
                             "new": local.to_hex(),
                             "objects": uploaded,
                             "tags": local_tags.len(),
+                            "up_to_date": false,
                         }),
                     ))?;
                 } else {

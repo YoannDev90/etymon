@@ -161,8 +161,9 @@ etymon push --force
 Uploads the objects reachable from the branch, then replaces the remote refs
 document with an `If-Match` precondition. A branch that would not fast-forward is
 refused unless `--force` is given. `--tags` pushes every local tag. The local
-tracking ref is updated after the remote accepts the change. `--no-verify` skips
-the `pre-push` hook.
+tracking ref is updated after the remote accepts the change. A push that would
+move nothing prints `everything up to date` and sends nothing. `--no-verify`
+skips the `pre-push` hook.
 
 ### `etymon pull`
 

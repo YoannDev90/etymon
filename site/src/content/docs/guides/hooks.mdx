@@ -33,7 +33,7 @@ or backed up, and they are code that runs with your permissions.
 | `pre-commit` | before the commit object is written | stops the commit |
 | `commit-msg` | with the message file, before the commit | stops the commit |
 | `post-commit` | after the commit is recorded | warns |
-| `pre-push` | before any upload | stops the push |
+| `pre-push` | when the push would move something, before any upload | stops the push |
 | `post-merge` | after `integrate` or `pull` merges | warns |
 
 `commit-msg` receives the path of `.etymon/COMMIT_EDITMSG` and may rewrite it:
@@ -46,6 +46,12 @@ grep -q '^Refs: ' "$1" || echo "Refs: none" >> "$1"
 `post-commit` and `post-merge` receive the commit id; `pre-push` receives the
 remote name and address. Every hook gets `ETYMON_HOOK`, `ETYMON_ROOT` and
 `ETYMON_BRANCH`, and runs in the tree being committed.
+
+`pre-push` runs after the client has read the remote refs and checked that the
+push is a fast-forward, and before it uploads anything. It also gets
+`ETYMON_PUSH_OLD`, `ETYMON_PUSH_NEW` and `ETYMON_PUSH_TAGS`, so it can see what
+would move. A push that would change nothing prints `everything up to date` and
+does not run the hook.
 
 ## Skip them
 

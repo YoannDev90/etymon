@@ -160,12 +160,14 @@ Deleting returns:
 
 ```json
 {"remote": "origin", "server": "host:8080", "branch": "main",
- "old": "...", "new": "...", "objects": 7, "tags": 1}
+ "old": "...", "new": "...", "objects": 7, "tags": 1, "up_to_date": false}
 ```
 
 `old` is the zero id when the remote branch did not exist. `objects` counts the
 objects uploaded by this push, and `tags` counts local tags sent because
-`--tags` was given.
+`--tags` was given. `up_to_date` is true when the push had nothing to move: it
+then sends nothing, runs no `pre-push` hook, and reports `objects` and `tags` as
+zero.
 
 ### `pull`
 
