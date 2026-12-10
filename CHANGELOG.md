@@ -28,6 +28,16 @@ header keeps its own major format version.
   directory, with one socket and thread per repository; an idle or stopped
   repository no longer takes the others down, and a repository that cannot be
   opened is skipped.
+- Repository hooks, as in Git: `pre-commit`, `commit-msg`, `post-commit`,
+  `pre-push` and `post-merge` scripts under `.etymon/hooks/`. `pre-commit`,
+  `commit-msg` and `pre-push` can abort; the post hooks only warn. Hooks get
+  `ETYMON_HOOK`, `ETYMON_ROOT`, `ETYMON_BRANCH` and, for a push,
+  `ETYMON_PUSH_OLD`, `ETYMON_PUSH_NEW` and `ETYMON_PUSH_TAGS`. `--no-verify`
+  skips the aborting hooks of one command and `ETYMON_NO_HOOKS` skips all.
+- `etymon hook` lists each hook with whether it is installed, and `etymon hook
+  run <name> [args...]` runs one by hand with the same environment.
+- `etymon push` prints `everything up to date` and sends nothing when the branch
+  and its tags already match the remote; `--json` reports `up_to_date`.
 
 ### Fixed
 
@@ -43,6 +53,12 @@ header keeps its own major format version.
 
 ### Security
 
+- Log entries are chained. `entry: 2` carries `previous`, the BLAKE3 of the
+  previous entry's canonical bytes, so dropping, reordering or editing an entry
+  breaks the chain. `Log::open` verifies it and `fsck` names the sequence where
+  it breaks. A version 2 snapshot appends the tail hash it keeps, so replay
+  checks the tail against it. Version 1 entries still replay; the first entry
+  after a version 1 snapshot is written unlinked and the chain resumes.
 - `serde` moves off the yanked `serde_derive` 1.0.229, and `serde_json` moves
   from 1.0.154 to 1.0.157, which closes RUSTSEC-2026-0649, RUSTSEC-2026-0650
   and RUSTSEC-2026-0659: `RawValue` validation, stack use while parsing
