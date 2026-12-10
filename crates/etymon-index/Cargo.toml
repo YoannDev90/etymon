@@ -10,8 +10,8 @@ authors.workspace = true
 
 [dependencies]
 ed25519-dalek = "2"
-etymon-core = { path = "../etymon-core", version = "0.3.1" }
-etymon-storage = { path = "../etymon-storage", version = "0.3.1" }
+etymon-core = { path = "../etymon-core", version = "0.4.0" }
+etymon-storage = { path = "../etymon-storage", version = "0.4.0" }
 thiserror = { workspace = true }
 
 [dev-dependencies]

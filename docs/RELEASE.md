@@ -23,6 +23,24 @@ Unknown header keys are preserved and re-emitted in their original order. A
 format change, including a FastCDC parameter change, is a new major version,
 never a silent switch.
 
+## Log entry compatibility (0.4.0)
+
+The operation log gained a chain link in 0.4.0: `entry: 2` carries `previous`,
+the BLAKE3 of the previous entry's canonical bytes. The field is part of the
+entry schema, so the reader/writer rule is the same as for the object format:
+
+| Reader / writer | `entry: 1` | `entry: 2` |
+|---|---|---|
+| 0.3.x build | read/write | refuses the unknown entry version |
+| 0.4.0 build | reads | read/write, chained |
+
+Upgrade readers before writers: a 0.3.x daemon cannot append to a log that
+already holds an `entry: 2` line. A 0.4.0 writer chains the first entry it
+appends to the last one it replayed, or to the anchor a version-2 snapshot
+carries. A version-1 snapshot has no anchor, so the first entry written after it
+is left unchained and the chain resumes with the entry after that. `fsck`
+verifies the chain and names the sequence where it breaks.
+
 ## Migration
 
 1. Stop writers, or let the daemon become idle. `repack` takes the collection

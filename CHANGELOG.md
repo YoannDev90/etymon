@@ -4,7 +4,7 @@ All notable changes are recorded here. The format follows Keep a Changelog, and
 the project uses semantic versioning for the command-line tools; the repository
 header keeps its own major format version.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-10
 
 ### Added
 

@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-etymon-semantic = { path = "../etymon-semantic", version = "0.3.1" }
+etymon-semantic = { path = "../etymon-semantic", version = "0.4.0" }
 
 [lints]
 workspace = true

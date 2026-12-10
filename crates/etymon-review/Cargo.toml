@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-etymon-semantic = { path = "../etymon-semantic", version = "0.3.1" }
+etymon-semantic = { path = "../etymon-semantic", version = "0.4.0" }
 anyhow = { workspace = true }
 crossterm = "0.28"
 ratatui = "0.29"

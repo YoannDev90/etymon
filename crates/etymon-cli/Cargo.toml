@@ -19,26 +19,26 @@ clap_complete = "4"
 serde_json = { workspace = true }
 libc = { workspace = true }
 blake3 = { workspace = true }
-etymon-auth = { path = "../etymon-auth", version = "0.3.1" }
-etymon-cas = { path = "../etymon-cas", version = "0.3.1" }
-etymon-client = { path = "../etymon-client", version = "0.3.1" }
-etymon-codegraph = { path = "../etymon-codegraph", version = "0.3.1" }
-etymon-core = { path = "../etymon-core", version = "0.3.1" }
-etymon-daemon = { path = "../etymon-daemon", version = "0.3.1" }
-etymon-diff = { path = "../etymon-diff", version = "0.3.1" }
-etymon-gc = { path = "../etymon-gc", version = "0.3.1" }
-etymon-git = { path = "../etymon-git", version = "0.3.1" }
-etymon-hooks = { path = "../etymon-hooks", version = "0.3.1" }
-etymon-index = { path = "../etymon-index", version = "0.3.1" }
-etymon-log = { path = "../etymon-log", version = "0.3.1" }
-etymon-odb = { path = "../etymon-odb", version = "0.3.1" }
-etymon-refs = { path = "../etymon-refs", version = "0.3.1" }
-etymon-repo = { path = "../etymon-repo", version = "0.3.1" }
-etymon-review = { path = "../etymon-review", version = "0.3.1" }
-etymon-semantic = { path = "../etymon-semantic", version = "0.3.1" }
-etymon-storage = { path = "../etymon-storage", version = "0.3.1" }
-etymon-update = { path = "../etymon-update", version = "0.3.1" }
-etymon-workspace = { path = "../etymon-workspace", version = "0.3.1" }
+etymon-auth = { path = "../etymon-auth", version = "0.4.0" }
+etymon-cas = { path = "../etymon-cas", version = "0.4.0" }
+etymon-client = { path = "../etymon-client", version = "0.4.0" }
+etymon-codegraph = { path = "../etymon-codegraph", version = "0.4.0" }
+etymon-core = { path = "../etymon-core", version = "0.4.0" }
+etymon-daemon = { path = "../etymon-daemon", version = "0.4.0" }
+etymon-diff = { path = "../etymon-diff", version = "0.4.0" }
+etymon-gc = { path = "../etymon-gc", version = "0.4.0" }
+etymon-git = { path = "../etymon-git", version = "0.4.0" }
+etymon-hooks = { path = "../etymon-hooks", version = "0.4.0" }
+etymon-index = { path = "../etymon-index", version = "0.4.0" }
+etymon-log = { path = "../etymon-log", version = "0.4.0" }
+etymon-odb = { path = "../etymon-odb", version = "0.4.0" }
+etymon-refs = { path = "../etymon-refs", version = "0.4.0" }
+etymon-repo = { path = "../etymon-repo", version = "0.4.0" }
+etymon-review = { path = "../etymon-review", version = "0.4.0" }
+etymon-semantic = { path = "../etymon-semantic", version = "0.4.0" }
+etymon-storage = { path = "../etymon-storage", version = "0.4.0" }
+etymon-update = { path = "../etymon-update", version = "0.4.0" }
+etymon-workspace = { path = "../etymon-workspace", version = "0.4.0" }
 ed25519-dalek = "2"
 
 [features]
