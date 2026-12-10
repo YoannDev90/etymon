@@ -11,6 +11,7 @@ use crate::{ChangeState, Entry, Error, Id128, State};
 const MAGIC: &[u8] = b"etymon-snapshot";
 const VERSION_1: u8 = 1;
 const VERSION_2: u8 = 2;
+const VERSION_3: u8 = 3;
 const CHECKSUM: usize = 32;
 
 /// A snapshot of the log state at a sequence number.
@@ -38,15 +39,25 @@ impl Snapshot {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
-        match self.last {
-            Some(last) => {
-                out.push(VERSION_2);
-                encode_state(&mut out, &self.state);
+        match (self.last, self.state.last_checkpoint.is_some()) {
+            (Some(last), true) => {
+                out.push(VERSION_3);
+                encode_state(&mut out, &self.state, true);
                 out.extend_from_slice(last.as_bytes());
             }
-            None => {
+            (Some(last), false) => {
+                out.push(VERSION_2);
+                encode_state(&mut out, &self.state, false);
+                out.extend_from_slice(last.as_bytes());
+            }
+            (None, true) => {
+                out.push(VERSION_3);
+                encode_state(&mut out, &self.state, true);
+                out.extend_from_slice(Oid::ZERO.as_bytes());
+            }
+            (None, false) => {
                 out.push(VERSION_1);
-                encode_state(&mut out, &self.state);
+                encode_state(&mut out, &self.state, false);
             }
         }
         let checksum = blake3::hash(&out);
@@ -71,7 +82,7 @@ impl Snapshot {
             .ok_or(Error::CorruptSnapshot("snapshot version is missing"))?;
         let (state, last) = match version {
             VERSION_1 => (state, None),
-            VERSION_2 => {
+            VERSION_2 | VERSION_3 => {
                 let split = state
                     .len()
                     .checked_sub(32)
@@ -83,7 +94,7 @@ impl Snapshot {
             other => return Err(Error::UnsupportedSnapshotVersion(other)),
         };
         Ok(Self {
-            state: decode_state(state)?,
+            state: decode_state(state, version == VERSION_3)?,
             last,
         })
     }
@@ -98,7 +109,7 @@ impl Snapshot {
     }
 }
 
-fn encode_state(out: &mut Vec<u8>, state: &State) {
+fn encode_state(out: &mut Vec<u8>, state: &State, with_checkpoint: bool) {
     put_u64(out, state.sequence);
     put_u64(out, state.epoch);
     put_u64(out, state.refs.len() as u64);
@@ -128,9 +139,18 @@ fn encode_state(out: &mut Vec<u8>, state: &State) {
         put_string(out, key);
         put_string(out, value);
     }
+    if with_checkpoint {
+        match state.last_checkpoint {
+            Some(signature) => {
+                out.push(1);
+                out.extend_from_slice(&signature);
+            }
+            None => out.push(0),
+        }
+    }
 }
 
-fn decode_state(mut input: &[u8]) -> Result<State, Error> {
+fn decode_state(mut input: &[u8], with_checkpoint: bool) -> Result<State, Error> {
     let sequence = take_u64(&mut input)?;
     let epoch = take_u64(&mut input)?;
     let mut state = State {
@@ -188,6 +208,14 @@ fn decode_state(mut input: &[u8]) -> Result<State, Error> {
         crate::validate_policy(&key, &value)?;
         previous = Some(key.clone());
         state.policy.insert(key, value);
+    }
+
+    if with_checkpoint {
+        state.last_checkpoint = match take_byte(&mut input)? {
+            0 => None,
+            1 => Some(take_signature(&mut input)?),
+            _ => return Err(Error::CorruptSnapshot("checkpoint flag is not 0 or 1")),
+        };
     }
 
     if !input.is_empty() {
@@ -254,4 +282,13 @@ fn take_id(input: &mut &[u8]) -> Result<Id128, Error> {
     let (bytes, rest) = input.split_at(16);
     *input = rest;
     Ok(Id128::from_bytes(bytes.try_into().expect("16 bytes")))
+}
+
+fn take_signature(input: &mut &[u8]) -> Result<[u8; 64], Error> {
+    if input.len() < 64 {
+        return Err(Error::CorruptSnapshot("snapshot ended early"));
+    }
+    let (bytes, rest) = input.split_at(64);
+    *input = rest;
+    Ok(bytes.try_into().expect("64 bytes"))
 }

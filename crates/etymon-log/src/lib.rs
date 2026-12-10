@@ -10,7 +10,7 @@ mod snapshot;
 mod state;
 mod store;
 
-pub use entry::{Entry, Operation};
+pub use entry::{Entry, Operation, Signature};
 pub use id::{ChangeId, EntryId, Id128};
 pub use openraft::BasicNode;
 pub use raft::{MemoryNetwork, RaftCommand, RaftError, RaftNode, RaftResponse, RaftTls};
@@ -85,6 +85,9 @@ pub enum Error {
     /// An operation line could not be parsed.
     #[error("malformed operation: {0}")]
     MalformedOperation(String),
+    /// A signature is not exactly 128 hex characters.
+    #[error("malformed signature {0:?}")]
+    MalformedSignature(String),
     /// An operation name is not understood.
     #[error("unknown operation {0}")]
     UnknownOperation(String),
@@ -122,6 +125,20 @@ pub enum Error {
         previous: u64,
         /// Epoch of the entry.
         found: u64,
+    },
+    /// A checkpoint does not attest the entry immediately before it.
+    #[error("audit checkpoint attests sequence {found}, expected {expected}")]
+    AuditSequence {
+        /// Sequence immediately before the checkpoint entry.
+        expected: u64,
+        /// Sequence the checkpoint names.
+        found: u64,
+    },
+    /// A checkpoint does not link to the previous one.
+    #[error("audit checkpoint at sequence {sequence} does not link to the previous checkpoint")]
+    AuditChain {
+        /// Sequence of the checkpoint entry.
+        sequence: u64,
     },
     /// A change was created twice.
     #[error("change {0} already exists")]

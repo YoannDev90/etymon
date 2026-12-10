@@ -5,6 +5,28 @@ use etymon_core::oid::Oid;
 
 use crate::{ChangeId, EntryId, Error, validate_ref_name};
 
+/// A 64-byte Ed25519 signature, hex encoded on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signature(pub [u8; 64]);
+
+impl Signature {
+    /// The all-zero signature, the link before the first checkpoint.
+    pub const ZERO: Self = Self([0; 64]);
+
+    /// Returns the 128-character lowercase hex encoding.
+    #[must_use]
+    pub fn to_hex(self) -> String {
+        hex_encode(&self.0)
+    }
+
+    /// Parses exactly 128 hex characters.
+    pub fn from_hex(text: &str) -> Result<Self, Error> {
+        hex_decode(text)
+            .map(Self)
+            .ok_or_else(|| Error::MalformedSignature(text.to_string()))
+    }
+}
+
 /// One operation carried by a log entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -38,6 +60,19 @@ pub enum Operation {
         /// Policy value.
         value: String,
     },
+    /// A signed checkpoint over the state before this entry.
+    AuditCheckpoint {
+        /// Sequence of the state the checkpoint attests.
+        sequence: u64,
+        /// Canonical state hash at that sequence.
+        state: Oid,
+        /// Ed25519 public key that signed the checkpoint.
+        key: [u8; 32],
+        /// Previous checkpoint's signature, zero for the first.
+        previous: Signature,
+        /// Ed25519 signature over the checkpoint message.
+        signature: Signature,
+    },
 }
 
 impl Operation {
@@ -66,6 +101,18 @@ impl Operation {
             Operation::PolicySet { key, value } => {
                 format!("op: policy.set key={key} value={value}")
             }
+            Operation::AuditCheckpoint {
+                sequence,
+                state,
+                key,
+                previous,
+                signature,
+            } => format!(
+                "op: audit.checkpoint sequence={sequence} state={state} key={} previous={} signature={}",
+                hex_encode(key),
+                previous.to_hex(),
+                signature.to_hex()
+            ),
         }
     }
 
@@ -110,6 +157,28 @@ impl Operation {
                 Ok(Operation::PolicySet {
                     key: values[0].to_string(),
                     value: values[1].to_string(),
+                })
+            }
+            "audit.checkpoint" => {
+                let values = expect(
+                    &fields,
+                    &["sequence", "state", "key", "previous", "signature"],
+                    line,
+                )?;
+                let sequence = values[0]
+                    .parse::<u64>()
+                    .map_err(|_| Error::MalformedOperation(line.to_string()))?;
+                let state = Oid::from_hex(values[1])?;
+                let key: [u8; 32] = hex_decode(values[2])
+                    .ok_or_else(|| Error::MalformedOperation(line.to_string()))?;
+                let previous = Signature::from_hex(values[3])?;
+                let signature = Signature::from_hex(values[4])?;
+                Ok(Operation::AuditCheckpoint {
+                    sequence,
+                    state,
+                    key,
+                    previous,
+                    signature,
                 })
             }
             other => Err(Error::UnknownOperation(other.to_string())),
@@ -249,4 +318,33 @@ fn parse_u64(block: &HeaderBlock, key: &'static str) -> Result<u64, Error> {
         .ok_or(Error::MissingField(key))?
         .parse::<u64>()
         .map_err(|_| Error::MissingField(key))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn hex_decode<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (index, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        out[index] = (hex_digit(pair[0])? << 4) | hex_digit(pair[1])?;
+    }
+    Some(out)
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }

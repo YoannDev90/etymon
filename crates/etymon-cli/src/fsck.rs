@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use etymon_core::object::{Object, ObjectType};
@@ -16,25 +17,47 @@ use crate::discover;
 use crate::json;
 
 /// Checks every object, ref and change, and reports objects no root reaches.
-pub fn run(limit: usize, json_output: bool) -> Result<()> {
+pub fn run(limit: usize, audit_key: &[PathBuf], json_output: bool) -> Result<()> {
     let repo = discover()?;
-    run_in(&repo, limit, json_output)
+    run_in(&repo, limit, audit_key, json_output)
 }
 
 /// Runs the same check against an already opened repository.
-pub fn run_in(repo: &Repo, limit: usize, json_output: bool) -> Result<()> {
-    check(repo, limit, json_output, false)
+pub fn run_in(repo: &Repo, limit: usize, audit_key: &[PathBuf], json_output: bool) -> Result<()> {
+    check(repo, limit, audit_key, json_output, false)
 }
 
 /// Runs the check without reporting success, for a caller that only needs to
 /// know whether the repository is intact.
 pub fn verify_in(repo: &Repo, limit: usize) -> Result<()> {
-    check(repo, limit, false, true)
+    check(repo, limit, &[], false, true)
 }
 
-fn check(repo: &Repo, limit: usize, json_output: bool, quiet: bool) -> Result<()> {
+fn check(
+    repo: &Repo,
+    limit: usize,
+    audit_key: &[PathBuf],
+    json_output: bool,
+    quiet: bool,
+) -> Result<()> {
     let log = Log::open(repo.log_dir())?;
     let mut errors = Vec::new();
+    if !audit_key.is_empty() {
+        let mut trusted = Vec::with_capacity(audit_key.len());
+        for path in audit_key {
+            trusted.push(
+                etymon_audit::read_public_key(path)
+                    .with_context(|| format!("read audit key {}", path.display()))?,
+            );
+        }
+        match etymon_audit::verify(&log, &trusted) {
+            Ok(report) if report.checkpoints == 0 && report.errors.is_empty() => {
+                errors.push("audit: no checkpoints in the retained log".to_string());
+            }
+            Ok(report) => errors.extend(report.errors),
+            Err(error) => errors.push(format!("audit: {error}")),
+        }
+    }
     let objects = load_objects(repo, &mut errors)?;
 
     let mut edges = BTreeMap::new();

@@ -1,5 +1,6 @@
 //! The `etymon` command line.
 
+mod audit;
 mod backup;
 mod cas;
 mod fsck;
@@ -62,6 +63,29 @@ pub enum GcAction {
         /// Epoch operation.
         #[command(subcommand)]
         action: EpochAction,
+    },
+}
+
+/// What to do with the signed audit trail.
+#[derive(Subcommand)]
+pub enum AuditAction {
+    /// Write an Ed25519 secret key and its public key.
+    Keygen {
+        /// Secret key file; defaults to .etymon/audit.key.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Append a signed checkpoint for the current state.
+    Checkpoint {
+        /// Secret key file; defaults to ETYMON_AUDIT_KEY or .etymon/audit.key.
+        #[arg(long)]
+        key: Option<PathBuf>,
+    },
+    /// Verify every checkpoint in the retained log.
+    Verify {
+        /// Public key file; repeatable for rotation. Defaults to .etymon/audit.pub.
+        #[arg(long = "key")]
+        key: Vec<PathBuf>,
     },
 }
 
@@ -680,11 +704,20 @@ enum Command {
         /// Newer revision.
         new: String,
     },
+    /// Sign a checkpoint, or verify the signed audit trail.
+    Audit {
+        /// Audit operation.
+        #[command(subcommand)]
+        action: AuditAction,
+    },
     /// Verify every object, ref and change, and report unreachable objects.
     Fsck {
         /// Maximum number of dangling objects to report; zero means no limit.
         #[arg(long, default_value_t = 0)]
         limit: usize,
+        /// Public audit key to verify signed checkpoints; repeatable.
+        #[arg(long = "audit-key")]
+        audit_key: Vec<PathBuf>,
     },
     /// Back up the durable repository state into a verified directory.
     Backup {
@@ -927,7 +960,8 @@ fn run_json(command: Command) -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev, true),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, true),
         Command::AffectedTests { old, new } => semantic::affected_tests(&old, &new, true),
-        Command::Fsck { limit } => fsck::run(limit, true),
+        Command::Audit { action } => audit::run(action, true),
+        Command::Fsck { limit, audit_key } => fsck::run(limit, &audit_key, true),
         Command::Backup {
             target,
             stop_daemon,
@@ -1215,7 +1249,8 @@ fn run_human(command: Command) -> Result<()> {
         Command::Callers { name, rev } => semantic::callers(&name, &rev, false),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, false),
         Command::AffectedTests { old, new } => semantic::affected_tests(&old, &new, false),
-        Command::Fsck { limit } => fsck::run(limit, false),
+        Command::Audit { action } => audit::run(action, false),
+        Command::Fsck { limit, audit_key } => fsck::run(limit, &audit_key, false),
         Command::Backup {
             target,
             stop_daemon,

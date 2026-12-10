@@ -4,6 +4,22 @@ All notable changes are recorded here. The format follows Keep a Changelog, and
 the project uses semantic versioning for the command-line tools; the repository
 header keeps its own major format version.
 
+## [Unreleased]
+
+### Added
+
+- Signed audit trail: `etymon audit keygen`, `audit checkpoint` and `audit
+  verify`, plus `fsck --audit-key`. A checkpoint is an ordinary `entry: 2` log
+  entry carrying `op: audit.checkpoint`; it signs the state hash at the sequence
+  before it, and the next checkpoint's state hash binds the previous signature,
+  so a writer who rebuilds the entry chain still fails verification. Version 3
+  snapshots carry the last signature across compaction.
+- `ETYMON_AUDIT_CHECKPOINT_ENTRIES` and `ETYMON_AUDIT_KEY` make the daemon and
+  the offline append path write checkpoints automatically; `etymon snapshot`
+  forces one before compaction.
+- `audit verify` and `fsck --audit-key` fail when the retained log holds no
+  checkpoint, rather than reporting an empty trail as verified.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

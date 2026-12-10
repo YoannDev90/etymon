@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 
 use etymon_core::oid::Oid;
-use etymon_log::{Entry, Error, Id128, Log, Operation, Snapshot, State};
+use etymon_log::{Entry, Error, Id128, Log, Operation, Signature, Snapshot, State};
 
 fn oid(byte: u8) -> Oid {
     Oid::from_bytes([byte; 32])
@@ -99,6 +99,13 @@ fn operations_round_trip() {
         Operation::PolicySet {
             key: "scope.read".to_string(),
             value: "reader".to_string(),
+        },
+        Operation::AuditCheckpoint {
+            sequence: 4,
+            state: oid(6),
+            key: [0x11; 32],
+            previous: Signature([0x22; 64]),
+            signature: Signature([0x33; 64]),
         },
     ] {
         let line = operation.encode();
@@ -770,6 +777,122 @@ fn the_state_hash_is_stable() {
         .collect();
     assert_eq!(
         hex,
-        "7ac6d1be8f391f92775c04186fc44ff337004761515e5207fbfc043d4c912061"
+        "a88bb63e0ababaa9681c526889d825245c38f99dcd92eb146177c128054ec01e"
     );
+}
+
+fn checkpoint(attested: u64, state: Oid, previous: [u8; 64], signature: [u8; 64]) -> Operation {
+    Operation::AuditCheckpoint {
+        sequence: attested,
+        state,
+        key: [0x11; 32],
+        previous: Signature(previous),
+        signature: Signature(signature),
+    }
+}
+
+#[test]
+fn checkpoints_link_to_the_previous_signature() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    log.append(entry(
+        1,
+        vec![ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+    ))
+    .expect("append");
+    log.append(entry(2, vec![checkpoint(1, oid(2), [0; 64], [0xAA; 64])]))
+        .expect("checkpoint");
+    assert_eq!(log.state().last_checkpoint, Some([0xAA; 64]));
+    log.append(entry(
+        3,
+        vec![ref_update("refs/heads/main", oid(1), oid(2))],
+    ))
+    .expect("append");
+    log.append(entry(
+        4,
+        vec![checkpoint(3, oid(3), [0xAA; 64], [0xBB; 64])],
+    ))
+    .expect("checkpoint");
+
+    let reopened = Log::open(dir.path()).expect("reopen");
+    assert_eq!(reopened.state().last_checkpoint, Some([0xBB; 64]));
+}
+
+#[test]
+fn a_checkpoint_must_attest_the_entry_before_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    log.append(entry(
+        1,
+        vec![ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+    ))
+    .expect("append");
+    let error = log
+        .append(entry(2, vec![checkpoint(0, oid(2), [0; 64], [0xAA; 64])]))
+        .expect_err("a checkpoint attesting the wrong sequence");
+    assert!(matches!(
+        error,
+        Error::AuditSequence {
+            expected: 1,
+            found: 0
+        }
+    ));
+}
+
+#[test]
+fn a_checkpoint_must_link_to_the_previous_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut log = Log::open(dir.path()).expect("open");
+    log.append(entry(
+        1,
+        vec![ref_update("refs/heads/main", Oid::ZERO, oid(1))],
+    ))
+    .expect("append");
+    log.append(entry(2, vec![checkpoint(1, oid(2), [0; 64], [0xAA; 64])]))
+        .expect("checkpoint");
+    log.append(entry(
+        3,
+        vec![ref_update("refs/heads/main", oid(1), oid(2))],
+    ))
+    .expect("append");
+    let error = log
+        .append(entry(4, vec![checkpoint(3, oid(3), [0; 64], [0xBB; 64])]))
+        .expect_err("a checkpoint that forgets the previous signature");
+    assert!(matches!(error, Error::AuditChain { sequence: 4 }));
+}
+
+#[test]
+fn a_snapshot_carries_the_last_signature() {
+    let state = State {
+        sequence: 12,
+        epoch: 2,
+        last_checkpoint: Some([0xAB; 64]),
+        ..State::default()
+    };
+    let snapshot = Snapshot {
+        state,
+        last: Some(oid(9)),
+    };
+    let bytes = snapshot.encode();
+    assert_eq!(bytes[b"etymon-snapshot".len()], 3);
+    assert_eq!(Snapshot::decode(&bytes).expect("decode"), snapshot);
+}
+
+#[test]
+fn a_snapshot_without_a_checkpoint_keeps_its_version() {
+    let with_anchor = Snapshot {
+        state: State::default(),
+        last: Some(oid(1)),
+    };
+    let bytes = with_anchor.encode();
+    assert_eq!(bytes[b"etymon-snapshot".len()], 2);
+    assert_eq!(Snapshot::decode(&bytes).expect("decode"), with_anchor);
+
+    let without_anchor = Snapshot {
+        state: State::default(),
+        last: None,
+    };
+    let bytes = without_anchor.encode();
+    assert_eq!(bytes[b"etymon-snapshot".len()], 1);
+    assert_eq!(Snapshot::decode(&bytes).expect("decode"), without_anchor);
 }

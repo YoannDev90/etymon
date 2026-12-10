@@ -585,6 +585,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "etymon-audit"
+version = "0.4.0"
+dependencies = [
+ "ed25519-dalek",
+ "etymon-core",
+ "etymon-log",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "etymon-auth"
 version = "0.4.0"
 dependencies = [
@@ -617,6 +628,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "ed25519-dalek",
+ "etymon-audit",
  "etymon-auth",
  "etymon-cas",
  "etymon-client",
@@ -674,6 +686,7 @@ dependencies = [
 name = "etymon-daemon"
 version = "0.4.0"
 dependencies = [
+ "etymon-audit",
  "etymon-auth",
  "etymon-core",
  "etymon-lease",

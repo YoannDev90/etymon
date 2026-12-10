@@ -24,6 +24,9 @@ pub struct Log {
     snapshot: PathBuf,
     entries: Vec<Entry>,
     state: State,
+    /// State the retained entries start from: the snapshot's state, or the
+    /// default when there is no snapshot.
+    base: State,
     /// Hash of the last entry, the link the next entry will carry. `None` when the
     /// log starts at a version 1 snapshot, which has no anchor.
     head: Option<Oid>,
@@ -50,6 +53,7 @@ impl Log {
         };
         let mut segment = find_segment(dir)?
             .unwrap_or_else(|| segment_path(dir, state.sequence.saturating_add(1)));
+        let base = state.clone();
 
         let (entries, state) = match fs::read(&segment) {
             Ok(bytes) => {
@@ -87,6 +91,7 @@ impl Log {
             snapshot,
             entries,
             state,
+            base,
             head,
             writer: None,
         })
@@ -130,6 +135,7 @@ impl Log {
         mut head: Option<Oid>,
         payloads: Vec<&[u8]>,
     ) -> Result<Self, Error> {
+        let base = state.clone();
         let entries = apply_payloads(payloads, &mut state, &mut head)?;
         if entries.is_empty() && state.sequence > 0 {
             let next = segment_path(dir, state.sequence.saturating_add(1));
@@ -145,6 +151,7 @@ impl Log {
             snapshot,
             entries,
             state,
+            base,
             head,
             writer: None,
         })
@@ -198,6 +205,12 @@ impl Log {
         &self.state
     }
 
+    /// Returns the state the retained entries start from.
+    #[must_use]
+    pub fn base_state(&self) -> &State {
+        &self.base
+    }
+
     /// Captures the state at the current sequence, for a snapshot plus tail.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
@@ -246,6 +259,7 @@ impl Log {
             head = Some(entry.hash()?);
         }
         self.state = state;
+        self.base = snapshot.state.clone();
         self.head = head;
         self.rewrite_segment(&tail)?;
         self.entries = tail;

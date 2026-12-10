@@ -408,6 +408,7 @@ fn append_updates(log: &mut Log, updates: Vec<(String, Oid, Oid)>, via_daemon: b
         remote::append(log, entry)
     } else {
         log.append_exclusive(entry)?;
+        crate::audit::maybe_checkpoint(log)?;
         Ok(())
     }
 }

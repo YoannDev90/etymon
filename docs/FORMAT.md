@@ -416,7 +416,8 @@ exact bytes as hex, and the resulting oid.
 The vectors cover, at least: the empty blob, a small blob, the empty tree, a tree
 with mixed modes and a nested entry, a root commit, a merge commit with two
 parents, a commit carrying an unknown header, a signed commit with a multi-line
-`gpgsig`, and a log entry with two operations.
+`gpgsig`, a log entry with two operations, and a log entry carrying an audit
+checkpoint.
 
 ## 11. Compatibility rules
 
@@ -476,7 +477,7 @@ The format makes these v3 scope choices:
 ## 13. State snapshots
 
 A snapshot is a bootstrap aid, not a log entry. Its body is canonical binary:
-magic `etymon-snapshot`, version `1` or `2`, then the state at a sequence number. The
+magic `etymon-snapshot`, version `1`, `2` or `3`, then the state at a sequence number. The
 state carries the sequence, the leader epoch, every ref (including
 `refs/etymon/gc/*`), every change with its base, sealed commit and creator, and
 every policy value, each in sorted order. Counts and lengths are unsigned
@@ -492,6 +493,11 @@ is the zero oid when the snapshot covers no entry. Version 1 has no anchor, and 
 reader that finds one cannot verify the first entry after it; that entry is
 therefore written without a link (see 14) and the chain resumes with the next.
 
+Version 3 adds `last_checkpoint` to the state: one presence byte, and when it is
+`1`, the 64-byte Ed25519 signature of the most recent `audit.checkpoint`. It is
+covered by the state hash. Versions 1 and 2 have no checkpoint and decode with
+none; a version 3 snapshot is written as soon as the state carries a checkpoint.
+
 A snapshot plus the log entries after its sequence must replay to exactly the
 state of the full log; the state hash is the comparison. The snapshot is written
 before the covered prefix is removed, and the tail is kept until the snapshot is
@@ -506,7 +512,9 @@ operation grammar. Version 2 adds exactly one header field, `previous`: the
 characters. The zero oid means the entry is the first of the log. A reader accepts
 only the versions it knows and refuses the rest, never partially applying them.
 Operations are versioned by name: `op: change.created`, `op: change.sealed`,
-`op: ref.updated` and `op: policy.set` are the version 1 set.
+`op: ref.updated` and `op: policy.set` are the version 1 set. `op:
+audit.checkpoint` was added in 0.5.0; it is a new operation name, so the entry
+version stays 2 and a 0.4.x reader refuses it.
 
 - `previous` is derived by the writer from the head of the log, exactly like
   `sequence`: a client never chooses it, and a value a client sends is replaced.
@@ -520,6 +528,18 @@ Operations are versioned by name: `op: change.created`, `op: change.sealed`,
   the entry before it, and refuses the log at the sequence where it breaks. An
   entry is hashed over its canonical bytes, so a link covers the entry's id, actor,
   epoch, sequence, time and operations together.
+- `op: audit.checkpoint sequence=<n> state=<hex> key=<hex> previous=<hex>
+  signature=<hex>` attests the state immediately before its own entry.
+  `sequence` is the attested state's sequence and must be one less than the
+  entry's own. `state` is the 32-byte `State::hash` at that sequence, `key` is
+  the 32-byte Ed25519 public key, `previous` is the previous checkpoint's
+  64-byte signature (all zero for the first), and `signature` is Ed25519 over
+  `etymon.audit.checkpoint.v1 || sequence_le || state || previous`. Applying the
+  operation changes only the state's `last_checkpoint`; it never changes a ref,
+  a change, an attribution or a policy value. A checkpoint whose `previous` is
+  not the state's current `last_checkpoint`, or whose `sequence` is not one less
+  than the entry's, is refused. `State::hash` covers `last_checkpoint`, so the
+  next checkpoint's state hash binds the previous signature.
 
 - An operation has exactly the fields its table row lists. A missing field, an
   extra field or a repeated field is malformed, not an optional extension.
@@ -546,3 +566,8 @@ Operations are versioned by name: `op: change.created`, `op: change.sealed`,
 objects, not log entries, and `etymon backup` does not copy them. A hook is an
 executable file under `.etymon/hooks/<name>`; its presence and its execute bit
 decide whether it runs, and nothing about it is encoded anywhere.
+
+`.etymon/audit.key` is the operator's Ed25519 secret, local metadata: it is
+never backed up, exported or fsck'd. `.etymon/audit.pub` is its public half, 32
+raw bytes. A verifier should be given the public key from outside the
+repository, because anyone who can write `.etymon` can replace both files.

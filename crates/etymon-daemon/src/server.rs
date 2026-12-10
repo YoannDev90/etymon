@@ -28,6 +28,12 @@ use crate::limit::RateLimiter;
 use crate::peer;
 use crate::watch::{Watcher, Watches};
 
+/// The operator key and cadence for automatic audit checkpoints.
+struct AuditConfig {
+    key: etymon_audit::Keypair,
+    every: u64,
+}
+
 /// A repository held by one writer.
 pub struct Daemon {
     log: RaftNode,
@@ -37,6 +43,7 @@ pub struct Daemon {
     workspaces: Watches,
     index: PathBuf,
     policy: Policy,
+    audit: Option<AuditConfig>,
     rate: RateLimiter,
     max_frame: usize,
     stopping: bool,
@@ -182,6 +189,7 @@ impl Daemon {
             workspaces: Watches::new(),
             index: repo.index_path(),
             policy,
+            audit: audit_config()?,
             rate: RateLimiter::from_env()?,
             max_frame: frame_limit()?,
             stopping: false,
@@ -387,6 +395,9 @@ impl Daemon {
                 if !principal.is_admin() {
                     return denied();
                 }
+                if let Err(error) = self.checkpoint(true) {
+                    return Response::Error(error.to_string());
+                }
                 match self.log.snapshot() {
                     Ok(sequence) => Response::Snapshot { sequence },
                     Err(error) => Response::Error(error.to_string()),
@@ -463,6 +474,9 @@ impl Daemon {
             Err(error) => return Response::Error(error.to_string()),
         };
         if self.log.contains(entry.id) {
+            if let Err(error) = self.checkpoint(false) {
+                return Response::Error(error.to_string());
+            }
             return Response::Appended;
         }
         entry.actor = principal.id().to_string();
@@ -482,9 +496,43 @@ impl Daemon {
         }
 
         match self.log.append(entry) {
-            Ok(()) => Response::Appended,
+            Ok(()) => {
+                if let Err(error) = self.checkpoint(false) {
+                    return Response::Error(error.to_string());
+                }
+                Response::Appended
+            }
             Err(error) => Response::Error(error.to_string()),
         }
+    }
+
+    /// Appends a checkpoint when the cadence reaches the current sequence.
+    ///
+    /// `force` is used by `Snapshot`, so a compaction always carries the last
+    /// signature into the snapshot.
+    fn checkpoint(&self, force: bool) -> Result<(), Error> {
+        let Some(config) = &self.audit else {
+            return Ok(());
+        };
+        let state = self.log.state();
+        if state.sequence == 0 {
+            return Ok(());
+        }
+        if !force && !state.sequence.is_multiple_of(config.every) {
+            return Ok(());
+        }
+        let last_is_checkpoint = self.log.last_entry().is_some_and(|entry| {
+            entry
+                .operations
+                .iter()
+                .any(|operation| matches!(operation, Operation::AuditCheckpoint { .. }))
+        });
+        if last_is_checkpoint {
+            return Ok(());
+        }
+        self.log
+            .append(etymon_audit::checkpoint_entry(&state, &config.key))?;
+        Ok(())
     }
 
     /// Returns the watcher for the tree `root` names, if it has one.
@@ -689,6 +737,21 @@ fn may_write(principal: &Principal) -> bool {
     principal.has(Scope::Append) || principal.is_admin()
 }
 
+fn audit_config() -> Result<Option<AuditConfig>, Error> {
+    let Some(every) = etymon_audit::cadence_from_env()? else {
+        return Ok(None);
+    };
+    let path = std::env::var(etymon_audit::KEY_ENV).map_err(|_| {
+        Error::Audit(etymon_audit::Error::Key(format!(
+            "{} is set but {} is not",
+            etymon_audit::CADENCE_ENV,
+            etymon_audit::KEY_ENV
+        )))
+    })?;
+    let key = etymon_audit::Keypair::from_secret_file(Path::new(&path))?;
+    Ok(Some(AuditConfig { key, every }))
+}
+
 fn frame_limit() -> Result<usize, Error> {
     match std::env::var(etymon_transport::frame::LIMIT_ENV) {
         Ok(value) => parse_frame_limit(&value),
@@ -714,12 +777,55 @@ fn now_seconds() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_frame_limit;
+    use super::{AuditConfig, Daemon, parse_frame_limit};
+    use etymon_auth::Principal;
+    use etymon_core::oid::Oid;
+    use etymon_log::{Entry, EntryId, Log, Operation};
+    use etymon_repo::Repo;
+    use etymon_transport::Response;
 
     #[test]
     fn a_frame_limit_must_be_a_number() {
         assert_eq!(parse_frame_limit("1048576").expect("limit"), 1_048_576);
         assert!(parse_frame_limit("many").is_err());
         assert!(parse_frame_limit("").is_err());
+    }
+
+    #[test]
+    fn a_cadence_appends_a_checkpoint_after_the_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = Repo::init(dir.path()).expect("init");
+        let mut daemon = Daemon::open(&repo).expect("open");
+        daemon.audit = Some(AuditConfig {
+            key: etymon_audit::Keypair::from_secret(&[9; 32]),
+            every: 1,
+        });
+        let entry = Entry {
+            previous: None,
+            id: EntryId::from_bytes([1; 16]),
+            actor: "agent".into(),
+            epoch: 1,
+            sequence: 1,
+            time: 0,
+            operations: vec![Operation::RefUpdated {
+                name: "refs/heads/main".to_string(),
+                old: Oid::ZERO,
+                new: Oid::from_bytes([2; 32]),
+            }],
+        };
+        let response = daemon.append(None, &entry.encode().expect("encode"), &Principal::local(0));
+        assert!(matches!(response, Response::Appended));
+
+        let log = Log::open(repo.log_dir()).expect("open log");
+        let checkpoints = log
+            .entries()
+            .iter()
+            .flat_map(|entry| &entry.operations)
+            .filter(|operation| matches!(operation, Operation::AuditCheckpoint { .. }))
+            .count();
+        assert_eq!(checkpoints, 1);
+        let key = etymon_audit::Keypair::from_secret(&[9; 32]);
+        let report = etymon_audit::verify(&log, &[key.public_key()]).expect("verify");
+        assert!(report.ok(), "{:?}", report.errors);
     }
 }

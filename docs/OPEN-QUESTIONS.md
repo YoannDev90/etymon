@@ -441,37 +441,45 @@ Three options, from cheapest to strongest:
       recompute every later entry. It does not stop the writer itself, who can
       rebuild the whole chain; it does make silent edits expensive and leaves a
       hole in the middle that a checkpoint can name.
-- [ ] **Sign checkpoints.** Every `N` entries (and on every snapshot), the
-      daemon signs `(sequence, state_hash)` with an operator key and appends the
-      signature as an ordinary entry. `fsck --audit-key <file>` verifies every
-      checkpoint and every entry between two checkpoints. Cost: key generation
-      and distribution, one signature per checkpoint, and a rotation entry that
-      is itself signed by the old key.
+- [x] **Sign checkpoints.** Every `N` entries (and on every snapshot), the
+      daemon signs `(sequence, state_hash)` with an operator key and appends
+      `op: audit.checkpoint` as an ordinary entry. The next checkpoint's state
+      hash binds the previous signature, so a writer who rebuilds the entry
+      chain still fails, and a version 3 snapshot carries the last signature
+      across compaction. `etymon audit keygen|checkpoint|verify` and `fsck
+      --audit-key <file>` are the client side. Rotation uses a trust set of
+      public keys rather than a rotation entry, so a verifier is given every key
+      that signed the range. `docs/AUDIT.md` is the reference.
 - [ ] **Sign every entry.** The daemon signs each entry's canonical bytes. This
       is the strongest and the most expensive: one signature per write, a key
       per principal if entries must be non-repudiable by their author, and the
       public keys must reach every reader before it can verify.
 
-Recommendation: chain first, checkpoints second. The chain is a format change
-and nothing else, and it is what makes a checkpoint meaningful; per-entry
-signatures can be added later as a new entry version without touching the
-chain.
+Recommendation: chain first, checkpoints second. Both are implemented; per-entry
+signatures remain the strongest option and can be added later as a new entry
+version without touching the chain.
 
 Open sub-questions:
 
-- Which principal signs in a cluster: only the leader, or every node
-  countersigning what it applied? The leader is simpler and matches the one
-  writer; countersignatures would record a follower's agreement but multiply
-  the key material.
-- Where the public key lives: `.etymon/audit.pub` next to the header is easy and
-  is also what an attacker with write access can replace, so verification needs
-  a key supplied from outside the repository (`--audit-key`).
-- Whether GC deletion is audited. Objects are content-addressed and the chain
-  covers the refs that name them, but a collection that removes an object is
-  currently only a log entry with no signature.
-- Whether the actor stays in the entry forever. A signed trail makes the actor
-  non-repudiable and permanent, which is a privacy cost that needs a stated
-  retention rule before the signatures land.
+- [x] Which principal signs in a cluster: only the leader, or every node
+      countersigning what it applied? The leader signs. The daemon is the one
+      writer, the checkpoint is a committed Raft command like any other entry,
+      and a follower applies it without countersigning, so the key material
+      stays one key.
+- [x] Where the public key lives: `.etymon/audit.pub` next to the header is easy
+      and is also what an attacker with write access can replace, so `audit
+      verify --key` and `fsck --audit-key` take a key from outside the
+      repository. The local file is a convenience, not a trust anchor.
+- [ ] Whether GC deletion is audited. A collection is a log entry; a checkpoint
+      written after it attests the post-GC state, but the collection itself is
+      not signed and an object removed before the next checkpoint is not named.
+- [ ] Whether the head is authenticated. An entry appended after the last
+      checkpoint is invisible to verification until the next checkpoint, so the
+      cadence is the exposure window. Signing the head on every write is the
+      per-entry option.
+- [ ] Whether the actor stays in the entry forever. A signed trail makes the
+      actor non-repudiable and permanent, which is a privacy cost that needs a
+      stated retention rule before the signatures land.
 
 ## Known tensions in the current plan
 

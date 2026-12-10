@@ -5050,3 +5050,119 @@ fn push_refuses_history_it_has_not_fetched_and_then_accepts_it() {
     assert!(run(&target, &["push"]).status.success());
     server.shutdown();
 }
+
+#[test]
+fn audit_signs_and_verifies_the_log() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let keygen = run(root, &["audit", "keygen"]);
+    assert!(
+        keygen.status.success(),
+        "{}",
+        String::from_utf8_lossy(&keygen.stderr)
+    );
+    let checkpoint = run(root, &["audit", "checkpoint"]);
+    assert!(
+        checkpoint.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkpoint.stderr)
+    );
+    let verify = run(root, &["audit", "verify"]);
+    assert!(
+        verify.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    assert!(stdout(&verify).contains("1 checkpoint"));
+
+    let json = run(root, &["audit", "verify", "--json"]);
+    assert!(json.status.success());
+    let value = json_stdout(&json);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["checkpoints"], 1);
+
+    let fsck = run(root, &["fsck", "--audit-key", ".etymon/audit.pub"]);
+    assert!(
+        fsck.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fsck.stderr)
+    );
+
+    let other = tempfile::tempdir().expect("tempdir");
+    let other_key = other.path().join("other.key");
+    assert!(
+        run(
+            root,
+            &[
+                "audit",
+                "keygen",
+                "--out",
+                other_key.to_str().expect("path")
+            ]
+        )
+        .status
+        .success()
+    );
+    let public = other.path().join("other.pub");
+    let refused = run(
+        root,
+        &["audit", "verify", "--key", public.to_str().expect("path")],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("unknown key"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}
+
+#[test]
+fn audit_verify_refuses_an_empty_trail() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    assert!(run(root, &["audit", "keygen"]).status.success());
+
+    let verify = run(root, &["audit", "verify"]);
+    assert!(!verify.status.success());
+    assert!(
+        String::from_utf8_lossy(&verify.stderr).contains("no checkpoints"),
+        "{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn a_cadence_appends_a_checkpoint_after_a_local_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    assert!(run(root, &["audit", "keygen"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+
+    let commit = run_env(
+        root,
+        &["commit", "-m", "one"],
+        &[
+            ("ETYMON_AUDIT_CHECKPOINT_ENTRIES", "1"),
+            ("ETYMON_AUDIT_KEY", ".etymon/audit.key"),
+        ],
+    );
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+
+    let verify = run(root, &["audit", "verify"]);
+    assert!(
+        verify.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    assert!(stdout(&verify).contains("1 checkpoint"));
+}

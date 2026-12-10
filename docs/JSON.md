@@ -248,6 +248,36 @@ key:
 `kind` is `aborting` or `advisory`; `disabled` says whether `ETYMON_NO_HOOKS` is
 set. `etymon hook run` prints the hook's own output, not an envelope.
 
+### `audit`
+
+`keygen`:
+
+```json
+{"secret_key": ".etymon/audit.key", "public_key": "<hex>",
+ "public_key_file": ".etymon/audit.pub"}
+```
+
+`checkpoint`:
+
+```json
+{"checkpoint": 12, "entry": 13, "signature": "<hex>", "public_key": "<hex>"}
+```
+
+`checkpoint` is the attested sequence and `entry` is the checkpoint entry's own
+sequence.
+
+`verify`:
+
+```json
+{"checkpoints": 3, "entries": 40, "last_sequence": 39,
+ "last_signature": "<hex>", "errors": []}
+```
+
+`ok` is false when `errors` is non-empty; the process exits unsuccessfully.
+`entries` is the sequence of the last retained entry and `checkpoints` counts
+the verified ones. `last_sequence` and `last_signature` are absent when no
+checkpoint verified.
+
 ### `fsck`
 
 ```json
@@ -256,6 +286,8 @@ set. `etymon hook run` prints the hook's own output, not an envelope.
 ```
 
 `ok` is false when `errors` is non-empty; the process exits unsuccessfully.
+`fsck --audit-key <public key>` also verifies the signed checkpoints and adds
+each failure to `errors`.
 
 ### `gc`
 

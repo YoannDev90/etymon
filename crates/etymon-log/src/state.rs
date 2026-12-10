@@ -33,21 +33,32 @@ pub struct State {
     pub attribution: BTreeMap<ChangeId, String>,
     /// Policy values set by the log.
     pub policy: BTreeMap<String, String>,
+    /// Signature of the most recent audit checkpoint, if any.
+    pub last_checkpoint: Option<[u8; 64]>,
 }
 
 impl State {
     /// Hashes the state canonically, for deterministic replay checks.
     ///
-    /// The hash covers the sequence, the leader epoch, every ref (including GC
-    /// epoch refs), every change, each change's creator and every policy value,
-    /// in their sorted map order. It is not an object id: it names a state, not a
-    /// stored object.
+    /// The hash covers the sequence, the leader epoch, the last audit checkpoint,
+    /// every ref (including GC epoch refs), every change, each change's creator
+    /// and every policy value, in their sorted map order. It is not an object id:
+    /// it names a state, not a stored object.
     #[must_use]
     pub fn hash(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"etymon.state.v1");
         hasher.update(&self.sequence.to_le_bytes());
         hasher.update(&self.epoch.to_le_bytes());
+        match self.last_checkpoint {
+            Some(signature) => {
+                hasher.update(&[1]);
+                hasher.update(&signature);
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
 
         hasher.update(&(self.refs.len() as u64).to_le_bytes());
         for (name, oid) in &self.refs {
@@ -156,6 +167,28 @@ impl State {
                 Operation::PolicySet { key, value } => {
                     crate::validate_policy(key, value)?;
                     self.policy.insert(key.clone(), value.clone());
+                }
+                Operation::AuditCheckpoint {
+                    sequence,
+                    state: _attested,
+                    key: _,
+                    previous,
+                    signature,
+                } => {
+                    let expected = entry.sequence.saturating_sub(1);
+                    if *sequence != expected {
+                        return Err(Error::AuditSequence {
+                            expected,
+                            found: *sequence,
+                        });
+                    }
+                    let known = self.last_checkpoint.unwrap_or([0; 64]);
+                    if previous.0 != known {
+                        return Err(Error::AuditChain {
+                            sequence: entry.sequence,
+                        });
+                    }
+                    self.last_checkpoint = Some(signature.0);
                 }
             }
         }

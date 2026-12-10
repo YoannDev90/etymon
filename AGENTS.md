@@ -156,6 +156,15 @@ authorization, and `etymon gc` roots.
   anchor (`last`); a version 1 one has none, so the first entry after it is written
   unchained. Editing entry N is caught by entry N+1's link, so a log with a single
   entry cannot be checked against itself.
+- `etymon audit` signs checkpoints: `audit keygen` writes `.etymon/audit.key` and
+  `.etymon/audit.pub`, `audit checkpoint` appends `op: audit.checkpoint`
+  attesting the state before the entry, and `audit verify` replays from the
+  snapshot base. `State::hash` covers `last_checkpoint`, version 3 snapshots carry
+  it, and the next checkpoint's state hash binds the previous signature.
+  `ETYMON_AUDIT_CHECKPOINT_ENTRIES`/`ETYMON_AUDIT_KEY` drive automatic
+  checkpoints from the daemon and the offline append path; `etymon snapshot`
+  through the daemon forces one, and `fsck --audit-key` verifies. The key is
+  local metadata, never backed up or exported; `docs/AUDIT.md` is the reference.
 - Leases expire only on the daemon's monotonic clock; a leader change drops every
   token, and a client that loses the daemon backs off and re-acquires. Claims
   overlap at path-component boundaries and produce a deterministic conflict.

@@ -46,6 +46,9 @@ pub enum Error {
     /// The authentication policy could not be loaded.
     #[error(transparent)]
     Auth(#[from] etymon_auth::Error),
+    /// The audit key or cadence is invalid.
+    #[error(transparent)]
+    Audit(#[from] etymon_audit::Error),
     /// TLS could not be configured or completed.
     #[error(transparent)]
     Tls(#[from] rustls::Error),

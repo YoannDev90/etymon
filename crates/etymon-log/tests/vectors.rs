@@ -4,7 +4,7 @@
 //! `tests/vectors/entries.txt`.
 
 use etymon_core::oid::Oid;
-use etymon_log::{Entry, Id128, Operation};
+use etymon_log::{Entry, Id128, Operation, Signature};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -41,10 +41,28 @@ fn entry_vectors_are_stable() {
     }
     .encode()
     .expect("encode");
+    let checkpoint = Entry {
+        previous: Some(Oid::from_bytes([0x05; 32])),
+        id: Id128::from_bytes([0x06; 16]),
+        actor: "audit".into(),
+        epoch: 3,
+        sequence: 43,
+        time: 1_795_000_001,
+        operations: vec![Operation::AuditCheckpoint {
+            sequence: 42,
+            state: Oid::from_bytes([0x07; 32]),
+            key: [0x08; 32],
+            previous: Signature([0x09; 64]),
+            signature: Signature([0x0a; 64]),
+        }],
+    }
+    .encode()
+    .expect("encode");
     let table = format!(
-        "log entry two operations\t{}\nlog entry chained\t{}\n",
+        "log entry two operations\t{}\nlog entry chained\t{}\nlog entry audit checkpoint\t{}\n",
         hex(&bytes),
-        hex(&chained)
+        hex(&chained),
+        hex(&checkpoint)
     );
     print!("BEGIN-VECTORS\n{table}END-VECTORS\n");
 

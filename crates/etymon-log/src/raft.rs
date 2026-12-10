@@ -425,6 +425,17 @@ impl RaftNode {
         self.log.lock().expect("application log").state().clone()
     }
 
+    /// Returns the last entry in the application log.
+    #[must_use]
+    pub fn last_entry(&self) -> Option<Entry> {
+        self.log
+            .lock()
+            .expect("application log")
+            .entries()
+            .last()
+            .cloned()
+    }
+
     /// Returns whether the entry id is already in the application log.
     #[must_use]
     pub fn contains(&self, id: crate::EntryId) -> bool {

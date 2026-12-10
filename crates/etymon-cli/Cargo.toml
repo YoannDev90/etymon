@@ -19,6 +19,7 @@ clap_complete = "4"
 serde_json = { workspace = true }
 libc = { workspace = true }
 blake3 = { workspace = true }
+etymon-audit = { path = "../etymon-audit", version = "0.4.0" }
 etymon-auth = { path = "../etymon-auth", version = "0.4.0" }
 etymon-cas = { path = "../etymon-cas", version = "0.4.0" }
 etymon-client = { path = "../etymon-client", version = "0.4.0" }
