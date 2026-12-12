@@ -189,8 +189,9 @@ module, package or class (`pkg.mod.fn()`, `pkg.Fn()`, `Helper.run()`) is kept as
 qualified candidate; the repository pass replaces the first segment with the
 import path once and resolves the exact target. `self.method()` and
 `this.method()` resolve to the enclosing type when the file declares the method.
-A receiver whose type is not stated (`obj.method()`) is dropped, not guessed. A Go
-file belongs to its directory's package and a Java file to its package, so the
+A receiver whose type is not stated (`obj.method()`) is dropped, not guessed. A
+local declaration that shadows an import is not modeled; the import is trusted. A
+Go file belongs to its directory's package and a Java file to its package, so the
 module is the directory, not the file stem; a JVM source root (`src/main/java`,
 `src/test/java`, and the Kotlin, Scala and Groovy equivalents) is dropped before
 the package path.
