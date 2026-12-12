@@ -141,6 +141,15 @@ A `moved` change has `from` and `to`; a `renamed` change has `path`, `from` and
 `to`; a `shifted` change has `from_path`, `from_name`, `to_path` and
 `similarity`.
 
+With `--noise`, the result also has a `noise` array:
+
+```json
+{"noise": [{"path": "src/format.rs", "kind": "whitespace"}]}
+```
+
+`kind` is `whitespace`, `comments` or `reordered`. `--limit` bounds `changes`
+only.
+
 ### `callers`
 
 ```json

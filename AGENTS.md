@@ -274,6 +274,11 @@ authorization, and `etymon gc` roots.
   other receiver is dropped rather than guessed. Go and Java modules are their
   package directories (a JVM source root is dropped), not file stems, so the
   Python, Go and Java extractors are version 2.
+- `semantic-diff --noise` reports changed files whose only difference is layout,
+  comments or top-level declaration order. `etymon-semantic::noise` hashes leaf
+  tokens with and without comments; reordering compares top-level symbol
+  fingerprints. Added, removed and renamed files and real body edits are not
+  noise, and a permutation inside a function is a modification.
 - Golden vectors are checked in. An encoding change must update them in the same
   commit, and the diff is the review.
 - Raft peers speak TCP. `ETYMON_RAFT_PEERS` (`id@host:port,...`),

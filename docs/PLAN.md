@@ -396,7 +396,9 @@ the project. It is deliberately late.
   after the fact.
 - **Syntactic noise and permutations.** Whitespace, comment-only changes, and
   reordered independent blocks are reported separately from real edits, always
-  visibly and never silently. Both views remain available.
+  visibly and never silently. Both views remain available. `semantic-diff
+  --noise` reports the first three cases; a permutation inside a function is
+  still a modification.
 - **Semantic link graph.** Entities (file, module, function, type) and relations
   (`Defines`, `Calls`, `Imports`, …) with a hard distinction between certain edges
   (resolved by a compiler or type checker) and probable edges (name-based

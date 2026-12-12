@@ -155,6 +155,22 @@ never decides the answer.
 Kind is part of the second key on purpose: `pub mod walk;` and `fn walk` share a
 name, and pairing them would report a declaration as a modification of a function.
 
+## Noise
+
+`etymon semantic-diff --noise` also reports the changed files whose difference is
+not an edit:
+
+- `whitespace`: the token sequence and the comments are identical; only layout
+  moved.
+- `comments`: the token sequence is identical; a comment changed.
+- `reordered`: the same top-level declarations, with the same fingerprints,
+  appear in a different order.
+
+Added, removed and renamed files are never noise, and a file with a real body
+edit is left to the symbol diff. Reordering is detected at the top level only:
+permuting statements inside a function changes its fingerprint and is reported
+as a modification. Without `--noise`, the output is unchanged.
+
 ## Links
 
 A call is recorded when the callee resolves to a symbol declared in the same file:

@@ -1308,6 +1308,67 @@ fn a_function_that_moved_and_changed_is_still_reported_as_moved() {
 }
 
 #[test]
+fn semantic_diff_reports_noise_only_when_asked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/a.rs"), b"pub fn a() -> u8 {\n    1\n}\n").expect("write");
+    fs::write(root.join("src/b.rs"), b"pub fn b() -> u8 {\n    2\n}\n").expect("write");
+    fs::write(
+        root.join("src/c.rs"),
+        b"pub fn first() -> u8 {\n    1\n}\n\npub fn second() -> u8 {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "refactor"]).status.success());
+
+    fs::write(root.join("src/a.rs"), b"pub fn a() -> u8 {\n\n    1\n}\n").expect("write");
+    fs::write(
+        root.join("src/b.rs"),
+        b"// why\npub fn b() -> u8 {\n    2\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/c.rs"),
+        b"pub fn second() -> u8 {\n    2\n}\n\npub fn first() -> u8 {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "noise", "-b", "refactor"])
+            .status
+            .success()
+    );
+
+    let quiet = stdout(&run(root, &["semantic-diff", "main", "refactor"]));
+    assert!(!quiet.contains("noise"), "{quiet}");
+
+    let report = stdout(&run(
+        root,
+        &["semantic-diff", "main", "refactor", "--noise"],
+    ));
+    assert!(report.contains("whitespace"), "{report}");
+    assert!(report.contains("comments"), "{report}");
+    assert!(report.contains("reordered"), "{report}");
+    assert!(report.contains("src/a.rs"), "{report}");
+    assert!(report.contains("src/b.rs"), "{report}");
+    assert!(report.contains("src/c.rs"), "{report}");
+
+    let json = json_stdout(&run(
+        root,
+        &["semantic-diff", "main", "refactor", "--noise", "--json"],
+    ));
+    let noise = json["noise"].as_array().expect("noise");
+    assert_eq!(noise.len(), 3);
+    let kinds: Vec<&str> = noise
+        .iter()
+        .map(|entry| entry["kind"].as_str().expect("kind"))
+        .collect();
+    assert_eq!(kinds, ["whitespace", "comments", "reordered"]);
+}
+
+#[test]
 fn callers_and_impact_walk_the_call_graph() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

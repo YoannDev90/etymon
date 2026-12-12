@@ -562,6 +562,17 @@ impl SemanticExtractor for Extractor {
     }
 }
 
+impl Extractor {
+    /// The tree-sitter grammar this extractor parses with.
+    #[must_use]
+    pub fn grammar(self) -> tree_sitter::Language {
+        match self {
+            Self::Rust(_) => tree_sitter_rust::LANGUAGE.into(),
+            Self::Tree(extractor) => (extractor.language.grammar)(),
+        }
+    }
+}
+
 /// The extractor for a path, or nothing when no grammar claims it.
 #[must_use]
 pub fn for_path(path: &Path) -> Option<Extractor> {

@@ -23,6 +23,9 @@ header keeps its own major format version.
   file's imports (`pkg.mod.fn()`, `pkg.Fn()`, `Helper.run()`); an untyped
   receiver is still dropped. A Go file is named by its package directory and a
   Java file by its package, with the JVM source root removed.
+- `etymon semantic-diff --noise` reports changed files whose only difference is
+  layout, comments or the order of top-level declarations, separately from
+  symbol changes. `--json` carries the same report in a `noise` array.
 
 ## [0.4.0] - 2026-12-10
 

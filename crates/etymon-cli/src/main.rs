@@ -657,6 +657,9 @@ enum Command {
         /// Maximum number of changes to report; zero means no limit.
         #[arg(long, default_value_t = 0)]
         limit: usize,
+        /// Also report files whose only change is whitespace, comments or order.
+        #[arg(long)]
+        noise: bool,
     },
     /// Report what two branches did to the same symbols.
     Conflicts {
@@ -950,7 +953,12 @@ fn run_json(command: Command) -> Result<()> {
             html.as_deref(),
             true,
         ),
-        Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, true),
+        Command::SemanticDiff {
+            old,
+            new,
+            limit,
+            noise,
+        } => semantic::diff(&old, &new, limit, noise, true),
         Command::Review {
             old,
             new,
@@ -1236,7 +1244,12 @@ fn run_human(command: Command) -> Result<()> {
             html.as_deref(),
             false,
         ),
-        Command::SemanticDiff { old, new, limit } => semantic::diff(&old, &new, limit, false),
+        Command::SemanticDiff {
+            old,
+            new,
+            limit,
+            noise,
+        } => semantic::diff(&old, &new, limit, noise, false),
         Command::Conflicts { ours, theirs, base } => {
             semantic::conflicts(&ours, &theirs, base.as_deref())
         }

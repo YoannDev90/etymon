@@ -16,7 +16,7 @@ use etymon_review::{
     terminal_size,
 };
 use etymon_semantic::{
-    Cache, Change, Extract, SemanticExtractor, Symbol, Symbols, Verdict, body_of, for_path,
+    Cache, Change, Extract, Noise, SemanticExtractor, Symbol, Symbols, Verdict, body_of, for_path,
 };
 use serde_json::{Value, json};
 
@@ -673,14 +673,27 @@ fn edge_json(edge: &GraphEdge, from: NodeId, to: NodeId) -> Value {
 }
 
 /// Reports what changed between two revisions, in symbols.
-pub fn diff(old: &str, new: &str, limit: usize, json_output: bool) -> Result<()> {
+pub fn diff(
+    old: &str,
+    new: &str,
+    limit: usize,
+    report_noise: bool,
+    json_output: bool,
+) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
+    let old_oid = resolve(&repo, old)?;
+    let new_oid = resolve(&repo, new)?;
 
-    let before = symbols_of(&collect(&repo, &cache, resolve(&repo, old)?)?);
-    let after = symbols_of(&collect(&repo, &cache, resolve(&repo, new)?)?);
+    let before = symbols_of(&collect(&repo, &cache, old_oid)?);
+    let after = symbols_of(&collect(&repo, &cache, new_oid)?);
 
     let changes = etymon_semantic::compare(&before, &after);
+    let noise = if report_noise {
+        noise_files(&repo, old_oid, new_oid)?
+    } else {
+        Vec::new()
+    };
     if json_output {
         let total = changes.len();
         let reported: Vec<Value> = changes
@@ -688,10 +701,18 @@ pub fn diff(old: &str, new: &str, limit: usize, json_output: bool) -> Result<()>
             .take(if limit == 0 { total } else { limit })
             .map(change_json)
             .collect();
-        json::emit(&json::value(
-            "semantic-diff",
-            json!({"changes": reported, "truncated": total > reported.len()}),
-        ))?;
+        let mut result = json!({"changes": reported, "truncated": total > reported.len()});
+        if report_noise {
+            let entries: Vec<Value> = noise
+                .iter()
+                .map(|(path, kind)| json!({"path": path, "kind": kind.as_str()}))
+                .collect();
+            result
+                .as_object_mut()
+                .expect("object")
+                .insert("noise".to_string(), json!(entries));
+        }
+        json::emit(&json::value("semantic-diff", result))?;
         return Ok(());
     }
     for change in changes
@@ -740,7 +761,52 @@ pub fn diff(old: &str, new: &str, limit: usize, json_output: bool) -> Result<()>
             }
         }
     }
+    if !noise.is_empty() {
+        if !changes.is_empty() {
+            println!();
+        }
+        for (path, kind) in &noise {
+            println!("{:<9} {:<24} {path}", "noise", kind.as_str());
+        }
+    }
     Ok(())
+}
+
+/// The changed files whose only difference is layout, comments or order.
+fn noise_files(repo: &Repo, old: Oid, new: Oid) -> Result<Vec<(String, Noise)>> {
+    let before = flatten_tree(repo, old)?;
+    let after = flatten_tree(repo, new)?;
+    let mut out = Vec::new();
+    for (path, blob) in &before {
+        let Some(new_blob) = after.get(path) else {
+            continue;
+        };
+        if new_blob == blob {
+            continue;
+        }
+        let path = String::from_utf8_lossy(path).into_owned();
+        if for_path(Path::new(&path)).is_none() {
+            continue;
+        }
+        let old_source = repo.objects().read_blob(*blob)?;
+        let new_source = repo.objects().read_blob(*new_blob)?;
+        if let Some(kind) =
+            etymon_semantic::noise::classify(Path::new(&path), &old_source, &new_source)
+        {
+            out.push((path, kind));
+        }
+    }
+    Ok(out)
+}
+
+fn flatten_tree(repo: &Repo, commit: Oid) -> Result<BTreeMap<Vec<u8>, Oid>> {
+    let tree = tree_of(repo, commit)?;
+    let trees = tree_cache_for(repo)?;
+    Ok(trees
+        .flatten(tree, repo.objects())?
+        .into_iter()
+        .map(|(path, (blob, _))| (path, blob))
+        .collect())
 }
 
 fn change_json(change: &Change) -> Value {
