@@ -184,6 +184,17 @@ into scope, while a call path says exactly where it goes. That is the only reaso
 the extract stays per-blob: one blob cannot see another, and guessing an edge from
 one file alone would be inventing one.
 
+The same rule covers Python, Go and Java. A call written through an imported
+module, package or class (`pkg.mod.fn()`, `pkg.Fn()`, `Helper.run()`) is kept as a
+qualified candidate; the repository pass replaces the first segment with the
+import path once and resolves the exact target. `self.method()` and
+`this.method()` resolve to the enclosing type when the file declares the method.
+A receiver whose type is not stated (`obj.method()`) is dropped, not guessed. A Go
+file belongs to its directory's package and a Java file to its package, so the
+module is the directory, not the file stem; a JVM source root (`src/main/java`,
+`src/test/java`, and the Kotlin, Scala and Groovy equivalents) is dropped before
+the package path.
+
 Each file is given the module it stands for (`src/lib.rs` is `crate`,
 `src/parse.rs` is `crate::parse`), and every symbol of the repository is indexed
 under `module::name`. A candidate `tokenize` in a file that says

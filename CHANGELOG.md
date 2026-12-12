@@ -19,6 +19,10 @@ header keeps its own major format version.
   forces one before compaction.
 - `audit verify` and `fsck --audit-key` fail when the retained log holds no
   checkpoint, rather than reporting an empty trail as verified.
+- `etymon map` resolves qualified calls in Python, Go and Java through the
+  file's imports (`pkg.mod.fn()`, `pkg.Fn()`, `Helper.run()`); an untyped
+  receiver is still dropped. A Go file is named by its package directory and a
+  Java file by its package, with the JVM source root removed.
 
 ## [0.4.0] - 2026-12-10
 

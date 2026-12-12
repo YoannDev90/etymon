@@ -511,6 +511,13 @@ impl SemanticExtractor for TreeSitter {
         self.language.supports(path)
     }
 
+    fn version(&self) -> u32 {
+        match self.language.name {
+            "python" | "go" | "java" => 2,
+            _ => 1,
+        }
+    }
+
     fn extract(&self, source: &[u8]) -> Result<Extract, Error> {
         extract(self.language, source)
     }
@@ -732,18 +739,18 @@ fn extract(language: &'static Language, source: &[u8]) -> Result<Extract, Error>
         .iter()
         .map(|definition| definition.name_node.id())
         .collect();
+    let imports = collect_imports(language.name, tree.root_node(), source);
+    let context = CallContext {
+        language: language.name,
+        imports: &imports,
+        source,
+        by_node: &by_node,
+        name_nodes: &name_nodes,
+        table: &table,
+    };
     let mut links = Vec::new();
     let mut calls = Vec::new();
-    collect_calls(
-        tree.root_node(),
-        source,
-        &by_node,
-        &name_nodes,
-        &table,
-        &mut links,
-        &mut calls,
-    );
-    let imports = collect_imports(language.name, tree.root_node(), source);
+    collect_calls(&context, tree.root_node(), &mut links, &mut calls);
 
     Ok(Extract {
         language: language.name.to_string(),
@@ -928,12 +935,18 @@ fn collect_fallbacks<'tree>(
     }
 }
 
+struct CallContext<'a> {
+    language: &'a str,
+    imports: &'a [Import],
+    source: &'a [u8],
+    by_node: &'a HashMap<usize, (String, Kind)>,
+    name_nodes: &'a HashSet<usize>,
+    table: &'a HashSet<String>,
+}
+
 fn collect_calls(
+    context: &CallContext<'_>,
     node: Node<'_>,
-    source: &[u8],
-    by_node: &HashMap<usize, (String, Kind)>,
-    name_nodes: &HashSet<usize>,
-    table: &HashSet<String>,
     links: &mut Vec<Link>,
     calls: &mut Vec<Call>,
 ) {
@@ -952,36 +965,118 @@ fn collect_calls(
             | "command"
     );
     if call_kind
-        && !by_node.contains_key(&node.id())
+        && !context.by_node.contains_key(&node.id())
         && let Some(callee) = callee_node(node)
-        && !name_nodes.contains(&callee.id())
-        && let Some(caller) = enclosing(node, by_node)
-        && let Some(name) = callee.utf8_text(source).ok().and_then(simple_name)
+        && !context.name_nodes.contains(&callee.id())
+        && let Some(caller) = enclosing(node, context.by_node)
+        && let Some(text) = callee_text(node, context.source)
     {
         let line = node.start_position().row + 1;
         let scope = caller.rsplit_once("::").map_or("", |(scope, _)| scope);
-        if let Some(to) = resolve(&name, scope, table) {
-            links.push(Link {
-                from: caller.clone(),
-                to,
-                line,
-            });
-        } else if !callee
-            .utf8_text(source)
-            .is_ok_and(|text| text.contains('.') || text.contains("->") || text.contains('\\'))
-        {
-            calls.push(Call {
-                from: caller.clone(),
-                name,
-                line,
-            });
+        if let Some(path) = qualified_path(context.language, &text) {
+            let (head, rest) = path.split_once("::").unwrap_or((path.as_str(), ""));
+            if head == "self" || head == "this" {
+                if let Some(to) = resolve_scoped(rest, scope, context.table) {
+                    links.push(Link {
+                        from: caller.clone(),
+                        to,
+                        line,
+                    });
+                }
+            } else if context.imports.iter().any(|import| import.local == head) {
+                if let Some(to) = resolve(&path, scope, context.table) {
+                    links.push(Link {
+                        from: caller.clone(),
+                        to,
+                        line,
+                    });
+                } else {
+                    calls.push(Call {
+                        from: caller.clone(),
+                        name: path,
+                        line,
+                    });
+                }
+            } else if context.language == "go" {
+                if let Some(to) = resolve_scoped(rest, scope, context.table) {
+                    links.push(Link {
+                        from: caller.clone(),
+                        to,
+                        line,
+                    });
+                }
+            } else if let Some(to) = resolve(&path, scope, context.table) {
+                links.push(Link {
+                    from: caller.clone(),
+                    to,
+                    line,
+                });
+            }
+        } else if let Some(name) = simple_name(&text) {
+            if let Some(to) = resolve(&name, scope, context.table) {
+                links.push(Link {
+                    from: caller.clone(),
+                    to,
+                    line,
+                });
+            } else if !text.contains('.') && !text.contains("->") && !text.contains('\\') {
+                calls.push(Call {
+                    from: caller.clone(),
+                    name,
+                    line,
+                });
+            }
         }
     }
 
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        collect_calls(child, source, by_node, name_nodes, table, links, calls);
+        collect_calls(context, child, links, calls);
     }
+}
+
+/// The callee as written, including a Java receiver.
+fn callee_text(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if node.kind() == "method_invocation"
+        && let (Some(object), Some(name)) = (
+            node.child_by_field_name("object"),
+            node.child_by_field_name("name"),
+        )
+        && let Ok(object) = object.utf8_text(source)
+        && object
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+    {
+        return Some(format!("{object}.{}", name.utf8_text(source).ok()?));
+    }
+    callee_node(node)?
+        .utf8_text(source)
+        .ok()
+        .map(str::to_string)
+}
+
+/// A dotted call path in a language that qualifies through modules or types.
+fn qualified_path(language: &str, raw: &str) -> Option<String> {
+    if !matches!(language, "python" | "go" | "java") {
+        return None;
+    }
+    let raw = raw.split(['(', '<', '[']).next().unwrap_or(raw).trim();
+    if !raw.contains('.') {
+        return None;
+    }
+    let mut segments = Vec::new();
+    for segment in raw.split('.') {
+        let segment = segment.trim();
+        if segment.is_empty()
+            || !segment
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        {
+            return None;
+        }
+        segments.push(segment);
+    }
+    (segments.len() >= 2).then(|| segments.join("::"))
 }
 
 fn go_receiver(node: Node<'_>, source: &[u8]) -> Option<String> {
@@ -1048,6 +1143,27 @@ fn resolve(callee: &str, scope: &str, table: &HashSet<String>) -> Option<String>
         }
     }
     table.contains(callee).then(|| callee.to_string())
+}
+
+/// Resolves inside the enclosing types only, never at file scope.
+///
+/// A receiver says the method belongs to its type; falling back to a same-named
+/// top-level function would invent an edge.
+fn resolve_scoped(callee: &str, scope: &str, table: &HashSet<String>) -> Option<String> {
+    let mut scope = scope;
+    loop {
+        if scope.is_empty() {
+            return None;
+        }
+        let qualified = format!("{scope}::{callee}");
+        if table.contains(&qualified) {
+            return Some(qualified);
+        }
+        match scope.rsplit_once("::") {
+            Some((parent, _)) => scope = parent,
+            None => return None,
+        }
+    }
 }
 
 fn collect_imports(language: &str, node: Node<'_>, source: &[u8]) -> Vec<Import> {

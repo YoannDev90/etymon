@@ -1211,8 +1211,11 @@ fn module_of(path: &str) -> Option<String> {
         }
     }
     for_path(Path::new(path))?;
+    let path = strip_source_root(path);
 
-    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let (stem, extension) = path
+        .rsplit_once('.')
+        .map_or((path, ""), |(stem, extension)| (stem, extension));
     let mut segments: Vec<&str> = stem.split('/').collect();
     let stem = segments.pop()?;
 
@@ -1222,7 +1225,11 @@ fn module_of(path: &str) -> Option<String> {
         .map(str::to_string)
         .collect();
 
-    if !matches!(stem, "lib" | "main" | "mod" | "__init__" | "index") {
+    // A Go file belongs to its directory's package and a Java file to its
+    // package, so the file stem is not a module segment for them.
+    if !matches!(extension, "go" | "java")
+        && !matches!(stem, "lib" | "main" | "mod" | "__init__" | "index")
+    {
         parts.push(stem.to_string());
     }
 
@@ -1231,6 +1238,24 @@ fn module_of(path: &str) -> Option<String> {
     } else {
         format!("crate::{}", parts.join("::"))
     })
+}
+
+/// Drops the build-tool directory that precedes a JVM package path.
+fn strip_source_root(path: &str) -> &str {
+    const ROOTS: [&str; 8] = [
+        "src/main/java/",
+        "src/test/java/",
+        "src/main/kotlin/",
+        "src/test/kotlin/",
+        "src/main/scala/",
+        "src/test/scala/",
+        "src/main/groovy/",
+        "src/test/groovy/",
+    ];
+    ROOTS
+        .iter()
+        .find_map(|root| path.strip_prefix(root))
+        .unwrap_or(path)
 }
 
 /// Resolves a branch, a tag or an object identifier.
@@ -1807,4 +1832,41 @@ pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
         agreed.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{module_of, strip_source_root};
+
+    #[test]
+    fn a_jvm_source_root_is_not_part_of_the_module() {
+        assert_eq!(
+            module_of("src/main/java/com/example/Foo.java").as_deref(),
+            Some("crate::com::example")
+        );
+        assert_eq!(
+            module_of("src/test/java/com/example/FooTest.java").as_deref(),
+            Some("crate::com::example")
+        );
+        assert_eq!(
+            module_of("com/example/Foo.java").as_deref(),
+            Some("crate::com::example")
+        );
+        assert_eq!(
+            module_of("src/main/kotlin/com/example/A.kt").as_deref(),
+            Some("crate::com::example::A")
+        );
+    }
+
+    #[test]
+    fn a_go_file_belongs_to_its_package_directory() {
+        assert_eq!(module_of("pkg/x.go").as_deref(), Some("crate::pkg"));
+        assert_eq!(module_of("main.go").as_deref(), Some("crate"));
+    }
+
+    #[test]
+    fn other_source_roots_are_left_alone() {
+        assert_eq!(strip_source_root("src/lib.rs"), "src/lib.rs");
+        assert_eq!(strip_source_root("pkg/helpers.py"), "pkg/helpers.py");
+    }
 }

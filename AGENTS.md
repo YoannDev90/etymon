@@ -268,6 +268,12 @@ authorization, and `etymon gc` roots.
   path from the crate root (`crate::`, `self::`, `super::`) for the repository
   pass, which reads that path once and never applies the package-name fallback
   that imports get.
+- A Python, Go or Java call qualified by an imported module, package or class is
+  kept when the head is an import local; the repository pass replaces that head
+  with the import path once. `self`/`this` resolve to the enclosing type, and any
+  other receiver is dropped rather than guessed. Go and Java modules are their
+  package directories (a JVM source root is dropped), not file stems, so the
+  Python, Go and Java extractors are version 2.
 - Golden vectors are checked in. An encoding change must update them in the same
   commit, and the diff is the review.
 - Raft peers speak TCP. `ETYMON_RAFT_PEERS` (`id@host:port,...`),

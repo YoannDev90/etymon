@@ -322,6 +322,7 @@ impl Builder {
                 };
                 let target = if call.name.contains("::") {
                     resolve_exact(&call.name, module, &self.targets)
+                        .or_else(|| resolve_qualified(extract, &call.name, module, &self.targets))
                 } else {
                     follow_import(extract, &call.name, module, &self.targets)
                 };
@@ -437,6 +438,36 @@ fn resolve(path: &str, module: &str, targets: &HashMap<String, Target>) -> Optio
 /// wrong edge is worse than no edge.
 fn resolve_exact(path: &str, module: &str, targets: &HashMap<String, Target>) -> Option<Target> {
     targets.get(&canonicalize(path, module)).cloned()
+}
+
+/// Resolves a dotted call path through the imports of its file.
+///
+/// `helpers.fn()` is read as the import local plus the rest; the import path is
+/// authoritative, so no package-name fallback is applied to the call itself.
+fn resolve_qualified(
+    extract: &Extract,
+    path: &str,
+    module: &str,
+    targets: &HashMap<String, Target>,
+) -> Option<Target> {
+    if let Some(target) = resolve(path, module, targets) {
+        return Some(target);
+    }
+    let (head, rest) = path.split_once("::")?;
+    for import in &extract.imports {
+        if import.local != head {
+            continue;
+        }
+        let joined = if rest.is_empty() {
+            import.path.clone()
+        } else {
+            format!("{}::{rest}", import.path)
+        };
+        if let Some(target) = resolve(&joined, module, targets) {
+            return Some(target);
+        }
+    }
+    None
 }
 
 fn module_prefix(candidate: &str, targets: &HashMap<String, Target>) -> Option<Target> {
@@ -891,6 +922,145 @@ mod tests {
                 extract(vec![symbol("tokenize")], Vec::new(), Vec::new(), Vec::new()),
             ),
         ];
+        let graph = Graph::build("demo", &files, &[]);
+        assert!(
+            graph
+                .edges()
+                .iter()
+                .all(|edge| edge.kind == EdgeKind::Contains)
+        );
+    }
+
+    #[test]
+    fn a_qualified_imported_call_resolves_through_the_alias() {
+        let files = vec![
+            file(
+                "pkg/helpers.py",
+                "crate::pkg::helpers",
+                extract(vec![symbol("fn")], Vec::new(), Vec::new(), Vec::new()),
+            ),
+            file(
+                "main.py",
+                "crate",
+                extract(
+                    vec![symbol("main")],
+                    Vec::new(),
+                    vec![Import {
+                        local: "helpers".to_string(),
+                        path: "pkg::helpers".to_string(),
+                    }],
+                    vec![Call {
+                        from: "main".to_string(),
+                        name: "helpers::fn".to_string(),
+                        line: 4,
+                    }],
+                ),
+            ),
+        ];
+        let graph = Graph::build("demo", &files, &[]);
+        assert!(has_edge(
+            &graph,
+            id(&graph, "main.py", "main"),
+            id(&graph, "pkg/helpers.py", "fn"),
+            EdgeKind::Call
+        ));
+    }
+
+    #[test]
+    fn a_go_package_call_resolves_through_the_import_path() {
+        let files = vec![
+            file(
+                "pkg/x.go",
+                "crate::pkg",
+                extract(vec![symbol("Fn")], Vec::new(), Vec::new(), Vec::new()),
+            ),
+            file(
+                "main.go",
+                "crate",
+                extract(
+                    vec![symbol("main")],
+                    Vec::new(),
+                    vec![Import {
+                        local: "pkg".to_string(),
+                        path: "example.com::pkg".to_string(),
+                    }],
+                    vec![Call {
+                        from: "main".to_string(),
+                        name: "pkg::Fn".to_string(),
+                        line: 4,
+                    }],
+                ),
+            ),
+        ];
+        let graph = Graph::build("demo", &files, &[]);
+        assert!(has_edge(
+            &graph,
+            id(&graph, "main.go", "main"),
+            id(&graph, "pkg/x.go", "Fn"),
+            EdgeKind::Call
+        ));
+    }
+
+    #[test]
+    fn a_java_class_call_resolves_through_the_import() {
+        let files = vec![
+            file(
+                "src/main/java/com/example/Helper.java",
+                "crate::com::example",
+                extract(
+                    vec![symbol("Helper"), symbol("Helper::run")],
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            ),
+            file(
+                "src/main/java/com/example/Main.java",
+                "crate::com::example",
+                extract(
+                    vec![symbol("Main"), symbol("Main::main")],
+                    Vec::new(),
+                    vec![Import {
+                        local: "Helper".to_string(),
+                        path: "com::example::Helper".to_string(),
+                    }],
+                    vec![Call {
+                        from: "Main::main".to_string(),
+                        name: "Helper::run".to_string(),
+                        line: 4,
+                    }],
+                ),
+            ),
+        ];
+        let graph = Graph::build("demo", &files, &[]);
+        assert!(has_edge(
+            &graph,
+            id(&graph, "src/main/java/com/example/Main.java", "Main::main"),
+            id(
+                &graph,
+                "src/main/java/com/example/Helper.java",
+                "Helper::run"
+            ),
+            EdgeKind::Call
+        ));
+    }
+
+    #[test]
+    fn a_qualified_call_with_no_import_stays_out() {
+        let files = vec![file(
+            "main.py",
+            "crate",
+            extract(
+                vec![symbol("main")],
+                Vec::new(),
+                Vec::new(),
+                vec![Call {
+                    from: "main".to_string(),
+                    name: "obj::method".to_string(),
+                    line: 3,
+                }],
+            ),
+        )];
         let graph = Graph::build("demo", &files, &[]);
         assert!(
             graph

@@ -574,3 +574,76 @@ fn imports_are_read_for_more_grammars() {
             .any(|import| import.local == "Bar" && import.path == "Foo::Bar")
     );
 }
+
+#[test]
+fn python_qualified_calls_are_candidates_through_their_imports() {
+    let extract = extract(
+        "x.py",
+        "import pkg.helpers as helpers\nfrom pkg.other import Class\n\n\ndef use():\n    helpers.fn(1)\n    Class.run(1)\n    obj.fn(1)\n",
+    );
+    assert!(
+        extract
+            .calls
+            .iter()
+            .any(|call| call.from == "use" && call.name == "helpers::fn")
+    );
+    assert!(
+        extract
+            .calls
+            .iter()
+            .any(|call| call.from == "use" && call.name == "Class::run")
+    );
+    assert!(
+        !extract.calls.iter().any(|call| call.name == "obj::fn"),
+        "a receiver whose type is not stated is not a candidate"
+    );
+}
+
+#[test]
+fn go_package_qualified_calls_are_candidates() {
+    let extract = extract(
+        "x.go",
+        "package main\n\nimport \"example.com/pkg\"\n\nfunc use() {\n\tpkg.Fn()\n}\n",
+    );
+    assert!(
+        extract
+            .calls
+            .iter()
+            .any(|call| call.from == "use" && call.name == "pkg::Fn")
+    );
+}
+
+#[test]
+fn java_qualified_calls_resolve_through_the_import_and_this() {
+    let extract = extract(
+        "x.java",
+        "import com.example.Helper;\n\nclass Parser {\n  void parse() { Helper.run(); this.tokenize(); }\n  void tokenize() {}\n}\n",
+    );
+    assert!(
+        extract
+            .calls
+            .iter()
+            .any(|call| call.from == "Parser::parse" && call.name == "Helper::run")
+    );
+    assert!(
+        extract
+            .links
+            .iter()
+            .any(|link| link.from == "Parser::parse" && link.to == "Parser::tokenize")
+    );
+}
+
+#[test]
+fn a_receiver_method_does_not_fall_back_to_a_top_level_function() {
+    let extract = extract(
+        "x.py",
+        "def fn():\n    pass\n\nclass Parser:\n    def parse(self):\n        self.fn()\n",
+    );
+    assert!(
+        !extract
+            .links
+            .iter()
+            .any(|link| link.from == "Parser::parse" && link.to == "fn"),
+        "self.fn() is not a call to a top-level fn"
+    );
+}

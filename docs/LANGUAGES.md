@@ -23,17 +23,17 @@ uses.
 | C# | `csharp` | `cs` | namespaces, classes, methods |
 | CSS | `css` | `css` | parsed, no symbols |
 | ERB / EJS | `erb` | `erb`, `ejs` | parsed, no symbols |
-| Go | `go` | `go` | functions, methods, calls |
+| Go | `go` | `go` | functions, methods, package-qualified calls |
 | Haskell | `haskell` | `hs`, `lhs` | functions, data, classes |
 | HTML | `html` | `html`, `htm` | parsed, no symbols |
-| Java | `java` | `java` | classes, methods, calls |
+| Java | `java` | `java` | classes, methods, class-qualified calls |
 | JavaScript | `javascript` | `js`, `jsx`, `mjs`, `cjs` | classes, functions, methods |
 | JSDoc | `jsdoc` | `jsdoc` | parsed, no symbols |
 | JSON | `json` | `json` | parsed, no symbols |
 | Julia | `julia` | `jl` | modules, structs, functions, calls |
 | OCaml | `ocaml`, `ocaml-interface` | `ml`, `mli` | modules, types, functions, calls |
 | PHP | `php` | `php` | classes, functions, methods |
-| Python | `python` | `py`, `pyi` | classes, functions, methods |
+| Python | `python` | `py`, `pyi` | classes, functions, methods, module-qualified calls |
 | Regex | `regex` | `regex` | parsed, no symbols |
 | Ruby | `ruby` | `rb` | classes, methods, calls |
 | Rust | `rust` | `rs` | modules, types, impls, functions, methods |
@@ -56,6 +56,12 @@ These appear only as bindings, so there is no parser to register from the
 homepage list: Crystal, D, Delphi, ELisp, Guile, Janet, Odin, Perl, Pharo and R.
 Adding one would mean choosing and maintaining a separate grammar; it is not
 part of the parser-list audit.
+
+Python, Go and Java calls written through an imported module, package or class are
+resolved by the repository pass; a receiver whose type is not stated is dropped.
+Go files share their directory's package module, and Java files share their
+package module after `src/main/java`, `src/test/java` (and the Kotlin, Scala and
+Groovy equivalents) is dropped.
 
 ## Tests
 
