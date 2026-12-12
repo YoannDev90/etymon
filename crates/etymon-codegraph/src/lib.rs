@@ -442,27 +442,36 @@ fn resolve_exact(path: &str, module: &str, targets: &HashMap<String, Target>) ->
 
 /// Resolves a dotted call path through the imports of its file.
 ///
-/// `helpers.fn()` is read as the import local plus the rest; the import path is
-/// authoritative, so no package-name fallback is applied to the call itself.
+/// `helpers.fn()` is read as the import local plus the rest. The call path is
+/// exact; the joined path comes from the import, so it may fall back to the
+/// package name the way an import does.
 fn resolve_qualified(
     extract: &Extract,
     path: &str,
     module: &str,
     targets: &HashMap<String, Target>,
 ) -> Option<Target> {
-    if let Some(target) = resolve(path, module, targets) {
+    if let Some(target) = resolve_exact(path, module, targets) {
         return Some(target);
     }
-    let (head, rest) = path.split_once("::")?;
+    let (head, _) = path.split_once("::")?;
     for import in &extract.imports {
         if import.local != head {
             continue;
         }
-        let joined = if rest.is_empty() {
-            import.path.clone()
-        } else {
-            format!("{}::{rest}", import.path)
+        // A dotted import binds its first segment. The call path already names
+        // the rest, so replacing the head with the whole import path would
+        // duplicate it; the exact lookup above is the whole answer.
+        if import.path.split("::").next() == Some(import.local.as_str()) {
+            continue;
+        }
+        if path == import.path || path.starts_with(&format!("{}::", import.path)) {
+            continue;
+        }
+        let Some(rest) = path.strip_prefix(&format!("{}::", import.local)) else {
+            continue;
         };
+        let joined = format!("{}::{rest}", import.path);
         if let Some(target) = resolve(&joined, module, targets) {
             return Some(target);
         }
@@ -1043,6 +1052,76 @@ mod tests {
             ),
             EdgeKind::Call
         ));
+    }
+
+    #[test]
+    fn a_dotted_import_keeps_the_call_path_exact() {
+        let files = vec![
+            file(
+                "pkg/other.py",
+                "crate::pkg::other",
+                extract(vec![symbol("fn")], Vec::new(), Vec::new(), Vec::new()),
+            ),
+            file(
+                "main.py",
+                "crate",
+                extract(
+                    vec![symbol("main")],
+                    Vec::new(),
+                    vec![Import {
+                        local: "pkg".to_string(),
+                        path: "pkg::helpers".to_string(),
+                    }],
+                    vec![Call {
+                        from: "main".to_string(),
+                        name: "pkg::other::fn".to_string(),
+                        line: 4,
+                    }],
+                ),
+            ),
+        ];
+        let graph = Graph::build("demo", &files, &[]);
+        assert!(has_edge(
+            &graph,
+            id(&graph, "main.py", "main"),
+            id(&graph, "pkg/other.py", "fn"),
+            EdgeKind::Call
+        ));
+    }
+
+    #[test]
+    fn a_dotted_import_does_not_fall_back_to_a_shorter_module() {
+        let files = vec![
+            file(
+                "missing.py",
+                "crate::missing",
+                extract(vec![symbol("fn")], Vec::new(), Vec::new(), Vec::new()),
+            ),
+            file(
+                "main.py",
+                "crate",
+                extract(
+                    vec![symbol("main")],
+                    Vec::new(),
+                    vec![Import {
+                        local: "pkg".to_string(),
+                        path: "pkg::helpers".to_string(),
+                    }],
+                    vec![Call {
+                        from: "main".to_string(),
+                        name: "pkg::missing::fn".to_string(),
+                        line: 4,
+                    }],
+                ),
+            ),
+        ];
+        let graph = Graph::build("demo", &files, &[]);
+        assert!(
+            graph
+                .edges()
+                .iter()
+                .all(|edge| edge.kind == EdgeKind::Contains)
+        );
     }
 
     #[test]
