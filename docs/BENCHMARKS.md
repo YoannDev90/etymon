@@ -689,12 +689,69 @@ hash of the tree, which is the correct fallback when no trustworthy stamps exist
 The base tree is read from `.etymon/trees-v1` on both paths, so a warm run does
 not walk the tree objects.
 
+## Integrating two branches
+
+```sh
+FILES=200 CHANGED=10 RUNS=5 benches/integrate.sh
+FILES=1000 CHANGED=50 RUNS=5 benches/integrate.sh
+FILES=5000 CHANGED=50 RUNS=3 benches/integrate.sh
+```
+
+Each run builds a fresh repository: `FILES` modules, each with two functions.
+`feature` changes `a<i>` in the first `CHANGED` modules and `main` changes `b<i>`
+in the same modules, so both sides touch the same files and no symbol overlaps.
+The setup is outside the timed region. `etymon integrate feature` runs at the
+repository root on the release binary.
+
+Machine: 4 cores, 15 GB, overlayfs on `/tmp`. Version 0.4.0.
+
+| Files | Changed per side | Best | Mean | Peak RSS |
+|---|---|---|---|---|
+| 200 | 10 | 118.0 ms | 123.9 ms | 11.6 MiB |
+| 200 | 50 | 146.5 ms | 149.8 ms | 11.6 MiB |
+| 1000 | 10 | 487.1 ms | 500.7 ms | 14.0 MiB |
+| 1000 | 50 | 536.1 ms | 539.6 ms | 14.0 MiB |
+| 5000 | 50 | 2358.4 ms | 2379.4 ms | 30.9 MiB |
+
+The cost follows the tree, not the changed symbols: at 1000 files, changing 5,
+10 or 50 symbols per side stays within about ten percent of 500 ms. `integrate`
+writes the merged tree into the root worktree, so every file is materialized;
+the semantic check over 50 changed symbols is a small part of the merge at this
+shape. Peak RSS is the child process's `ru_maxrss`, measured with
+`resource.getrusage(RUSAGE_CHILDREN)` in `benches/integrate.sh`.
+
+## Fifty thousand files
+
+```sh
+FILES=50000 DIRS=500 RUNS=2 benches/scale.sh
+```
+
+`scale.sh` runs `status.sh` and `root.sh` at the same shape, so the cache and the
+workload stay the same as the smaller measurements. `status` is warm with
+`.etymon/index` present and cold with it removed; the commit is one modified file
+after a base commit, with no daemon (`DAEMON=0`).
+
+Machine: 4 cores, 15 GB, overlayfs on `/tmp`. Version 0.4.0.
+
+| Shape | Mean |
+|---|---|
+| status, warm | 1231.0 ms |
+| status, cold (index removed) | 1179.5 ms |
+| one commit | 1212.0 ms |
+
+Both status paths are dominated by one `stat` per file, so the warm and cold
+numbers land within noise of each other at this size; the cold path also hashes
+the files, which is cheap for these small modules. The 50 000-file commit is
+about 1.2 s. The earlier 5000-file status measurement was 46.7 ms warm, but it
+used 100 directories and a different cache state, so the two are not a clean
+ratio; the shape is linear in files read and hashed, and the per-file cost at
+this size is what to watch.
+
 ## What is not measured
 
-- **Memory.** `hyperfine` reports wall time. Peak resident size needs a different
-  tool and has not been collected.
-- **Merges.** `integrate` has no benchmark: how the semantic check scales with the
-  number of symbols changed on each side is unknown.
-- **Scaling.** 200 files and 77 files say nothing about 50 000. The shape of the
-  curve is unknown, and the 200-file run above already shows the cost is linear in
-  files re-hashed per commit.
+- **Memory at scale.** Peak RSS is measured for `integrate`; `status` and a
+  commit at 50 000 files are wall time only.
+- **Conflict-heavy merges.** The `integrate` shape has disjoint symbols. A merge
+  where both sides change the same symbol, or many symbols, is not measured.
+- **Beyond 50 000.** 50 000 is the largest measured shape; 500 000 files and
+  multi-repository histories are not.

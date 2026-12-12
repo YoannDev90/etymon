@@ -71,6 +71,8 @@ authorization, and `etymon gc` roots.
 - `benches/daemon.sh` measures agents committing at once; `benches/compress.sh`,
   `benches/chunk.sh`, `benches/repack.sh` and `benches/repack-scale.sh` measure
   compression, chunk reuse, the migration and repack memory/time.
+  `benches/integrate.sh` measures a merge and its peak RSS; `benches/scale.sh` runs
+  the 50 000-file status and commit shape.
   `docs/BENCHMARKS.md` has the numbers and the shape of each run.
 
 ## Repository remotes
