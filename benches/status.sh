@@ -13,7 +13,7 @@ ety=${ETY:-target/release/etymon}
 ety=$(realpath "$ety")
 
 repo=$(mktemp -d)
-trap 'rm -rf "$repo"' EXIT
+trap '"$ety" daemon --stop >/dev/null 2>&1 || true; rm -rf "$repo"' EXIT
 
 cd "$repo"
 "$ety" init >/dev/null
