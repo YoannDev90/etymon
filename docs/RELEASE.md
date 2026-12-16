@@ -41,10 +41,12 @@ carries. A version-1 snapshot has no anchor, so the first entry written after it
 is left unchained and the chain resumes with the entry after that. `fsck`
 verifies the chain and names the sequence where it breaks.
 
-`op: audit.checkpoint` and version-3 snapshots arrive after 0.4.0. A 0.4.x
-reader refuses the unknown operation and the unknown snapshot version, so a
-repository that holds checkpoints needs a build that understands them. Upgrade
-readers before the writer that starts checkpointing; the entry version stays 2.
+## Audit checkpoints (0.5.0)
+
+`op: audit.checkpoint` and version-3 snapshots arrive in 0.5.0. A 0.4.x reader
+refuses the unknown operation and the unknown snapshot version, so a repository
+that holds checkpoints needs 0.5.0 or later. Upgrade readers before the writer
+that starts checkpointing; the entry version stays 2.
 
 ## Migration
 
