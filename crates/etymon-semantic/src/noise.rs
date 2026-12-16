@@ -43,10 +43,18 @@ pub fn classify(path: &Path, old: &[u8], new: &[u8]) -> Option<Noise> {
     let grammar = extractor.grammar();
     let old_tree = parse(&grammar, old).ok()?;
     let new_tree = parse(&grammar, new).ok()?;
+    let same_structure =
+        structure_hash(old_tree.root_node()) == structure_hash(new_tree.root_node());
 
     let old_code = tokens::fingerprint(old_tree.root_node(), old, None).0;
     let new_code = tokens::fingerprint(new_tree.root_node(), new, None).0;
     if old_code == new_code {
+        // The token stream is blind to nesting: in an indentation-sensitive
+        // language, moving a statement into a block leaves the token order
+        // unchanged. A structural change is a real edit, not layout.
+        if !same_structure {
+            return None;
+        }
         let old_comments = comment_hash(old_tree.root_node(), old);
         let new_comments = comment_hash(new_tree.root_node(), new);
         return Some(if old_comments == new_comments {
@@ -56,9 +64,36 @@ pub fn classify(path: &Path, old: &[u8], new: &[u8]) -> Option<Noise> {
         });
     }
 
+    if !same_structure {
+        return None;
+    }
     let old_symbols = extractor.extract(old).ok()?.symbols;
     let new_symbols = extractor.extract(new).ok()?.symbols;
     reordered(&old_symbols, &new_symbols).then_some(Noise::Reordered)
+}
+
+/// Hashes the shape of a subtree, ignoring the order of its siblings.
+///
+/// A reordered declaration list has the same shape, so this hash still matches
+/// it; a statement moved between blocks has a different one, so it does not.
+fn structure_hash(node: Node<'_>) -> [u8; 32] {
+    let mut children = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind().contains("comment") {
+            continue;
+        }
+        children.push(structure_hash(child));
+    }
+    children.sort_unstable();
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(node.kind().as_bytes());
+    hasher.update(&(children.len() as u64).to_le_bytes());
+    for child in &children {
+        hasher.update(child);
+    }
+    *hasher.finalize().as_bytes()
 }
 
 fn parse(grammar: &tree_sitter::Language, source: &[u8]) -> Result<Tree, Error> {
@@ -183,6 +218,18 @@ mod tests {
         assert_eq!(
             classify(Path::new("f.py"), old.as_bytes(), new.as_bytes()),
             Some(Noise::Whitespace)
+        );
+    }
+
+    #[test]
+    fn a_python_block_move_is_not_layout() {
+        assert_eq!(
+            classify(
+                Path::new("f.py"),
+                b"def f(x):\n    if x:\n        return 1\n    return 2\n",
+                b"def f(x):\n    if x:\n        return 1\n        return 2\n",
+            ),
+            None
         );
     }
 }

@@ -697,12 +697,17 @@ fn extract(language: &'static Language, source: &[u8]) -> Result<Extract, Error>
 
     let mut symbols = Vec::new();
     let mut by_node: HashMap<usize, (String, Kind)> = HashMap::new();
+    let mut receivers: HashMap<String, String> = HashMap::new();
     for definition in &definitions {
-        let mut scope = if language.name == "go" && definition.node.kind() == "method_declaration" {
-            go_receiver(definition.node, source)
-        } else {
-            None
-        };
+        let (mut scope, receiver) =
+            if language.name == "go" && definition.node.kind() == "method_declaration" {
+                match go_receiver_parts(definition.node, source) {
+                    Some((variable, ty)) => (Some(ty), variable),
+                    None => (None, None),
+                }
+            } else {
+                (None, None)
+            };
         let mut method_scope = scope.is_some();
         let mut parent = definition.node.parent();
         while scope.is_none() {
@@ -731,6 +736,9 @@ fn extract(language: &'static Language, source: &[u8]) -> Result<Extract, Error>
             }
             None => (definition.name.clone(), definition.kind),
         };
+        if let Some(variable) = receiver {
+            receivers.insert(name.clone(), variable);
+        }
         let (fingerprint, sketch) =
             tokens::fingerprint(definition.node, source, Some(definition.name_node));
         by_node.insert(definition.node.id(), (name.clone(), kind));
@@ -758,6 +766,7 @@ fn extract(language: &'static Language, source: &[u8]) -> Result<Extract, Error>
         by_node: &by_node,
         name_nodes: &name_nodes,
         table: &table,
+        receivers: &receivers,
     };
     let mut links = Vec::new();
     let mut calls = Vec::new();
@@ -953,6 +962,7 @@ struct CallContext<'a> {
     by_node: &'a HashMap<usize, (String, Kind)>,
     name_nodes: &'a HashSet<usize>,
     table: &'a HashSet<String>,
+    receivers: &'a HashMap<String, String>,
 }
 
 fn collect_calls(
@@ -1009,7 +1019,12 @@ fn collect_calls(
                     });
                 }
             } else if context.language == "go" {
-                if let Some(to) = resolve_scoped(rest, scope, context.table) {
+                if context
+                    .receivers
+                    .get(&caller)
+                    .is_some_and(|variable| variable == head)
+                    && let Some(to) = resolve_scoped(rest, scope, context.table)
+                {
                     links.push(Link {
                         from: caller.clone(),
                         to,
@@ -1090,11 +1105,28 @@ fn qualified_path(language: &str, raw: &str) -> Option<String> {
     (segments.len() >= 2).then(|| segments.join("::"))
 }
 
-fn go_receiver(node: Node<'_>, source: &[u8]) -> Option<String> {
+/// The receiver's variable name, when it has one, and its type.
+///
+/// Go has no `self`: a call on the receiver is written with the variable the
+/// receiver was declared with, so both are needed to tell it from a call on some
+/// other value whose type happens to share a method name.
+fn go_receiver_parts(node: Node<'_>, source: &[u8]) -> Option<(Option<String>, String)> {
     let receiver = node.child_by_field_name("receiver")?;
-    let text = receiver.utf8_text(source).ok()?;
-    let last = text.split_whitespace().last()?.trim_matches(['(', ')']);
-    simple_name(last)
+    let mut cursor = receiver.walk();
+    let parameter = receiver.named_children(&mut cursor).next()?;
+    let ty = simple_name(
+        parameter
+            .child_by_field_name("type")?
+            .utf8_text(source)
+            .ok()?,
+    )?;
+    let variable = parameter
+        .child_by_field_name("name")
+        .and_then(|name| name.utf8_text(source).ok())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "_")
+        .map(str::to_string);
+    Some((variable, ty))
 }
 
 fn enclosing(node: Node<'_>, by_node: &HashMap<usize, (String, Kind)>) -> Option<String> {

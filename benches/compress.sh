@@ -6,6 +6,7 @@
 #   MODULES=500 COMMITS=40 benches/compress.sh
 #   ETY=target/release/etymon benches/compress.sh
 set -euo pipefail
+export ETYMON_NO_DAEMON=1
 
 modules=${MODULES:-204}
 commits=${COMMITS:-20}

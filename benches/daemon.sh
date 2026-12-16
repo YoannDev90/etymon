@@ -16,11 +16,12 @@ files=${FILES:-50}
 daemon=${DAEMON:-1}
 
 work=$(mktemp -d)
-trap 'kill "${daemon_pid:-}" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'kill "${daemon_pid:-}" 2>/dev/null || true; "$ety" daemon --stop >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 
 repo="$work/repo"
 mkdir -p "$repo/src"
 cd "$repo"
+export ETYMON_NO_DAEMON=1
 "$ety" init >/dev/null
 
 for index in $(seq 1 "$files"); do
@@ -36,6 +37,7 @@ done
 "$ety" commit -m "base" >/dev/null
 
 if [ "$daemon" = 1 ]; then
+  unset ETYMON_NO_DAEMON
   "$ety" daemon >/dev/null 2>&1 &
   daemon_pid=$!
   socket="$repo/.etymon/etyemond.sock"

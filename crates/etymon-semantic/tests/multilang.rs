@@ -647,3 +647,25 @@ fn a_receiver_method_does_not_fall_back_to_a_top_level_function() {
         "self.fn() is not a call to a top-level fn"
     );
 }
+
+#[test]
+fn a_go_call_resolves_through_the_receiver_variable_only() {
+    let extract = extract(
+        "x.go",
+        "package p\n\ntype A struct{}\ntype B struct{}\n\nfunc (a *A) Run() {}\nfunc (b *B) Run() {}\nfunc (a *A) Do(b *B) { b.Run() }\nfunc (a *A) Self() { a.Run() }\n",
+    );
+    assert!(
+        extract
+            .links
+            .iter()
+            .any(|link| link.from == "A::Self" && link.to == "A::Run"),
+        "a.Run() on the receiver must link"
+    );
+    assert!(
+        !extract
+            .links
+            .iter()
+            .any(|link| link.from == "A::Do" && link.to == "A::Run"),
+        "b.Run() is a call on a *B, not on the *A receiver"
+    );
+}

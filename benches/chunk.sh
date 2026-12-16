@@ -6,6 +6,7 @@
 #   benches/chunk.sh
 #   FILES=32 MIB=8 ROUNDS=3 ETY=target/release/etymon benches/chunk.sh
 set -euo pipefail
+export ETYMON_NO_DAEMON=1
 
 ety=${ETY:-target/release/etymon}
 ety=$(realpath "$ety")
