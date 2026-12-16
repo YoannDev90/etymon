@@ -6,6 +6,8 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
 ### Added
 
 - Signed audit trail: `etymon audit keygen`, `audit checkpoint` and `audit
@@ -26,6 +28,17 @@ header keeps its own major format version.
 - `etymon semantic-diff --noise` reports changed files whose only difference is
   layout, comments or the order of top-level declarations, separately from
   symbol changes. `--json` carries the same report in a `noise` array.
+
+### Fixed
+
+- `etymon semantic-diff --noise` also compares the parse-tree shape, so moving a
+  statement into a block in an indentation-sensitive language is an edit, not
+  whitespace.
+- `etymon map` resolves a Go dotted call only through the method's receiver
+  variable, so a call on another value of a different type no longer links to the
+  enclosing type's method.
+- `benches/chunk.sh`, `benches/compress.sh`, `benches/repack.sh` and
+  `benches/daemon.sh` stop the daemon they start.
 
 ## [0.4.0] - 2026-12-10
 
