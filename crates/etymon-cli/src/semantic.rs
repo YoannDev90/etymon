@@ -1629,7 +1629,7 @@ enum RevisionOp {
 
 /// Splits `HEAD~2^2` into `HEAD` and the operations that follow it.
 fn split_revision(raw: &str) -> Result<(&str, Vec<RevisionOp>)> {
-    let Some(first) = raw.find(|character: char| character == '~' || character == '^') else {
+    let Some(first) = raw.find(['~', '^']) else {
         return Ok((raw, Vec::new()));
     };
     let base = &raw[..first];
