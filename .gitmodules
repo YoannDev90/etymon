@@ -1,0 +1,4 @@
+[submodule "crates/etymon-cli/templates/gitignore"]
+	path = crates/etymon-cli/templates/gitignore
+	url = https://github.com/github/gitignore.git
+	branch = main

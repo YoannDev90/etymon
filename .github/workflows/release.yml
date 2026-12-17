@@ -31,6 +31,8 @@ jobs:
             deb_arch: arm64
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -96,6 +98,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/download-artifact@v4
         with:
           pattern: dist-*
@@ -125,3 +129,10 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "etymon $GITHUB_REF_NAME" \
             --generate-notes $prerelease
+
+  update-gitignore:
+    name: Update gitignore submodule
+    needs: publish
+    permissions:
+      contents: write
+    uses: ./.github/workflows/update-gitignore.yml

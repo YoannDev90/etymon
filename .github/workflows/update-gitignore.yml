@@ -1,0 +1,46 @@
+name: Update gitignore submodule
+
+# The CLI embeds the github/gitignore templates at build time. The submodule
+# pins a commit for reproducible releases; the Release workflow calls this one
+# after publishing, and workflow_dispatch runs it by hand before a release.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-gitignore
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          submodules: recursive
+      - name: Update the submodule
+        run: git submodule update --remote crates/etymon-cli/templates/gitignore
+      - name: Check the templates the CLI embeds
+        run: |
+          set -euo pipefail
+          for name in Rust Python Node Go Java C C++ VisualStudio Ruby Composer Lua Swift Scala Zig Elixir Haskell Dart Kotlin Julia OCaml Agda; do
+            test -f "crates/etymon-cli/templates/gitignore/$name.gitignore"
+          done
+      - name: Commit and push the new pin
+        run: |
+          set -euo pipefail
+          if git diff --quiet HEAD -- crates/etymon-cli/templates/gitignore; then
+            echo "github/gitignore is already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add crates/etymon-cli/templates/gitignore
+          git commit -m "chore: update github/gitignore submodule"
+          git push origin HEAD:main

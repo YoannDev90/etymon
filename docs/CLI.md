@@ -11,7 +11,7 @@ The implementation is split by concern:
 | --- | --- |
 | `crates/etymon-repo/src/ignore.rs` | `.etyignore` parsing and matching |
 | `crates/etymon-cli/src/ignore_cmd.rs` | `ignore init`, `add`, `detect`, `list` |
-| `crates/etymon-cli/templates/gitignore` | vendored github/gitignore templates (CC0-1.0) |
+| `crates/etymon-cli/templates/gitignore` | github/gitignore submodule (CC0-1.0) |
 | `crates/etymon-cli/src/config.rs` | `config`, identity, editor, aliases, color |
 | `crates/etymon-cli/src/plumbing.rs` | `rev-parse`, `ls-files`, `for-each-ref`, `update-ref`, `symbolic-ref`, `check-ignore` |
 | `crates/etymon-cli/src/stage.rs` | `add`, `add -p`, `rm`, `mv` |
@@ -56,8 +56,11 @@ github/gitignore templates:
 - `etymon ignore add [LANG...]` appends templates (detected when omitted) and
   deduplicates patterns already present.
 
-The templates live in `crates/etymon-cli/templates/gitignore` and come from
-github/gitignore (CC0-1.0). Detection uses `etymon_semantic::for_path` for
+The templates are a git submodule of github/gitignore (CC0-1.0) at
+`crates/etymon-cli/templates/gitignore`; initialize it with
+`git submodule update --init --recursive`. The Release workflow calls the
+`Update gitignore submodule` workflow after publishing; it advances the pin to
+upstream `main`. `workflow_dispatch` runs it before a release. Detection uses `etymon_semantic::for_path` for
 source files and a small manifest table (`Cargo.toml`, `package.json`,
 `pyproject.toml`, `go.mod`, `pom.xml`, `build.gradle[.kts]`, `Gemfile`,
 `composer.json`, `mix.exs`, `pubspec.yaml`, `build.sbt`, `Package.swift`,
@@ -211,7 +214,7 @@ exits 0 when a path is ignored and 1 when it is not.
 
 - `.etyignore` is read at the root only; `.etymonignore` is the legacy fallback.
 - Language detection is a heuristic: it skips the build directories above and
-  reads the vendored templates from github/gitignore `main` on 2026-12-16.
+  reads the templates from the pinned github/gitignore submodule.
 - `stash apply` requires the original HEAD.
 - `cherry-pick`, `revert` and `rebase` stop on a conflict; use `merge` when a
   conflict needs to be recorded and resumed.

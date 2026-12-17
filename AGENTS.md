@@ -16,6 +16,7 @@ just as well and is what the last sessions used:
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
+git submodule update --init --recursive
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
@@ -113,9 +114,14 @@ authorization, and `etymon gc` roots.
 `docs/CLI.md` is the reference. `.etyignore` is read at the repository root
 (`Repo::ignore`, with `.etymonignore` as the legacy fallback) and filters every
 scan. `etymon ignore init` detects languages with the semantic extractor and
-common manifests, then writes patterns from the vendored github/gitignore
-templates (`crates/etymon-cli/templates/gitignore`, CC0-1.0); `ignore add`,
-`detect` and `list` complete the command. `config` writes `.etymon/config`
+common manifests, then writes patterns from the github/gitignore submodule
+(`crates/etymon-cli/templates/gitignore`, CC0-1.0); `ignore add`, `detect` and
+`list` complete the command. The Release workflow calls the `Update gitignore
+submodule` workflow after publishing, which advances the pin to upstream
+`main`; initialize the submodule with `git submodule update --init --recursive`
+before building.
+
+`config` writes `.etymon/config`
 (local) or `~/.config/etymon/config`; identity, editor, aliases and color are
 read from it. `stage` keeps `.etymon/stage`; a commit uses it when it is
 non-empty and commits the whole worktree otherwise, which keeps the existing
