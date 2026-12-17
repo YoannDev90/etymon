@@ -72,7 +72,9 @@ authorization, and `etymon gc` roots.
   `benches/chunk.sh`, `benches/repack.sh` and `benches/repack-scale.sh` measure
   compression, chunk reuse, the migration and repack memory/time.
   `benches/integrate.sh` measures a merge and its peak RSS; `benches/scale.sh` runs
-  the 50 000-file status and commit shape.
+  the 50 000-file status and commit shape. `benches/lineage.sh` measures `history`,
+  `blame` and `--worktree` on the 50 000-file shape; `benches/signature-corpus.sh`
+  prints the labelled signature corpus.
   `docs/BENCHMARKS.md` has the numbers and the shape of each run.
 
 ## Repository remotes

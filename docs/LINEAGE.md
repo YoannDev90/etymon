@@ -59,6 +59,14 @@ The commit's author is what is reported, not the daemon's `Entry.actor`: a
 commit can be made offline, and the author is the identity every path records.
 The log actor stays available for a later "which agent" view.
 
+## Cost
+
+`blame` shares one semantic diff and one commit read per parent edge across the
+symbols of a run, so a file with many symbols pays for the diff once. On the
+50 000-file shape in `docs/BENCHMARKS.md`, a 400-symbol file is attributed in
+1.2 s. The first `history` or `blame` in a repository also builds the tree cache:
+18.7 s cold on that shape, 2.3 s warm.
+
 ## Limits
 
 - `--limit N` bounds the commits walked. Zero, the default, means no limit. A

@@ -97,6 +97,35 @@ signature, so a body edit is reported as a signature change. Scala and Kotlin
 give the body a field, so their expression bodies are body-only. A TypeScript
 arrow function is not a symbol today and is not a case.
 
+## Semantic lineage
+
+```sh
+benches/lineage.sh
+FILES=50000 COMMITS=20 RUNS=3 benches/lineage.sh
+WARM=0 FILES=50000 COMMITS=20 RUNS=1 benches/lineage.sh
+```
+
+Measured 2026-12-16 with the release binary on the shape `benches/generate.sh`
+builds: 50 000 modules, 20 revisions touching five modules each, three files of
+400 functions, and `src/big1.rs` touched after the history. `history` follows
+`tokenize`, which no revision touches; `blame` attributes the 400 symbols of
+`src/big1.rs`; `semantic-diff --worktree` edits one module.
+
+| Measurement | Before, cold | After, cold | After, warm |
+|---|---|---|---|
+| `history tokenize` | 18.4 s | 18.7 s | 2.3 s |
+| `blame src/big1.rs` | 275.3 s | 1.2 s | 1.3 s |
+| `semantic-diff --worktree` | 8.3 s | 7.8 s | 7.1 s |
+
+The cold `history` is the one-time tree-cache build over 21 trees of 50 000
+paths; the warm run reads that cache. `blame` used to extract and compare the
+changed paths once per symbol, which is O(symbols²) on a file with many symbols:
+the 400-symbol file took 275.3 s. It now shares one comparison and one commit
+read per parent edge across the symbols of a run, which is 1.2 s, a 226x
+improvement. The `--worktree` numbers are the repository root, which scans and
+folds the 50 000 paths; a workspace refreshes its overlay from the daemon
+watcher and reads only the dirty paths.
+
 ### Call edges resolved
 
 Measured 2026-12-07 with `etymon map --json` on a repository holding the 96

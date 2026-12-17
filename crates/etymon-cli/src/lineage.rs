@@ -5,9 +5,10 @@
 //! one moved it, and which one last touched it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use anyhow::{Result, bail};
-use etymon_core::commit::Identity;
+use etymon_core::commit::{Commit, Identity};
 use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_repo::Repo;
@@ -69,7 +70,8 @@ pub fn history(
     let tree = tree_of(&repo, commit)?;
     let symbols = symbols_at_tree(&repo, &cache, tree)?;
     let (path, symbol) = pick(&symbols, name, path, rev)?;
-    let steps = walk(&repo, &cache, commit, path, symbol, limit)?;
+    let mut shared = WalkCache::new();
+    let steps = walk(&repo, &cache, commit, path, symbol, limit, &mut shared)?;
 
     if json_output {
         let entries: Vec<Value> = steps.iter().map(step_json).collect();
@@ -114,8 +116,9 @@ pub fn blame(path: &str, rev: &str, limit: usize, json_output: bool) -> Result<(
     let file_symbols = symbols.get(path).cloned().unwrap_or_default();
 
     let mut entries = Vec::new();
+    let mut shared = WalkCache::new();
     for symbol in &file_symbols {
-        let steps = walk(&repo, &cache, commit, path, symbol, limit)?;
+        let steps = walk(&repo, &cache, commit, path, symbol, limit, &mut shared)?;
         entries.push((symbol.clone(), steps.first().cloned()));
     }
 
@@ -219,6 +222,69 @@ fn is_named(symbol: &Symbol, name: &str) -> bool {
     symbol.name == name || symbol.name.rsplit("::").next() == Some(name)
 }
 
+/// The semantic diff between one parent tree and one child tree, shared by every
+/// symbol a blame walks.
+struct Comparison {
+    changed: Vec<Vec<u8>>,
+    before: Symbols,
+    changes: Vec<Change>,
+}
+
+/// The per-run caches: the flattened trees and the diff of each edge.
+struct WalkCache {
+    paths: HashMap<Oid, BTreeMap<Vec<u8>, Oid>>,
+    commits: HashMap<Oid, Rc<Commit>>,
+    comparisons: HashMap<(Oid, Oid), Comparison>,
+}
+
+impl WalkCache {
+    fn new() -> Self {
+        Self {
+            paths: HashMap::new(),
+            commits: HashMap::new(),
+            comparisons: HashMap::new(),
+        }
+    }
+
+    fn commit(&mut self, repo: &Repo, oid: Oid) -> Result<Rc<Commit>> {
+        if let Some(commit) = self.commits.get(&oid) {
+            return Ok(Rc::clone(commit));
+        }
+        let Object::Commit(commit) = repo.read_object(oid)? else {
+            bail!("{oid} is not a commit");
+        };
+        let commit = Rc::new(commit);
+        self.commits.insert(oid, Rc::clone(&commit));
+        Ok(commit)
+    }
+
+    fn comparison(
+        &mut self,
+        repo: &Repo,
+        cache: &Cache,
+        parent: Oid,
+        child: Oid,
+    ) -> Result<&Comparison> {
+        let key = (parent, child);
+        if !self.comparisons.contains_key(&key) {
+            let changed = changed_paths_between(repo, parent, child, &mut self.paths)?;
+            let paths: BTreeSet<Vec<u8>> = changed.iter().cloned().collect();
+            let before = extract_paths(repo, cache, parent, &paths)?;
+            let after = extract_paths(repo, cache, child, &paths)?;
+            let changes = compare(&before, &after);
+            self.comparisons.insert(
+                key,
+                Comparison {
+                    changed,
+                    before,
+                    changes,
+                },
+            );
+        }
+        Ok(self.comparisons.get(&key).expect("inserted"))
+    }
+}
+
 /// Walks from `start` back to the commit that introduced the symbol.
 ///
 /// At a merge it follows the first parent that still has the symbol. When neither
@@ -231,21 +297,19 @@ fn walk(
     path: &str,
     symbol: &Symbol,
     limit: usize,
+    shared: &mut WalkCache,
 ) -> Result<Vec<Step>> {
     let mut steps = Vec::new();
     let mut commit_oid = start;
     let mut current_path = path.to_string();
     let mut current = symbol.clone();
     let mut walked = 0;
-    let mut memo: HashMap<Oid, BTreeMap<Vec<u8>, Oid>> = HashMap::new();
 
     loop {
         if limit > 0 && walked >= limit {
             break;
         }
-        let Object::Commit(commit) = repo.read_object(commit_oid)? else {
-            bail!("{commit_oid} is not a commit");
-        };
+        let commit = shared.commit(repo, commit_oid)?;
         if commit.parents.is_empty() {
             steps.push(added(commit_oid, &commit.author, &current_path, &current));
             break;
@@ -253,11 +317,10 @@ fn walk(
 
         let mut advanced = false;
         for parent in &commit.parents {
-            let Object::Commit(parent_commit) = repo.read_object(*parent)? else {
-                continue;
-            };
-            let changed = changed_paths_between(repo, parent_commit.tree, commit.tree, &mut memo)?;
-            if !changed
+            let parent_commit = shared.commit(repo, *parent)?;
+            let comparison = shared.comparison(repo, cache, parent_commit.tree, commit.tree)?;
+            if !comparison
+                .changed
                 .iter()
                 .any(|candidate| candidate.as_slice() == current_path.as_bytes())
             {
@@ -268,12 +331,7 @@ fn walk(
                 break;
             }
 
-            let paths: BTreeSet<Vec<u8>> = changed.into_iter().collect();
-            let before = extract_paths(repo, cache, parent_commit.tree, &paths)?;
-            let after = extract_paths(repo, cache, commit.tree, &paths)?;
-            let changes = compare(&before, &after);
-
-            if let Some(change) = find_change(&changes, &current_path, &current) {
+            if let Some(change) = find_change(&comparison.changes, &current_path, &current) {
                 // Added relative to this parent: another parent may still hold it,
                 // which is how a symbol introduced on a side branch is followed.
                 if !matches!(change, Change::Added { .. }) {
@@ -287,7 +345,8 @@ fn walk(
                     let Some((old_path, old_name)) = counterpart(change) else {
                         return Ok(steps);
                     };
-                    let Some(old_symbol) = find_symbol(&before, old_path, old_name) else {
+                    let Some(old_symbol) = find_symbol(&comparison.before, old_path, old_name)
+                    else {
                         return Ok(steps);
                     };
                     current_path = old_path.to_string();
@@ -299,7 +358,7 @@ fn walk(
                 }
             }
 
-            if find_symbol(&before, &current_path, &current.name).is_some() {
+            if find_symbol(&comparison.before, &current_path, &current.name).is_some() {
                 commit_oid = *parent;
                 walked += 1;
                 advanced = true;

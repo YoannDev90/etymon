@@ -22,6 +22,12 @@ header keeps its own major format version.
   without writing a commit or a log entry. JSON carries `base`, `revision` and
   `worktree`; inside a workspace the overlay is refreshed first and `--base` is
   refused.
+- Every command that takes a revision accepts a Git-style expression: a ref, an
+  oid, or a chain such as `HEAD~2^2` (`~N` follows first parents, `^N` the Nth
+  parent).
+- `etymon blame` shares one semantic diff and one commit read per parent edge
+  across the symbols of a run. On the 50 000-file benchmark shape, a 400-symbol
+  file went from 275 s to 1.2 s.
 - `etymon history <symbol>` follows a symbol through commits, renames and moves,
   and `etymon blame <path>` attributes each symbol to the commit that last
   changed it. Both accept `--rev`, `--limit` and `--json`; `history` also accepts
