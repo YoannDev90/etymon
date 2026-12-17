@@ -17,6 +17,7 @@ use etymon_odb::{Error as OdbError, ObjectDb};
 use etymon_storage::{CloneKind, CloneMode};
 
 use crate::Error;
+use crate::ignore::Ignore;
 use crate::index::{DirStamp, Index};
 use crate::tree_builder::{Change, PathChanges};
 
@@ -155,7 +156,17 @@ pub type Files = BTreeMap<Vec<u8>, (Oid, EntryMode)>;
 
 /// Returns the changes that turn `base` into what `root` contains.
 pub fn diff(root: &Path, base: Option<Oid>, store: &dyn ObjectStore) -> Result<PathChanges, Error> {
-    diff_files(&scan_files(root, store)?, base, store)
+    diff_with(root, base, store, &Ignore::default())
+}
+
+/// Like [`diff`], with `.etymonignore` patterns.
+pub fn diff_with(
+    root: &Path,
+    base: Option<Oid>,
+    store: &dyn ObjectStore,
+    ignore: &Ignore,
+) -> Result<PathChanges, Error> {
+    diff_files(&scan_files_with(root, store, ignore)?, base, store)
 }
 
 /// Like [`diff`], reading only the files whose stamp no longer matches.
@@ -165,7 +176,18 @@ pub fn diff_reusing(
     store: &dyn ObjectStore,
     known: &Index,
 ) -> Result<(PathChanges, Scan), Error> {
-    let scan = scan_files_reusing(root, store, known)?;
+    diff_reusing_with(root, base, store, known, &Ignore::default())
+}
+
+/// Like [`diff_reusing`], with `.etymonignore` patterns.
+pub fn diff_reusing_with(
+    root: &Path,
+    base: Option<Oid>,
+    store: &dyn ObjectStore,
+    known: &Index,
+    ignore: &Ignore,
+) -> Result<(PathChanges, Scan), Error> {
+    let scan = scan_files_reusing_with(root, store, known, ignore)?;
     Ok((diff_files(&scan.files, base, store)?, scan))
 }
 
@@ -237,7 +259,16 @@ fn diff_files(
 /// Nested workspaces are skipped: a directory carrying its own marker is another
 /// workspace's business, not a file of this one.
 pub fn scan_files(root: &Path, store: &dyn ObjectStore) -> Result<Files, Error> {
-    Ok(scan_files_reusing(root, store, &Index::default())?.files)
+    scan_files_with(root, store, &Ignore::default())
+}
+
+/// Like [`scan_files`], with `.etymonignore` patterns.
+pub fn scan_files_with(
+    root: &Path,
+    store: &dyn ObjectStore,
+    ignore: &Ignore,
+) -> Result<Files, Error> {
+    Ok(scan_files_reusing_with(root, store, &Index::default(), ignore)?.files)
 }
 
 /// What a scan found, and how much of the cache it could use.
@@ -264,9 +295,19 @@ pub fn scan_files_reusing(
     store: &dyn ObjectStore,
     known: &Index,
 ) -> Result<Scan, Error> {
+    scan_files_reusing_with(root, store, known, &Ignore::default())
+}
+
+/// Like [`scan_files_reusing`], with `.etymonignore` patterns.
+pub fn scan_files_reusing_with(
+    root: &Path,
+    store: &dyn ObjectStore,
+    known: &Index,
+    ignore: &Ignore,
+) -> Result<Scan, Error> {
     let mut scan = Scan::default();
     let limit = etymon_odb::object_limit()?;
-    walk(root, &[], store, known, &mut scan, limit)?;
+    walk(root, &[], store, known, &mut scan, limit, ignore)?;
     Ok(scan)
 }
 
@@ -277,6 +318,7 @@ fn walk(
     known: &Index,
     scan: &mut Scan,
     limit: u64,
+    ignore: &Ignore,
 ) -> Result<(), Error> {
     let metadata = fs::symlink_metadata(dir)?;
     let stamp = DirStamp::from_metadata(&metadata);
@@ -300,12 +342,15 @@ fn walk(
         let full = dir.join(OsStr::from_bytes(&name));
         let child = entry_path(relative, &name);
         let metadata = fs::symlink_metadata(&full)?;
+        if ignore.matches(&child, metadata.is_dir()) {
+            continue;
+        }
 
         if metadata.is_dir() {
             if full.join(MARKER).is_file() {
                 continue;
             }
-            walk(&full, &child, store, known, scan, limit)?;
+            walk(&full, &child, store, known, scan, limit, ignore)?;
             continue;
         }
 
@@ -347,7 +392,19 @@ pub fn diff_watching(
     known: &Index,
     dirty: &BTreeSet<Vec<u8>>,
 ) -> Result<(PathChanges, Scan), Error> {
-    let scan = scan_files_watching(root, store, known, dirty)?;
+    diff_watching_with(root, base, store, known, dirty, &Ignore::default())
+}
+
+/// Like [`diff_watching`], with `.etymonignore` patterns.
+pub fn diff_watching_with(
+    root: &Path,
+    base: Option<Oid>,
+    store: &dyn ObjectStore,
+    known: &Index,
+    dirty: &BTreeSet<Vec<u8>>,
+    ignore: &Ignore,
+) -> Result<(PathChanges, Scan), Error> {
+    let scan = scan_files_watching_with(root, store, known, dirty, ignore)?;
     Ok((diff_files(&scan.files, base, store)?, scan))
 }
 
@@ -363,12 +420,23 @@ pub fn scan_files_watching(
     known: &Index,
     dirty: &BTreeSet<Vec<u8>>,
 ) -> Result<Scan, Error> {
+    scan_files_watching_with(root, store, known, dirty, &Ignore::default())
+}
+
+/// Like [`scan_files_watching`], with `.etymonignore` patterns.
+pub fn scan_files_watching_with(
+    root: &Path,
+    store: &dyn ObjectStore,
+    known: &Index,
+    dirty: &BTreeSet<Vec<u8>>,
+    ignore: &Ignore,
+) -> Result<Scan, Error> {
     let limit = etymon_odb::object_limit()?;
     let mut scan = Scan {
         files: known
             .files()
             .iter()
-            .filter(|(path, _)| !ignored(root, path))
+            .filter(|(path, _)| !ignored(root, path, ignore))
             .map(|(path, stamp)| (path.clone(), (stamp.oid, stamp.mode)))
             .collect(),
         index: known.clone(),
@@ -376,7 +444,7 @@ pub fn scan_files_watching(
         read: 0,
     };
     for path in known.files().keys() {
-        if ignored(root, path) {
+        if ignored(root, path, ignore) {
             scan.index.remove_file(path);
         }
     }
@@ -398,7 +466,7 @@ pub fn scan_files_watching(
     // missed change to an existing file is still read. This costs one stat per
     // known file, never a read.
     for (path, stamp) in known.files() {
-        if candidates.contains(path) || ignored(root, path) {
+        if candidates.contains(path) || ignored(root, path, ignore) {
             continue;
         }
         let full = root.join(OsStr::from_bytes(path));
@@ -416,7 +484,7 @@ pub fn scan_files_watching(
     }
 
     for path in candidates {
-        if ignored(root, &path) {
+        if ignored(root, &path, ignore) {
             scan.files.remove(&path);
             scan.index.remove_file(&path);
             continue;
@@ -489,7 +557,7 @@ fn mode_of(metadata: &fs::Metadata) -> EntryMode {
 /// A watcher path is relative to the tree root. `.etymon` is skipped at any depth
 /// so a nested repository's state is not committed, and every directory carrying a
 /// workspace marker is skipped with its subtree.
-fn ignored(root: &Path, path: &[u8]) -> bool {
+fn ignored(root: &Path, path: &[u8], ignore: &Ignore) -> bool {
     if path
         .split(|&byte| byte == b'/')
         .any(|part| part == b".etymon")
@@ -497,6 +565,9 @@ fn ignored(root: &Path, path: &[u8]) -> bool {
         return true;
     }
     if path == MARKER.as_bytes() {
+        return true;
+    }
+    if ignore.ignores_path(path) {
         return true;
     }
     let mut full = root.to_path_buf();

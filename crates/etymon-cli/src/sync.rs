@@ -113,6 +113,7 @@ pub fn fetch(
     server: Option<&str>,
     remote_name: &str,
     force: bool,
+    prune: bool,
     tls_ca: Option<PathBuf>,
     tls_server_name: Option<String>,
     json_output: bool,
@@ -121,6 +122,30 @@ pub fn fetch(
     let server = remote_addr(&repo, server, remote_name)?;
     let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
     let updated = fetch_into(&repo, &client, remote_name, force)?;
+    let mut pruned = Vec::new();
+    if prune {
+        let advertised = client.refs().context("read remote refs to prune")?;
+        let prefix = format!("refs/remotes/{remote_name}/");
+        let live: BTreeSet<String> = advertised
+            .refs
+            .keys()
+            .filter_map(|name| name.strip_prefix("refs/heads/"))
+            .map(|branch| format!("{prefix}{branch}"))
+            .collect();
+        let log = Log::open(repo.log_dir())?;
+        let updates: Vec<(String, Oid, Oid)> = log
+            .state()
+            .refs
+            .iter()
+            .filter(|(name, _)| name.starts_with(&prefix) && !live.contains(*name))
+            .map(|(name, oid)| (name.clone(), *oid, Oid::ZERO))
+            .collect();
+        if !updates.is_empty() {
+            pruned = updates.iter().map(|(name, _, _)| name.clone()).collect();
+            let mut log = Log::open(repo.log_dir())?;
+            append_updates(&mut log, updates, true)?;
+        }
+    }
     if json_output {
         crate::json::emit(&crate::json::value(
             "fetch",
@@ -128,13 +153,17 @@ pub fn fetch(
                 "remote": remote_name,
                 "server": server,
                 "updated": updated,
+                "pruned": pruned,
             }),
         ))?;
-    } else if updated.is_empty() {
+    } else if updated.is_empty() && pruned.is_empty() {
         println!("already up to date");
     } else {
         for name in &updated {
             println!("updated {name}");
+        }
+        for name in &pruned {
+            println!("pruned {name}");
         }
     }
     Ok(())
@@ -301,6 +330,7 @@ pub fn pull(
     remote_name: &str,
     branch: Option<&str>,
     force: bool,
+    rebase: bool,
     tls_ca: Option<PathBuf>,
     tls_server_name: Option<String>,
     json_output: bool,
@@ -325,7 +355,11 @@ pub fn pull(
     {
         bail!("remote has no branch {branch}");
     }
-    crate::history::integrate(&tracking, force)?;
+    if rebase {
+        crate::history::rebase(&tracking)?;
+    } else {
+        crate::history::integrate(&tracking, force)?;
+    }
     if json_output {
         crate::json::emit(&crate::json::value(
             "pull",
@@ -333,7 +367,8 @@ pub fn pull(
                 "remote": remote_name,
                 "server": server,
                 "branch": branch,
-                "merged": true,
+                "merged": !rebase,
+                "rebased": rebase,
             }),
         ))?;
     } else {
@@ -564,16 +599,132 @@ fn write_remote(repo: &Repo, name: &str, address: &str) -> Result<()> {
     }
     let mut remotes = read_remotes(repo)?;
     remotes.insert(name.to_string(), address.to_string());
+    write_remotes(repo, &remotes)
+}
+
+fn write_remotes(repo: &Repo, remotes: &BTreeMap<String, String>) -> Result<()> {
     let mut text = String::from(REMOTES_HEADER);
     text.push('\n');
     for (name, address) in remotes {
-        text.push_str(&name);
+        text.push_str(name);
         text.push(' ');
-        text.push_str(&address);
+        text.push_str(address);
         text.push('\n');
     }
     atomic_write(&remotes_path(repo), text.as_bytes())?;
     Ok(())
+}
+
+/// Adds a named remote.
+pub fn remote_add(name: &str, address: &str) -> Result<()> {
+    let repo = discover()?;
+    if read_remotes(&repo)?.contains_key(name) {
+        bail!("remote {name} already exists");
+    }
+    write_remote(&repo, name, address)?;
+    println!("added {name} {address}");
+    Ok(())
+}
+
+/// Lists the configured remotes.
+pub fn remote_list(json_output: bool) -> Result<()> {
+    let repo = discover()?;
+    let remotes = read_remotes(&repo)?;
+    if json_output {
+        let entries: Vec<serde_json::Value> = remotes
+            .iter()
+            .map(|(name, address)| serde_json::json!({"name": name, "address": address}))
+            .collect();
+        crate::json::emit(&crate::json::value(
+            "remote",
+            serde_json::json!({"remotes": entries}),
+        ))?;
+    } else {
+        for (name, address) in remotes {
+            println!("{name}\t{address}");
+        }
+    }
+    Ok(())
+}
+
+/// Changes a remote's address.
+pub fn remote_set_url(name: &str, address: &str) -> Result<()> {
+    let repo = discover()?;
+    if !read_remotes(&repo)?.contains_key(name) {
+        bail!("no remote {name}");
+    }
+    write_remote(&repo, name, address)?;
+    println!("set {name} {address}");
+    Ok(())
+}
+
+/// Removes a remote.
+pub fn remote_remove(name: &str) -> Result<()> {
+    let repo = discover()?;
+    let mut remotes = read_remotes(&repo)?;
+    if remotes.remove(name).is_none() {
+        bail!("no remote {name}");
+    }
+    write_remotes(&repo, &remotes)?;
+    println!("removed {name}");
+    Ok(())
+}
+
+/// Deletes a branch on the remote and its tracking ref.
+#[allow(clippy::too_many_arguments)]
+pub fn delete_remote_branch(
+    server: Option<&str>,
+    remote_name: &str,
+    branch: &str,
+    tls_ca: Option<PathBuf>,
+    tls_server_name: Option<String>,
+    json_output: bool,
+) -> Result<()> {
+    let repo = discover()?;
+    let server = remote_addr(&repo, server, remote_name)?;
+    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let ref_name = format!("refs/heads/{branch}");
+    let mut advertised = client.refs().context("read remote refs")?;
+    if advertised.refs.remove(&ref_name).is_none() {
+        bail!("remote has no branch {branch}");
+    }
+    for attempt in 0..5 {
+        match client.put_refs(&advertised.refs, &advertised.etag) {
+            Ok(_) => {
+                let tracking = format!("refs/remotes/{remote_name}/{branch}");
+                let mut log = Log::open(repo.log_dir())?;
+                let old = log
+                    .state()
+                    .refs
+                    .get(&tracking)
+                    .copied()
+                    .unwrap_or(Oid::ZERO);
+                if old != Oid::ZERO {
+                    append_updates(&mut log, vec![(tracking, old, Oid::ZERO)], true)?;
+                }
+                if json_output {
+                    crate::json::emit(&crate::json::value(
+                        "push",
+                        serde_json::json!({
+                            "remote": remote_name,
+                            "server": server,
+                            "branch": branch,
+                            "deleted": true,
+                        }),
+                    ))?;
+                } else {
+                    println!("deleted {branch} on {remote_name}");
+                }
+                return Ok(());
+            }
+            Err(etymon_cas::http::Error::Status { status: 409, .. }) if attempt < 4 => {
+                advertised = client.refs().context("read remote refs after a conflict")?;
+                advertised.refs.remove(&ref_name);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    bail!("remote refs kept moving; retry the delete")
 }
 
 fn ensure_empty(directory: &Path) -> Result<()> {

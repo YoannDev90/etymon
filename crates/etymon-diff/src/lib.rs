@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use etymon_repo::worktree::Files;
 
-pub use text::{LineChange, TextMerge, merge_text, split_lines};
+pub use text::{LineChange, TextMerge, counts, merge_text, split_lines, unified};
 
 /// The result of a three-way merge.
 #[derive(Clone, Debug, PartialEq, Eq)]

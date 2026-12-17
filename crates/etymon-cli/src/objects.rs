@@ -10,7 +10,7 @@ use etymon_core::object::{Object, ObjectType};
 use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_repo::tree_builder::fold;
-use etymon_repo::worktree::diff;
+use etymon_repo::worktree::diff_with;
 use etymon_repo::{FORMAT_VERSION, Repo};
 use etymon_storage::atomic_write;
 use serde_json::json;
@@ -84,7 +84,7 @@ pub fn write_tree(path: &Path) -> Result<()> {
     let repo = discover()?;
     let _gc = repo.lock_gc_shared()?;
     let root = path.canonicalize()?;
-    let changes = diff(&root, None, repo.objects())?;
+    let changes = diff_with(&root, None, repo.objects(), &repo.ignore()?)?;
     let oid = fold(None, &changes, repo.objects())?;
     println!("{oid}");
     Ok(())

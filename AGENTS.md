@@ -108,6 +108,24 @@ authorization, and `etymon gc` roots.
   `ring` provider (`rustls-no-provider`), because the default `aws-lc-rs`
   provider needs cmake. `docs/UPDATE.md` is the reference.
 
+## Git-compatible daily-driver commands
+
+`docs/CLI.md` is the reference. `.etymonignore` is read at the repository root
+(`Repo::ignore`) and filters every scan. `config` writes `.etymon/config`
+(local) or `~/.config/etymon/config`; identity, editor, aliases and color are
+read from it. `stage` keeps `.etymon/stage`; a commit uses it when it is
+non-empty and commits the whole worktree otherwise, which keeps the existing
+commit-all behaviour. `diff`, `show` and `grep` live in `diff.rs`; `log` grew
+`--oneline`, `--graph`, `--all`, `-p`, `--grep` and `--stat`. `switch`,
+`reset` and `restore` are in `switch.rs` and `reset.rs`; `stash` is in
+`stash.rs`; `merge` writes coarse text markers and a `MERGE_HEAD`/`MERGE_MSG`/
+`ORIG_HEAD` state in `merge.rs`; `cherry-pick`, `revert` and `rebase` replay
+through the first parent and refuse a conflict; `bisect` is linear over the
+first-parent chain. `remote` manages `.etymon/remotes`; `push -u` records
+`branch.<name>.remote`/`.merge` in the local config, `push --delete` removes the
+remote ref, `fetch --prune` drops stale tracking refs and `pull --rebase`
+replays onto the fetched branch. The tests are `tests/git_compat.rs`.
+
 ## Conventions
 
 - Every non-trivial change starts as a GitHub issue and references it in the
@@ -425,7 +443,7 @@ authorization, and `etymon gc` roots.
   reference.
 - `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
   Git sidecar, objects, dictionaries, log, outbox) with a BLAKE3 manifest;
-  `etymon restore <dir> <target>` verifies every digest and length before it
+  `etymon restore-backup <dir> <target>` verifies every digest and length before it
   creates `.etymon`, then `etymon fsck` checks the result. The unit is one
   repository and workspaces/caches/locks are excluded. See `docs/BACKUP.md`.
 - The daemon enforces `ETYMON_RATE_LIMIT` requests per second per principal (0,

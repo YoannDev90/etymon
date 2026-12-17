@@ -1,6 +1,6 @@
 //! Commits, branches and the log.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -14,20 +14,26 @@ use etymon_log::{ChangeId, Entry, EntryId, Log, Operation, State, validate_ref_n
 use etymon_refs::Head;
 use etymon_repo::tree_builder::{Change, fold};
 use etymon_repo::worktree::flatten;
-use etymon_repo::worktree::{diff_reusing, diff_watching};
+use etymon_repo::worktree::{diff_reusing_with, diff_watching_with};
 use etymon_repo::{PathChanges, Ready, Repo, create_commit, merge_base, sync_tree};
 use etymon_workspace::{Stats, Workspace};
 use serde_json::{Value, json};
 
 use crate::json;
-use crate::{actor, discover, identity_from_env, now_seconds, parse_oid, remote};
+use crate::{actor, discover, identity_from_env, now_seconds, remote};
 
 pub(crate) const MAIN: &str = etymon_refs::MAIN;
 
-pub fn commit(message: &str, branch: Option<&str>, offline: bool, verify: bool) -> Result<()> {
+pub fn commit(
+    message: Option<&str>,
+    branch: Option<&str>,
+    offline: bool,
+    verify: bool,
+    amend: bool,
+) -> Result<()> {
     match Workspace::find(Path::new("."))? {
-        Some(workspace) => commit_workspace(workspace, message, offline, verify),
-        None => commit_root(message, branch, offline, verify),
+        Some(workspace) => commit_workspace(workspace, message, offline, verify, amend),
+        None => commit_root(message, branch, offline, verify, amend),
     }
 }
 
@@ -47,7 +53,13 @@ fn projected_state(log: &Log, outbox: &Outbox, offline: bool) -> Result<State> {
     Ok(log.state().clone())
 }
 
-fn commit_root(message: &str, branch: Option<&str>, offline: bool, verify: bool) -> Result<()> {
+fn commit_root(
+    message: Option<&str>,
+    branch: Option<&str>,
+    offline: bool,
+    verify: bool,
+    amend: bool,
+) -> Result<()> {
     let repo = discover()?;
     let _gc = repo.lock_gc_shared()?;
     let mut log = Log::open(repo.log_dir())?;
@@ -64,6 +76,32 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool, verify: bool)
     let ref_name = format!("refs/heads/{branch}");
     validate_ref_name(&ref_name)?;
     let head = state.refs.get(&ref_name).copied();
+    let old = if amend {
+        let Some(commit) = head else {
+            bail!("nothing to amend");
+        };
+        match repo.read_object(commit)? {
+            Object::Commit(commit) => Some(commit),
+            _ => bail!("{ref_name} points at {commit}, which is not a commit"),
+        }
+    } else {
+        None
+    };
+    let config = crate::config::Config::load(Some(repo.root()))?;
+    let initial = old
+        .as_ref()
+        .map(|commit| String::from_utf8_lossy(&commit.message).into_owned())
+        .unwrap_or_default();
+    let message = if amend {
+        Some(crate::config::resolve_message(
+            message,
+            &initial,
+            &crate::hooks::message_path(&repo),
+            &config,
+        )?)
+    } else {
+        message.map(str::to_string)
+    };
     let base_tree = match head {
         Some(commit) => match repo.read_object(commit)? {
             Object::Commit(commit) => Some(commit.tree),
@@ -72,6 +110,7 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool, verify: bool)
         None => None,
     };
 
+    let ignore = repo.ignore()?;
     let index = repo.index_path();
     let now = now_seconds();
     let all = Stats::read(&index);
@@ -99,40 +138,66 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool, verify: bool)
         }
     };
 
-    let (changes, stats, marker) = match dirty {
-        Some((started, version, mut paths)) => {
-            // A stamp taken in this same second is not trustworthy either way.
-            paths.extend(
-                all.files()
-                    .iter()
-                    .filter(|(_, stamp)| stamp.mtime >= now)
-                    .map(|(path, _)| path.clone()),
-            );
-            let (changes, scan) =
-                diff_watching(repo.root(), base_tree, repo.objects(), &known, &paths)?;
-            (changes, scan.index, Some((started, version)))
-        }
-        None => {
-            let (changes, scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
-            (changes, scan.index, watching)
+    let stage = crate::stage::Stage::read(&repo)?;
+    let (changes, stats, marker) = if !stage.is_empty() {
+        (stage.changes(), None, None)
+    } else {
+        match dirty {
+            Some((started, version, mut paths)) => {
+                // A stamp taken in this same second is not trustworthy either way.
+                paths.extend(
+                    all.files()
+                        .iter()
+                        .filter(|(_, stamp)| stamp.mtime >= now)
+                        .map(|(path, _)| path.clone()),
+                );
+                let (changes, scan) = diff_watching_with(
+                    repo.root(),
+                    base_tree,
+                    repo.objects(),
+                    &known,
+                    &paths,
+                    &ignore,
+                )?;
+                (changes, Some(scan.index), Some((started, version)))
+            }
+            None => {
+                let (changes, scan) =
+                    diff_reusing_with(repo.root(), base_tree, repo.objects(), &known, &ignore)?;
+                (changes, Some(scan.index), watching)
+            }
         }
     };
 
-    if changes.is_empty() {
-        if !offline {
-            remote::record(&stats, marker)?;
+    let message_changed = amend && message.as_deref() != Some(initial.as_str());
+    if changes.is_empty() && !message_changed {
+        if !offline && let Some(stats) = &stats {
+            remote::record(stats, marker)?;
         }
-        println!("nothing to commit");
+        println!(
+            "{}",
+            if amend {
+                "nothing to amend"
+            } else {
+                "nothing to commit"
+            }
+        );
         return Ok(());
     }
 
     let hooks = crate::hooks::runner(&repo);
     let env = [("ETYMON_BRANCH", branch.clone())];
     crate::hooks::aborting(&hooks, "pre-commit", repo.root(), &[], &env, verify)?;
+    let message = match message {
+        Some(message) => message,
+        None => {
+            crate::config::resolve_message(None, "", &crate::hooks::message_path(&repo), &config)?
+        }
+    };
     let message = crate::hooks::commit_msg(
         &hooks,
         repo.root(),
-        message,
+        &message,
         &crate::hooks::message_path(&repo),
         &env,
         verify,
@@ -140,8 +205,15 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool, verify: bool)
 
     let tree = fold(base_tree, &changes, repo.objects())?;
     let identity = identity_from_env()?;
-    let base = head.unwrap_or(Oid::ZERO);
-    let parents: Vec<Oid> = head.into_iter().collect();
+    let base = match &old {
+        Some(commit) => commit.parents.first().copied().unwrap_or(Oid::ZERO),
+        None => head.unwrap_or(Oid::ZERO),
+    };
+    let parents: Vec<Oid> = match &old {
+        Some(commit) => commit.parents.clone(),
+        None => head.into_iter().collect(),
+    };
+    let ref_old = head.unwrap_or(Oid::ZERO);
     let commit_oid = create_commit(
         &repo,
         tree,
@@ -168,7 +240,7 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool, verify: bool)
             },
             Operation::RefUpdated {
                 name: ref_name,
-                old: base,
+                old: ref_old,
                 new: commit_oid,
             },
         ],
@@ -179,7 +251,12 @@ fn commit_root(message: &str, branch: Option<&str>, offline: bool, verify: bool)
         eprintln!("queued {commit_oid}; run `etymon sync`");
     } else {
         remote::append(&mut log, entry)?;
-        remote::record(&stats, marker)?;
+        if let Some(stats) = &stats {
+            remote::record(stats, marker)?;
+        }
+    }
+    if !stage.is_empty() {
+        crate::stage::Stage::clear(&repo)?;
     }
     crate::hooks::advisory(
         &hooks,
@@ -267,7 +344,7 @@ pub fn branch(
     let ref_name = format!("refs/heads/{name}");
     validate_ref_name(&ref_name)?;
     let target = match start {
-        Some(raw) => parse_oid(raw)?,
+        Some(raw) => crate::semantic::resolve(&repo, raw)?,
         None => {
             let head = Head::read_or_default(&repo.head_path())?;
             let ref_name = head
@@ -467,71 +544,174 @@ fn append_ref_update(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<
     remote::append(log, entry)
 }
 
-pub fn log(raw: Option<&str>, limit: usize, json_output: bool) -> Result<()> {
+/// Options for `etymon log`.
+pub struct LogOptions<'a> {
+    /// Revision to start from.
+    pub start: Option<&'a str>,
+    /// Maximum number of commits; zero is unlimited.
+    pub limit: usize,
+    /// One line per commit.
+    pub oneline: bool,
+    /// Draw a text graph.
+    pub graph: bool,
+    /// Walk every branch and tag.
+    pub all: bool,
+    /// Include the patch.
+    pub patch: bool,
+    /// Only commits whose message contains this text.
+    pub grep: Option<&'a str>,
+    /// Include a per-file stat.
+    pub stat: bool,
+}
+
+pub fn log(options: LogOptions<'_>, json_output: bool) -> Result<()> {
     let repo: Repo = discover()?;
-    let start = match raw {
-        Some(raw) => parse_oid(raw)?,
-        None => {
-            let log = Log::open(repo.log_dir())?;
-            let name = Workspace::find(Path::new("."))?
-                .map(|workspace| workspace.branch().to_string())
-                .filter(|branch| !branch.is_empty());
-            match name {
-                Some(name) => log
-                    .state()
-                    .refs
-                    .get(&name)
-                    .copied()
-                    .ok_or_else(|| anyhow!("{name} does not exist yet"))?,
-                None => Head::read_or_default(&repo.head_path())?
-                    .resolve(&log)
-                    .ok_or_else(|| anyhow!("HEAD does not point at a commit"))?,
-            }
+    let log = Log::open(repo.log_dir())?;
+    let starts: Vec<Oid> = if options.all {
+        let mut tips: Vec<Oid> = log
+            .state()
+            .refs
+            .iter()
+            .filter(|(name, _)| name.starts_with("refs/heads/") || name.starts_with("refs/tags/"))
+            .map(|(_, oid)| *oid)
+            .collect();
+        tips.sort();
+        tips.dedup();
+        if tips.is_empty() {
+            bail!("no refs to walk");
         }
+        tips
+    } else {
+        let start = match options.start {
+            Some(raw) => crate::semantic::resolve(&repo, raw)?,
+            None => {
+                let name = Workspace::find(Path::new("."))?
+                    .map(|workspace| workspace.branch().to_string())
+                    .filter(|branch| !branch.is_empty());
+                match name {
+                    Some(name) => log
+                        .state()
+                        .refs
+                        .get(&name)
+                        .copied()
+                        .ok_or_else(|| anyhow!("{name} does not exist yet"))?,
+                    None => Head::read_or_default(&repo.head_path())?
+                        .resolve(&log)
+                        .ok_or_else(|| anyhow!("HEAD does not point at a commit"))?,
+                }
+            }
+        };
+        vec![start]
     };
 
-    let mut stack = vec![start];
+    let mut stack = starts;
     let mut seen = HashSet::new();
-    let mut commits = Vec::new();
-    let mut truncated = false;
+    let mut commits: Vec<(Oid, etymon_core::commit::Commit)> = Vec::new();
     while let Some(oid) = stack.pop() {
         if !seen.insert(oid) {
             continue;
         }
-        if limit > 0 && commits.len() == limit {
-            truncated = true;
-            break;
-        }
-        let Object::Commit(commit) = repo.read_object(oid)? else {
-            bail!("{oid} is not a commit");
-        };
-        if json_output {
-            commits.push(json!({
-                "oid": oid.to_hex(),
-                "tree": commit.tree.to_hex(),
-                "parents": commit.parents.iter().map(|oid| oid.to_hex()).collect::<Vec<_>>(),
-                "author": identity_json(&commit.author),
-                "committer": identity_json(&commit.committer),
-                "message": String::from_utf8_lossy(&commit.message),
-            }));
-        } else {
-            println!("commit {oid}");
-            println!("Author: {}", commit.author.encode());
-            println!();
-            for line in String::from_utf8_lossy(&commit.message).lines() {
-                println!("    {line}");
+        let commit = match repo.read_object(oid)? {
+            Object::Commit(commit) => commit,
+            Object::Tag(tag) => {
+                stack.push(tag.object);
+                continue;
             }
-            println!();
-        }
+            _ => bail!("{oid} is not a commit"),
+        };
         for parent in commit.parents.iter().rev() {
             stack.push(*parent);
         }
+        if let Some(grep) = options.grep {
+            let needle = grep.to_lowercase();
+            if !String::from_utf8_lossy(&commit.message)
+                .to_lowercase()
+                .contains(&needle)
+            {
+                continue;
+            }
+        }
+        commits.push((oid, commit));
     }
+    let truncated = options.limit > 0 && commits.len() > options.limit;
+    if options.limit > 0 {
+        commits.truncate(options.limit);
+    }
+
+    let config = crate::config::Config::load(Some(repo.root()))?;
+    let color = crate::config::color_enabled(&config);
+
     if json_output {
+        let commits: Vec<Value> = commits
+            .iter()
+            .map(|(oid, commit)| {
+                json!({
+                    "oid": oid.to_hex(),
+                    "tree": commit.tree.to_hex(),
+                    "parents": commit.parents.iter().map(|oid| oid.to_hex()).collect::<Vec<_>>(),
+                    "author": identity_json(&commit.author),
+                    "committer": identity_json(&commit.committer),
+                    "message": String::from_utf8_lossy(&commit.message),
+                })
+            })
+            .collect();
         json::emit(&json::value(
             "log",
             json!({"commits": commits, "truncated": truncated}),
         ))?;
+        return Ok(());
+    }
+
+    let mut lanes: Vec<Oid> = Vec::new();
+    for (oid, commit) in &commits {
+        let (first, rest) = if options.graph {
+            let lane = lanes
+                .iter()
+                .position(|lane| lane == oid)
+                .unwrap_or_else(|| {
+                    lanes.push(*oid);
+                    lanes.len() - 1
+                });
+            let first: String = (0..lanes.len())
+                .map(|index| if index == lane { "* " } else { "| " })
+                .collect();
+            let rest: String = (0..lanes.len()).map(|_| "| ").collect();
+            if commit.parents.is_empty() {
+                lanes.remove(lane);
+            } else {
+                lanes[lane] = commit.parents[0];
+                for parent in &commit.parents[1..] {
+                    if !lanes.contains(parent) {
+                        lanes.insert(lane + 1, *parent);
+                    }
+                }
+            }
+            let mut unique = HashSet::new();
+            lanes.retain(|lane| unique.insert(*lane));
+            (first, rest)
+        } else {
+            (String::new(), String::new())
+        };
+
+        if options.oneline {
+            let subject = String::from_utf8_lossy(&commit.message)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            println!("{first}{} {subject}", &oid.to_hex()[..12]);
+        } else {
+            println!("{first}commit {oid}");
+            println!("{rest}Author: {}", commit.author.encode());
+            println!("{rest}");
+            for line in String::from_utf8_lossy(&commit.message).lines() {
+                println!("{rest}    {line}");
+            }
+            println!("{rest}");
+        }
+        if options.patch || options.stat {
+            crate::diff::print_commit(&repo, *oid, options.stat, color)?;
+        }
     }
     Ok(())
 }
@@ -592,10 +772,14 @@ fn short(oid: &Oid) -> String {
 
 fn commit_workspace(
     mut workspace: Workspace,
-    message: &str,
+    message: Option<&str>,
     offline: bool,
     verify: bool,
+    amend: bool,
 ) -> Result<()> {
+    if amend {
+        bail!("--amend is not supported in a workspace; commit from the repository root");
+    }
     let root = workspace.root().to_path_buf();
     let repo = workspace.repo().clone();
     let mut log = Log::open(repo.log_dir())?;
@@ -713,10 +897,13 @@ fn commit_workspace(
         .to_string();
     let env = [("ETYMON_BRANCH", branch)];
     crate::hooks::aborting(&hooks, "pre-commit", &root, &[], &env, verify)?;
+    let config = crate::config::Config::load(Some(repo.root()))?;
+    let message =
+        crate::config::resolve_message(message, "", &crate::hooks::message_path(&repo), &config)?;
     let message = crate::hooks::commit_msg(
         &hooks,
         &root,
-        message,
+        &message,
         &crate::hooks::message_path(&repo),
         &env,
         verify,
@@ -1358,7 +1545,9 @@ fn root_matches(repo: &Repo, base: Oid) -> Result<bool> {
     let base_tree = Some(tree_of(repo, base)?);
     let now = now_seconds();
     let known = Stats::read(&repo.index_path()).trusted_before(now);
-    let (changes, _scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
+    let ignore = repo.ignore()?;
+    let (changes, _scan) =
+        diff_reusing_with(repo.root(), base_tree, repo.objects(), &known, &ignore)?;
     Ok(changes.is_empty())
 }
 
@@ -1431,4 +1620,204 @@ fn refine(
         TextMerge::Conflicted(ranges) => Refined::Lines(ranges),
         TextMerge::Binary => Refined::Binary,
     })
+}
+
+fn current_head(repo: &Repo, log: &Log) -> Result<Oid> {
+    Head::read_or_default(&repo.head_path())?
+        .resolve(log)
+        .ok_or_else(|| anyhow!("HEAD does not point at a commit"))
+}
+
+fn move_current(repo: &Repo, old: Oid, new: Oid) -> Result<()> {
+    match Head::read_or_default(&repo.head_path())? {
+        Head::Symbolic(name) => crate::switch::move_ref(repo, &name, old, new),
+        Head::Detached(_) => Head::Detached(new)
+            .write(&repo.head_path())
+            .map_err(Into::into),
+    }
+}
+
+fn sync_after_move(repo: &Repo, old: Oid, new: Oid) -> Result<()> {
+    sync_tree(
+        tree_of(repo, new)?,
+        tree_of(repo, old)?,
+        repo.root(),
+        repo.objects(),
+    )?;
+    Ok(())
+}
+
+fn require_clean(repo: &Repo, head: Oid) -> Result<()> {
+    let changes = etymon_repo::worktree::diff_with(
+        repo.root(),
+        Some(tree_of(repo, head)?),
+        repo.objects(),
+        &repo.ignore()?,
+    )?;
+    if !changes.is_empty() {
+        let paths: Vec<String> = changes
+            .keys()
+            .take(5)
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        bail!(
+            "local changes would be overwritten: {}{}",
+            paths.join(", "),
+            if changes.len() > paths.len() {
+                ", ..."
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(())
+}
+
+fn apply_commit(repo: &Repo, source: Oid, onto: Oid, reverse: bool) -> Result<Oid> {
+    let Object::Commit(commit) = repo.read_object(source)? else {
+        bail!("{source} is not a commit");
+    };
+    let parent = commit.parents.first().copied();
+    let parent_tree = match parent {
+        Some(parent) => Some(tree_of(repo, parent)?),
+        None => None,
+    };
+    let source_tree = commit.tree;
+    let ours_tree = tree_of(repo, onto)?;
+    let (base_tree, theirs_tree) = if reverse {
+        (Some(source_tree), parent_tree)
+    } else {
+        (parent_tree, Some(source_tree))
+    };
+    let base = match base_tree {
+        Some(tree) => flatten(tree, repo.objects())?,
+        None => BTreeMap::new(),
+    };
+    let ours = flatten(ours_tree, repo.objects())?;
+    let theirs = match theirs_tree {
+        Some(tree) => flatten(tree, repo.objects())?,
+        None => BTreeMap::new(),
+    };
+    let merged = merge(&base, &ours, &theirs);
+    if !merged.is_clean() {
+        let paths: Vec<String> = merged
+            .conflicts
+            .iter()
+            .take(5)
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        bail!(
+            "conflict in {}{}; resolve it by hand",
+            paths.join(", "),
+            if merged.conflicts.len() > paths.len() {
+                ", ..."
+            } else {
+                ""
+            }
+        );
+    }
+    let mut changes = PathChanges::new();
+    for (path, (oid, mode)) in &merged.files {
+        if ours.get(path) != Some(&(*oid, *mode)) {
+            changes.insert(
+                path.clone(),
+                Change::Put {
+                    oid: *oid,
+                    mode: *mode,
+                },
+            );
+        }
+    }
+    for path in ours.keys() {
+        if !merged.files.contains_key(path) {
+            changes.insert(path.clone(), Change::Delete);
+        }
+    }
+    let tree = fold(Some(ours_tree), &changes, repo.objects())?;
+    let committer = identity_from_env()?;
+    let author = if reverse {
+        committer.clone()
+    } else {
+        commit.author.clone()
+    };
+    let message = if reverse {
+        let subject = String::from_utf8_lossy(&commit.message)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        format!("Revert \"{subject}\"\n\nThis reverts commit {source}.\n")
+    } else {
+        String::from_utf8_lossy(&commit.message).into_owned()
+    };
+    Ok(create_commit(
+        repo,
+        tree,
+        &[onto],
+        &author,
+        &committer,
+        message.as_bytes(),
+        Vec::new(),
+    )?)
+}
+
+/// Applies one commit on top of HEAD.
+pub fn cherry_pick(reference: &str) -> Result<()> {
+    let repo = discover()?;
+    let log = Log::open(repo.log_dir())?;
+    let head = current_head(&repo, &log)?;
+    require_clean(&repo, head)?;
+    let source = crate::semantic::resolve(&repo, reference)?;
+    let new = apply_commit(&repo, source, head, false)?;
+    move_current(&repo, head, new)?;
+    sync_after_move(&repo, head, new)?;
+    println!("{new}");
+    Ok(())
+}
+
+/// Creates a commit that undoes one commit.
+pub fn revert(reference: &str) -> Result<()> {
+    let repo = discover()?;
+    let log = Log::open(repo.log_dir())?;
+    let head = current_head(&repo, &log)?;
+    require_clean(&repo, head)?;
+    let source = crate::semantic::resolve(&repo, reference)?;
+    let new = apply_commit(&repo, source, head, true)?;
+    move_current(&repo, head, new)?;
+    sync_after_move(&repo, head, new)?;
+    println!("{new}");
+    Ok(())
+}
+
+/// Replays the current branch's first-parent commits onto `upstream`.
+pub fn rebase(upstream: &str) -> Result<()> {
+    let repo = discover()?;
+    let log = Log::open(repo.log_dir())?;
+    let head = current_head(&repo, &log)?;
+    require_clean(&repo, head)?;
+    let upstream = crate::semantic::resolve(&repo, upstream)?;
+    let base = merge_base(&repo, head, upstream)?
+        .ok_or_else(|| anyhow!("{head} and {upstream} have no common ancestor"))?;
+    let mut chain = Vec::new();
+    let mut cursor = head;
+    while cursor != base {
+        let Object::Commit(commit) = repo.read_object(cursor)? else {
+            bail!("{cursor} is not a commit");
+        };
+        chain.push(cursor);
+        cursor = commit
+            .parents
+            .first()
+            .copied()
+            .ok_or_else(|| anyhow!("{cursor} has no first parent"))?;
+    }
+    chain.reverse();
+    let mut current = upstream;
+    for commit in chain {
+        current = apply_commit(&repo, commit, current, false)?;
+    }
+    move_current(&repo, head, current)?;
+    sync_after_move(&repo, head, current)?;
+    println!("rebased onto {upstream}");
+    Ok(())
 }

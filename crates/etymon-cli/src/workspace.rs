@@ -11,7 +11,7 @@ use etymon_log::Log;
 use etymon_refs::Head;
 use etymon_repo::materialize_fresh;
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::diff_reusing;
+use etymon_repo::worktree::diff_reusing_with;
 use etymon_repo::{Repo, TreeCache};
 use etymon_workspace::{
     Backend, Stats, Status, Workspace, agent_from_env, enforce_limit, list as list_workspaces,
@@ -318,13 +318,17 @@ pub fn status(json_output: bool) -> Result<()> {
     };
 
     let status = workspace.status()?;
-    print_status(&status, json_output)?;
+    let config = crate::config::Config::load(Some(workspace.repo().root()))?;
+    let color = crate::config::color_enabled(&config);
+    print_status(&status, json_output, color)?;
     Ok(())
 }
 
 /// Reports the repository's own directory against the main branch.
 fn root_status(json_output: bool) -> Result<()> {
     let repo = discover()?;
+    let config = crate::config::Config::load(Some(repo.root()))?;
+    let color = crate::config::color_enabled(&config);
     let log = Log::open(repo.log_dir())?;
     let base = Head::read_or_default(&repo.head_path())?.resolve(&log);
     let base_tree = match base {
@@ -337,7 +341,13 @@ fn root_status(json_output: bool) -> Result<()> {
 
     let now = now_seconds();
     let known = Stats::read(&repo.index_path()).trusted_before(now);
-    let (changes, _scan) = diff_reusing(repo.root(), base_tree, repo.objects(), &known)?;
+    let (changes, _scan) = diff_reusing_with(
+        repo.root(),
+        base_tree,
+        repo.objects(),
+        &known,
+        &repo.ignore()?,
+    )?;
     let base_files = match base_tree {
         Some(tree) => TreeCache::open(Repo::metadata_dir(repo.root()).join("trees-v1"))?
             .flatten(tree, repo.objects())?,
@@ -352,11 +362,11 @@ fn root_status(json_output: bool) -> Result<()> {
             Change::Delete => status.deleted.push(path),
         }
     }
-    print_status(&status, json_output)?;
+    print_status(&status, json_output, color)?;
     Ok(())
 }
 
-fn print_status(status: &Status, json_output: bool) -> Result<()> {
+fn print_status(status: &Status, json_output: bool, color: bool) -> Result<()> {
     if json_output {
         let paths = |paths: &[Vec<u8>]| {
             paths
@@ -376,16 +386,28 @@ fn print_status(status: &Status, json_output: bool) -> Result<()> {
         return Ok(());
     }
     for path in &status.added {
-        println!("A {}", String::from_utf8_lossy(path));
+        println!(
+            "{} {}",
+            crate::config::paint(color, "32", "A"),
+            String::from_utf8_lossy(path)
+        );
     }
     for path in &status.modified {
-        println!("M {}", String::from_utf8_lossy(path));
+        println!(
+            "{} {}",
+            crate::config::paint(color, "33", "M"),
+            String::from_utf8_lossy(path)
+        );
     }
     for path in &status.deleted {
-        println!("D {}", String::from_utf8_lossy(path));
+        println!(
+            "{} {}",
+            crate::config::paint(color, "31", "D"),
+            String::from_utf8_lossy(path)
+        );
     }
     if status.is_empty() {
-        println!("clean");
+        println!("{}", crate::config::paint(color, "32", "clean"));
     }
     Ok(())
 }

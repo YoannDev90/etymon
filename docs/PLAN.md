@@ -581,7 +581,7 @@ commit, lives in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 
 ## Backup
 
-`etymon backup` and `etymon restore` cover one repository's durable state, not a
+`etymon backup` and `etymon restore-backup` cover one repository's durable state, not a
 collection: the header, `HEAD`, the ready list, the Git sidecar, objects,
 dictionaries, the log and the offline outbox. A BLAKE3 manifest names every file
 with its length and digest; restore verifies the manifest and every file before

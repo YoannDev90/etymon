@@ -22,6 +22,7 @@ use etymon_storage::{LockFile, atomic_write};
 
 pub mod commit_builder;
 pub mod dag;
+pub mod ignore;
 pub mod index;
 mod materialize;
 pub mod tree_builder;
@@ -30,6 +31,7 @@ pub mod worktree;
 
 pub use commit_builder::create_commit;
 pub use dag::merge_base;
+pub use ignore::Ignore;
 pub use index::{DirStamp, Index};
 pub use materialize::{Stats, materialize, materialize_fresh, sync_tree};
 pub use tree_builder::{Change, PathChanges, TreeStore, fold};
@@ -471,6 +473,16 @@ impl Repo {
     /// Takes the collection guard exclusively: no writer may run during collection.
     pub fn lock_gc_exclusive(&self) -> Result<GcLock, Error> {
         GcLock::acquire(self.gc_lock_path(), false)
+    }
+
+    /// Reads `.etymonignore` from the repository root.
+    pub fn ignore(&self) -> Result<Ignore, Error> {
+        let path = self.root.join(".etymonignore");
+        match fs::read(&path) {
+            Ok(bytes) => Ok(Ignore::parse(&String::from_utf8_lossy(&bytes))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ignore::default()),
+            Err(error) => Err(Error::Io(error)),
+        }
     }
 
     /// Returns the object database.

@@ -176,7 +176,7 @@ one item is unchecked.
    printf 'release smoke\n' > smoke.txt
    etymon commit -m smoke
    etymon backup "$tmp/snapshot"
-   etymon restore "$tmp/snapshot" "$tmp/restored"
+   etymon restore-backup "$tmp/snapshot" "$tmp/restored"
    cd "$tmp/restored"
    etymon fsck
    etymon log --limit 1

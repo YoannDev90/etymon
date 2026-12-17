@@ -2,7 +2,10 @@
 
 mod audit;
 mod backup;
+mod bisect;
 mod cas;
+mod config;
+mod diff;
 mod fsck;
 mod gc;
 mod git;
@@ -11,10 +14,16 @@ mod hooks;
 mod index;
 mod json;
 mod lineage;
+mod merge;
 mod objects;
+mod plumbing;
 mod raft;
 mod remote;
+mod reset;
 mod semantic;
+mod stage;
+mod stash;
+mod switch;
 mod sync;
 mod update;
 mod workspace;
@@ -345,11 +354,247 @@ pub enum IndexAction {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read or write configuration.
+    Config {
+        /// Use the global file.
+        #[arg(long)]
+        global: bool,
+        /// List every pair.
+        #[arg(long)]
+        list: bool,
+        /// Remove the key instead of setting it.
+        #[arg(long)]
+        unset: bool,
+        /// Key to read, set or remove.
+        key: Option<String>,
+        /// Value to set.
+        value: Option<String>,
+    },
     /// Create an empty repository.
     Init {
         /// Directory to initialise.
         #[arg(default_value = ".")]
         path: PathBuf,
+    },
+    /// Resolve a revision to an object id.
+    RevParse {
+        /// Print the repository root.
+        #[arg(long)]
+        show_toplevel: bool,
+        /// Print the metadata directory.
+        #[arg(long)]
+        git_dir: bool,
+        /// Print whether the current directory is inside a worktree.
+        #[arg(long)]
+        is_inside_work_tree: bool,
+        /// Print a short object id.
+        #[arg(long)]
+        short: bool,
+        /// Revision; HEAD by default.
+        rev: Option<String>,
+    },
+    /// List the paths in a tree.
+    LsFiles {
+        /// Print mode and object id.
+        #[arg(long)]
+        stage: bool,
+        /// Revision; HEAD by default.
+        #[arg(long)]
+        rev: Option<String>,
+        /// Paths to list; after `--`.
+        #[arg(last = true)]
+        paths: Vec<String>,
+    },
+    /// List refs.
+    ForEachRef {
+        /// Only refs whose name contains this.
+        pattern: Option<String>,
+        /// Format with %(refname), %(refname:short), %(objectname).
+        #[arg(long)]
+        format: Option<String>,
+    },
+    /// Move a ref.
+    UpdateRef {
+        /// Ref name.
+        name: String,
+        /// New value.
+        new: String,
+        /// Expected old value.
+        #[arg(long)]
+        old: Option<String>,
+    },
+    /// Read or write HEAD.
+    SymbolicRef {
+        /// Print the short name.
+        #[arg(long)]
+        short: bool,
+        /// Ref name; HEAD by default.
+        name: Option<String>,
+        /// New target.
+        target: Option<String>,
+    },
+    /// Stage paths.
+    Add {
+        /// Stage every change.
+        #[arg(short = 'A', long)]
+        all: bool,
+        /// Choose hunks interactively.
+        #[arg(short = 'p', long)]
+        patch: bool,
+        /// Paths to stage.
+        paths: Vec<String>,
+    },
+    /// Remove tracked paths.
+    Rm {
+        /// Only unstage; keep the worktree files.
+        #[arg(long)]
+        cached: bool,
+        /// Paths to remove.
+        paths: Vec<String>,
+    },
+    /// Rename a file and stage both sides.
+    Mv {
+        /// Source.
+        from: String,
+        /// Destination.
+        to: String,
+    },
+    /// Manage remotes.
+    Remote {
+        #[command(subcommand)]
+        action: RemoteAction,
+    },
+    /// Save and restore worktree changes.
+    Stash {
+        #[command(subcommand)]
+        action: Option<StashAction>,
+    },
+    /// Switch to a branch in place.
+    Switch {
+        /// Branch to switch to.
+        branch: Option<String>,
+        /// Create a branch and switch to it.
+        #[arg(short = 'c', long)]
+        create: Option<String>,
+        /// Start point for --create.
+        #[arg(long)]
+        start: Option<String>,
+    },
+    /// Find the first bad commit by bisection.
+    Bisect {
+        #[command(subcommand)]
+        action: BisectAction,
+    },
+    /// Merge a branch into the current one.
+    Merge {
+        /// Branch to merge.
+        branch: Option<String>,
+        /// Continue after resolving conflicts.
+        #[arg(long = "continue")]
+        continue_merge: bool,
+        /// Abort the merge.
+        #[arg(long)]
+        abort: bool,
+    },
+    /// Apply one commit on top of HEAD.
+    CherryPick {
+        /// Commit to apply.
+        reference: String,
+    },
+    /// Create a commit that undoes one commit.
+    Revert {
+        /// Commit to undo.
+        reference: String,
+    },
+    /// Replay the current branch onto another revision.
+    Rebase {
+        /// Revision to replay onto.
+        upstream: String,
+    },
+    /// Move HEAD or the current branch.
+    Reset {
+        /// Keep the worktree and the stage.
+        #[arg(long, conflicts_with_all = ["mixed", "hard"])]
+        soft: bool,
+        /// Keep the worktree, clear the stage (default).
+        #[arg(long, conflicts_with_all = ["soft", "hard"])]
+        mixed: bool,
+        /// Discard worktree changes too.
+        #[arg(long, conflicts_with_all = ["soft", "mixed"])]
+        hard: bool,
+        /// Target revision; HEAD by default.
+        target: Option<String>,
+        /// Paths to unstage; after `--`.
+        #[arg(last = true)]
+        paths: Vec<String>,
+    },
+    /// Restore paths from the stage or a revision.
+    Restore {
+        /// Restore the stage instead of the worktree.
+        #[arg(long)]
+        staged: bool,
+        /// Source revision; HEAD by default.
+        #[arg(long)]
+        source: Option<String>,
+        /// Paths to restore.
+        paths: Vec<String>,
+    },
+    /// Show changes between revisions or against the worktree.
+    Diff {
+        /// Compare the staged tree instead of the worktree.
+        #[arg(long)]
+        cached: bool,
+        /// Print a per-file line count.
+        #[arg(long)]
+        stat: bool,
+        /// Print only the paths.
+        #[arg(long)]
+        name_only: bool,
+        /// First revision; HEAD by default.
+        from: Option<String>,
+        /// Second revision; the worktree when omitted.
+        to: Option<String>,
+        /// Paths to compare; after `--`.
+        #[arg(last = true)]
+        paths: Vec<String>,
+    },
+    /// Show a commit and its patch.
+    Show {
+        /// Revision; HEAD by default.
+        rev: Option<String>,
+        /// Print a per-file line count.
+        #[arg(long)]
+        stat: bool,
+        /// Print only the paths.
+        #[arg(long)]
+        name_only: bool,
+    },
+    /// Search the worktree or a revision.
+    Grep {
+        /// Ignore case.
+        #[arg(short = 'i', long)]
+        ignore_case: bool,
+        /// Print line numbers.
+        #[arg(short = 'n', long)]
+        line_number: bool,
+        /// Search the HEAD tree instead of the worktree.
+        #[arg(long)]
+        cached: bool,
+        /// Literal pattern.
+        pattern: String,
+        /// Revision; the worktree by default.
+        rev: Option<String>,
+        /// Paths to search; after `--`.
+        #[arg(last = true)]
+        paths: Vec<String>,
+    },
+    /// Report paths matched by .etymonignore.
+    CheckIgnore {
+        /// Print nothing.
+        #[arg(short = 'q', long)]
+        quiet: bool,
+        /// Paths to check.
+        paths: Vec<String>,
     },
     /// Hash a file as a blob.
     HashObject {
@@ -395,9 +640,12 @@ enum Command {
     },
     /// Record the working directory as a commit.
     Commit {
-        /// Commit message.
+        /// Commit message; omit to open the editor.
         #[arg(short = 'm', long)]
-        message: String,
+        message: Option<String>,
+        /// Replace the last commit.
+        #[arg(long)]
+        amend: bool,
         /// Branch to advance; defaults to the branch HEAD follows.
         #[arg(short = 'b', long)]
         branch: Option<String>,
@@ -442,6 +690,9 @@ enum Command {
         /// Replace a tag that moved on the remote.
         #[arg(long)]
         force: bool,
+        /// Remove tracking refs the remote no longer has.
+        #[arg(long)]
+        prune: bool,
         /// Root certificate for a TLS remote.
         #[arg(long)]
         tls_ca: Option<PathBuf>,
@@ -466,6 +717,12 @@ enum Command {
         /// Push every local tag too.
         #[arg(long)]
         tags: bool,
+        /// Set the upstream for the pushed branch.
+        #[arg(short = 'u', long)]
+        upstream: bool,
+        /// Delete a remote branch.
+        #[arg(long)]
+        delete: Option<String>,
         /// Skip the pre-push hook.
         #[arg(long)]
         no_verify: bool,
@@ -490,6 +747,9 @@ enum Command {
         /// Merge even when the branches disagree about a symbol.
         #[arg(long)]
         force: bool,
+        /// Rebase the local commits onto the fetched branch.
+        #[arg(long)]
+        rebase: bool,
         /// Root certificate for a TLS remote.
         #[arg(long)]
         tls_ca: Option<PathBuf>,
@@ -592,6 +852,24 @@ enum Command {
         /// Maximum number of commits to report; zero means no limit.
         #[arg(long, default_value_t = 0)]
         limit: usize,
+        /// One line per commit.
+        #[arg(long)]
+        oneline: bool,
+        /// Draw a text graph.
+        #[arg(long)]
+        graph: bool,
+        /// Walk every branch and tag.
+        #[arg(long)]
+        all: bool,
+        /// Include the patch.
+        #[arg(short = 'p', long)]
+        patch: bool,
+        /// Only commits whose message contains this text.
+        #[arg(long)]
+        grep: Option<String>,
+        /// Include a per-file stat.
+        #[arg(long)]
+        stat: bool,
     },
     /// Show how a ref moved, newest first.
     Reflog {
@@ -776,7 +1054,7 @@ enum Command {
         stop_daemon: bool,
     },
     /// Restore a verified backup into an empty directory.
-    Restore {
+    RestoreBackup {
         /// Directory written by `etymon backup`.
         source: PathBuf,
         /// Directory to restore into; its `.etymon` must be absent or empty.
@@ -857,14 +1135,19 @@ enum Command {
     },
     /// Write a commit into a directory.
     Checkout {
-        /// Branch, tag or commit to check out.
-        reference: String,
+        /// Branch, tag or commit to check out; optional with --create.
+        reference: Option<String>,
         /// Directory to fill; it must be absent or empty.
-        #[arg(default_value = ".")]
-        directory: PathBuf,
+        directory: Option<PathBuf>,
         /// Materialisation backend; defaults to ETYMON_WORKSPACE_BACKEND.
         #[arg(long, value_parser = ["copy", "overlayfs", "overlay", "btrfs"])]
         backend: Option<String>,
+        /// Create a branch and switch to it in place.
+        #[arg(short = 'b', long)]
+        create: Option<String>,
+        /// Start point for --create.
+        #[arg(long)]
+        start: Option<String>,
     },
 }
 
@@ -888,7 +1171,7 @@ fn main() -> ExitCode {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 
-    let args: Vec<String> = std::env::args().collect();
+    let args = config::expand_alias(std::env::args().collect());
     let json_requested = args.iter().any(|arg| arg == "--json");
     let command_name = args
         .iter()
@@ -949,6 +1232,85 @@ fn run(cli: Cli) -> Result<()> {
 
 fn run_json(command: Command) -> Result<()> {
     match command {
+        Command::Config {
+            global,
+            list,
+            unset,
+            key,
+            value,
+        } => config::run(global, list, unset, key.as_deref(), value.as_deref(), true),
+        Command::RevParse {
+            show_toplevel,
+            git_dir,
+            is_inside_work_tree,
+            short,
+            rev,
+        } => plumbing::rev_parse(
+            show_toplevel,
+            git_dir,
+            is_inside_work_tree,
+            short,
+            rev.as_deref(),
+            true,
+        ),
+        Command::LsFiles { stage, rev, paths } => {
+            plumbing::ls_files(stage, rev.as_deref(), &paths, true)
+        }
+        Command::ForEachRef { pattern, format } => {
+            plumbing::for_each_ref(pattern.as_deref(), format.as_deref(), true)
+        }
+        Command::UpdateRef { name, new, old } => {
+            plumbing::update_ref(&name, &new, old.as_deref(), true)
+        }
+        Command::SymbolicRef {
+            short,
+            name,
+            target,
+        } => plumbing::symbolic_ref(short, name.as_deref(), target.as_deref(), true),
+        Command::CheckIgnore { quiet, paths } => plumbing::check_ignore(quiet, &paths, true),
+        Command::Diff {
+            cached,
+            stat,
+            name_only,
+            from,
+            to,
+            paths,
+        } => diff::run(
+            cached,
+            stat,
+            name_only,
+            from.as_deref(),
+            to.as_deref(),
+            &paths,
+            true,
+        ),
+        Command::Show {
+            rev,
+            stat,
+            name_only,
+        } => diff::show(rev.as_deref(), stat, name_only, true),
+        Command::Grep {
+            ignore_case,
+            line_number,
+            cached,
+            pattern,
+            rev,
+            paths,
+        } => diff::grep(
+            &pattern,
+            rev.as_deref(),
+            ignore_case,
+            line_number,
+            cached,
+            &paths,
+            true,
+        ),
+        Command::Remote { action } => match action {
+            RemoteAction::Add { name, address } => sync::remote_add(&name, &address),
+            RemoteAction::List => sync::remote_list(true),
+            RemoteAction::SetUrl { name, address } => sync::remote_set_url(&name, &address),
+            RemoteAction::Remove { name } => sync::remote_remove(&name),
+        },
         Command::Branch {
             name,
             start,
@@ -970,7 +1332,28 @@ fn run_json(command: Command) -> Result<()> {
         ),
         Command::Snapshot => remote::snapshot(true),
         Command::Hook { action } => hooks::run(action, true),
-        Command::Log { oid, limit } => history::log(oid.as_deref(), limit, true),
+        Command::Log {
+            oid,
+            limit,
+            oneline,
+            graph,
+            all,
+            patch,
+            grep,
+            stat,
+        } => history::log(
+            history::LogOptions {
+                start: oid.as_deref(),
+                limit,
+                oneline,
+                graph,
+                all,
+                patch,
+                grep: grep.as_deref(),
+                stat,
+            },
+            true,
+        ),
         Command::Integrate {
             reference,
             all,
@@ -1063,7 +1446,7 @@ fn run_json(command: Command) -> Result<()> {
             target,
             stop_daemon,
         } => backup::backup(&target, stop_daemon, true),
-        Command::Restore {
+        Command::RestoreBackup {
             source,
             target,
             no_verify,
@@ -1112,12 +1495,14 @@ fn run_json(command: Command) -> Result<()> {
             server,
             remote,
             force,
+            prune,
             tls_ca,
             tls_server_name,
         } => sync::fetch(
             server.as_deref(),
             &remote,
             force,
+            prune,
             tls_ca,
             tls_server_name,
             true,
@@ -1128,25 +1513,65 @@ fn run_json(command: Command) -> Result<()> {
             branch,
             force,
             tags,
+            upstream,
+            delete,
             no_verify,
             tls_ca,
             tls_server_name,
-        } => sync::push(
-            server.as_deref(),
-            &remote,
-            branch.as_deref(),
-            force,
-            tags,
-            tls_ca,
-            tls_server_name,
-            !no_verify,
-            true,
-        ),
+        } => {
+            if let Some(delete) = delete {
+                sync::delete_remote_branch(
+                    server.as_deref(),
+                    &remote,
+                    &delete,
+                    tls_ca,
+                    tls_server_name,
+                    true,
+                )
+            } else {
+                sync::push(
+                    server.as_deref(),
+                    &remote,
+                    branch.as_deref(),
+                    force,
+                    tags,
+                    tls_ca,
+                    tls_server_name,
+                    !no_verify,
+                    true,
+                )?;
+                if upstream {
+                    let repo = discover()?;
+                    let branch = branch
+                        .or_else(|| {
+                            etymon_refs::Head::read_or_default(&repo.head_path())
+                                .ok()?
+                                .branch()
+                                .map(str::to_string)
+                        })
+                        .ok_or_else(|| anyhow::anyhow!("HEAD is detached; pass --branch"))?;
+                    config::write(
+                        false,
+                        Some(repo.root()),
+                        &format!("branch.{branch}.remote"),
+                        Some(&remote),
+                    )?;
+                    config::write(
+                        false,
+                        Some(repo.root()),
+                        &format!("branch.{branch}.merge"),
+                        Some(&format!("refs/heads/{branch}")),
+                    )?;
+                }
+                Ok(())
+            }
+        }
         Command::Pull {
             server,
             remote,
             branch,
             force,
+            rebase,
             tls_ca,
             tls_server_name,
         } => sync::pull(
@@ -1154,6 +1579,7 @@ fn run_json(command: Command) -> Result<()> {
             &remote,
             branch.as_deref(),
             force,
+            rebase,
             tls_ca,
             tls_server_name,
             true,
@@ -1164,6 +1590,125 @@ fn run_json(command: Command) -> Result<()> {
 
 fn run_human(command: Command) -> Result<()> {
     match command {
+        Command::Config {
+            global,
+            list,
+            unset,
+            key,
+            value,
+        } => config::run(global, list, unset, key.as_deref(), value.as_deref(), false),
+        Command::RevParse {
+            show_toplevel,
+            git_dir,
+            is_inside_work_tree,
+            short,
+            rev,
+        } => plumbing::rev_parse(
+            show_toplevel,
+            git_dir,
+            is_inside_work_tree,
+            short,
+            rev.as_deref(),
+            false,
+        ),
+        Command::LsFiles { stage, rev, paths } => {
+            plumbing::ls_files(stage, rev.as_deref(), &paths, false)
+        }
+        Command::ForEachRef { pattern, format } => {
+            plumbing::for_each_ref(pattern.as_deref(), format.as_deref(), false)
+        }
+        Command::UpdateRef { name, new, old } => {
+            plumbing::update_ref(&name, &new, old.as_deref(), false)
+        }
+        Command::SymbolicRef {
+            short,
+            name,
+            target,
+        } => plumbing::symbolic_ref(short, name.as_deref(), target.as_deref(), false),
+        Command::CheckIgnore { quiet, paths } => plumbing::check_ignore(quiet, &paths, false),
+        Command::Remote { action } => match action {
+            RemoteAction::Add { name, address } => sync::remote_add(&name, &address),
+            RemoteAction::List => sync::remote_list(false),
+            RemoteAction::SetUrl { name, address } => sync::remote_set_url(&name, &address),
+            RemoteAction::Remove { name } => sync::remote_remove(&name),
+        },
+        Command::Stash { action } => stash::run(action),
+        Command::Bisect { action } => bisect::run_action(action),
+        Command::Merge {
+            branch,
+            continue_merge,
+            abort,
+        } => merge::run(branch.as_deref(), continue_merge, abort),
+        Command::CherryPick { reference } => history::cherry_pick(&reference),
+        Command::Revert { reference } => history::revert(&reference),
+        Command::Rebase { upstream } => history::rebase(&upstream),
+        Command::Switch {
+            branch,
+            create,
+            start,
+        } => switch::switch(branch.as_deref(), create.as_deref(), start.as_deref()),
+        Command::Reset {
+            soft,
+            mixed,
+            hard,
+            target,
+            paths,
+        } => {
+            let _ = mixed;
+            let mode = if soft {
+                reset::Mode::Soft
+            } else if hard {
+                reset::Mode::Hard
+            } else {
+                reset::Mode::Mixed
+            };
+            reset::reset(mode, target.as_deref(), &paths)
+        }
+        Command::Restore {
+            staged,
+            source,
+            paths,
+        } => reset::restore(staged, source.as_deref(), &paths),
+        Command::Add { all, patch, paths } => stage::add(&discover()?, &paths, all, patch),
+        Command::Rm { cached, paths } => stage::rm(&discover()?, &paths, cached),
+        Command::Mv { from, to } => stage::mv(&discover()?, &from, &to),
+        Command::Diff {
+            cached,
+            stat,
+            name_only,
+            from,
+            to,
+            paths,
+        } => diff::run(
+            cached,
+            stat,
+            name_only,
+            from.as_deref(),
+            to.as_deref(),
+            &paths,
+            false,
+        ),
+        Command::Show {
+            rev,
+            stat,
+            name_only,
+        } => diff::show(rev.as_deref(), stat, name_only, false),
+        Command::Grep {
+            ignore_case,
+            line_number,
+            cached,
+            pattern,
+            rev,
+            paths,
+        } => diff::grep(
+            &pattern,
+            rev.as_deref(),
+            ignore_case,
+            line_number,
+            cached,
+            &paths,
+            false,
+        ),
         Command::Init { path } => objects::init(&path),
         Command::HashObject { stdin, write, path } => {
             objects::hash_object(stdin, write, path.as_deref())
@@ -1182,14 +1727,16 @@ fn run_human(command: Command) -> Result<()> {
         } => objects::commit_tree(&tree, &parents, &message),
         Command::Commit {
             message,
+            amend,
             branch,
             offline,
             no_verify,
         } => history::commit(
-            &message,
+            message.as_deref(),
             branch.as_deref(),
             offline || std::env::var_os("ETYMON_OFFLINE").is_some(),
             !no_verify,
+            amend,
         ),
         Command::Sync => history::sync(),
         Command::Hook { action } => hooks::run(action, false),
@@ -1211,12 +1758,14 @@ fn run_human(command: Command) -> Result<()> {
             server,
             remote,
             force,
+            prune,
             tls_ca,
             tls_server_name,
         } => sync::fetch(
             server.as_deref(),
             &remote,
             force,
+            prune,
             tls_ca,
             tls_server_name,
             false,
@@ -1227,25 +1776,65 @@ fn run_human(command: Command) -> Result<()> {
             branch,
             force,
             tags,
+            upstream,
+            delete,
             no_verify,
             tls_ca,
             tls_server_name,
-        } => sync::push(
-            server.as_deref(),
-            &remote,
-            branch.as_deref(),
-            force,
-            tags,
-            tls_ca,
-            tls_server_name,
-            !no_verify,
-            false,
-        ),
+        } => {
+            if let Some(delete) = delete {
+                sync::delete_remote_branch(
+                    server.as_deref(),
+                    &remote,
+                    &delete,
+                    tls_ca,
+                    tls_server_name,
+                    false,
+                )
+            } else {
+                sync::push(
+                    server.as_deref(),
+                    &remote,
+                    branch.as_deref(),
+                    force,
+                    tags,
+                    tls_ca,
+                    tls_server_name,
+                    !no_verify,
+                    false,
+                )?;
+                if upstream {
+                    let repo = discover()?;
+                    let branch = branch
+                        .or_else(|| {
+                            etymon_refs::Head::read_or_default(&repo.head_path())
+                                .ok()?
+                                .branch()
+                                .map(str::to_string)
+                        })
+                        .ok_or_else(|| anyhow::anyhow!("HEAD is detached; pass --branch"))?;
+                    config::write(
+                        false,
+                        Some(repo.root()),
+                        &format!("branch.{branch}.remote"),
+                        Some(&remote),
+                    )?;
+                    config::write(
+                        false,
+                        Some(repo.root()),
+                        &format!("branch.{branch}.merge"),
+                        Some(&format!("refs/heads/{branch}")),
+                    )?;
+                }
+                Ok(())
+            }
+        }
         Command::Pull {
             server,
             remote,
             branch,
             force,
+            rebase,
             tls_ca,
             tls_server_name,
         } => sync::pull(
@@ -1253,6 +1842,7 @@ fn run_human(command: Command) -> Result<()> {
             &remote,
             branch.as_deref(),
             force,
+            rebase,
             tls_ca,
             tls_server_name,
             false,
@@ -1303,7 +1893,28 @@ fn run_human(command: Command) -> Result<()> {
             false,
         ),
         Command::Snapshot => remote::snapshot(false),
-        Command::Log { oid, limit } => history::log(oid.as_deref(), limit, false),
+        Command::Log {
+            oid,
+            limit,
+            oneline,
+            graph,
+            all,
+            patch,
+            grep,
+            stat,
+        } => history::log(
+            history::LogOptions {
+                start: oid.as_deref(),
+                limit,
+                oneline,
+                graph,
+                all,
+                patch,
+                grep: grep.as_deref(),
+                stat,
+            },
+            false,
+        ),
         Command::Reflog { reference } => history::reflog(reference.as_deref()),
         Command::Integrate {
             reference,
@@ -1401,7 +2012,7 @@ fn run_human(command: Command) -> Result<()> {
             target,
             stop_daemon,
         } => backup::backup(&target, stop_daemon, false),
-        Command::Restore {
+        Command::RestoreBackup {
             source,
             target,
             no_verify,
@@ -1435,8 +2046,116 @@ fn run_human(command: Command) -> Result<()> {
             reference,
             directory,
             backend,
-        } => workspace::checkout(&reference, &directory, backend.as_deref()),
+            create,
+            start,
+        } => {
+            if let Some(create) = create {
+                if let Some(directory) = directory {
+                    switch::create_only(&create, start.as_deref())?;
+                    workspace::checkout(
+                        &format!("refs/heads/{create}"),
+                        &directory,
+                        backend.as_deref(),
+                    )
+                } else {
+                    switch::switch(None, Some(&create), start.as_deref())
+                }
+            } else {
+                match (reference, directory) {
+                    (Some(reference), Some(directory)) => {
+                        workspace::checkout(&reference, &directory, backend.as_deref())
+                    }
+                    (Some(reference), None) => switch::switch(Some(&reference), None, None),
+                    _ => bail!("checkout needs a revision, or -b <branch>"),
+                }
+            }
+        }
     }
+}
+
+#[derive(Subcommand)]
+enum BisectAction {
+    /// Start a bisect.
+    Start {
+        /// Known bad revision; HEAD by default.
+        bad: Option<String>,
+        /// Known good revision.
+        good: Option<String>,
+    },
+    /// Mark the current revision good.
+    Good {
+        /// Revision; HEAD by default.
+        rev: Option<String>,
+    },
+    /// Mark the current revision bad.
+    Bad {
+        /// Revision; HEAD by default.
+        rev: Option<String>,
+    },
+    /// Return to the original branch.
+    Reset,
+    /// Run a command for every step; exit 0 is good, 1 is bad.
+    Run {
+        /// Command to run.
+        command: String,
+        /// Command arguments.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum RemoteAction {
+    /// Add a remote.
+    Add {
+        /// Remote name.
+        name: String,
+        /// Remote address, as host:port.
+        address: String,
+    },
+    /// List remotes.
+    List,
+    /// Change a remote's address.
+    SetUrl {
+        /// Remote name.
+        name: String,
+        /// New address.
+        address: String,
+    },
+    /// Remove a remote.
+    Remove {
+        /// Remote name.
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum StashAction {
+    /// Save the worktree and stage changes.
+    Push {
+        /// Message for the stash.
+        #[arg(short = 'm', long)]
+        message: Option<String>,
+    },
+    /// List saved stashes.
+    List,
+    /// Apply and remove a stash.
+    Pop {
+        /// Index, newest first.
+        index: Option<usize>,
+    },
+    /// Apply a stash without removing it.
+    Apply {
+        /// Index, newest first.
+        index: Option<usize>,
+    },
+    /// Remove a stash.
+    Drop {
+        /// Index, newest first.
+        index: Option<usize>,
+    },
+    /// Remove every stash.
+    Clear,
 }
 
 fn parse_oid(value: &str) -> Result<Oid> {
@@ -1451,11 +2170,22 @@ fn now_seconds() -> i64 {
 }
 
 fn identity_from_env() -> Result<Identity> {
+    let root = discover().ok().map(|repo| repo.root().to_path_buf());
+    let config = config::Config::load(root.as_deref())?;
     let name = std::env::var("ETYMON_NAME")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "etymon".to_string());
-    let email = std::env::var("ETYMON_EMAIL").unwrap_or_else(|_| format!("{name}@localhost"));
-    Ok(Identity::new(name, email, now_seconds(), "+0000")?)
+        .ok()
+        .or_else(|| config.get("user.name").map(str::to_string))
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_else(|| "etymon".to_string());
+    let email = std::env::var("ETYMON_EMAIL")
+        .ok()
+        .or_else(|| config.get("user.email").map(str::to_string))
+        .unwrap_or_else(|| format!("{name}@localhost"));
+    let tz = config
+        .get("user.tz")
+        .map(str::to_string)
+        .unwrap_or_else(config::local_offset);
+    Ok(Identity::new(name, email, now_seconds(), tz)?)
 }
 
 fn actor() -> String {

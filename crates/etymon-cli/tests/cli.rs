@@ -3912,7 +3912,7 @@ fn backup_and_restore_verify_the_durable_state() {
     let restore = run(
         &repo,
         &[
-            "restore",
+            "restore-backup",
             snapshot.to_str().unwrap(),
             restored.to_str().unwrap(),
         ],
@@ -3936,7 +3936,7 @@ fn backup_and_restore_verify_the_durable_state() {
     let quick = run(
         &repo,
         &[
-            "restore",
+            "restore-backup",
             "--no-verify",
             snapshot.to_str().unwrap(),
             quick.to_str().unwrap(),
@@ -3953,7 +3953,7 @@ fn backup_and_restore_verify_the_durable_state() {
     let output = run(
         &repo,
         &[
-            "restore",
+            "restore-backup",
             "--json",
             snapshot.to_str().unwrap(),
             json_restore.to_str().unwrap(),
@@ -3976,7 +3976,7 @@ fn backup_and_restore_verify_the_durable_state() {
     let refused = run(
         &repo,
         &[
-            "restore",
+            "restore-backup",
             snapshot.to_str().unwrap(),
             tampered.to_str().unwrap(),
         ],

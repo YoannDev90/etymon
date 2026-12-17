@@ -23,7 +23,7 @@
 use std::cmp::Reverse;
 use std::ops::Range;
 
-use similar::{Algorithm, DiffOp, capture_diff_slices};
+use similar::{Algorithm, DiffOp, TextDiff, capture_diff_slices};
 
 /// A region of the base replaced by other lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,4 +243,33 @@ fn settle(
 
 fn is_binary(content: &[u8]) -> bool {
     content.contains(&0)
+}
+
+/// A unified diff between two texts, or `None` when either side is binary.
+#[must_use]
+pub fn unified(old: &[u8], new: &[u8], from: &str, to: &str) -> Option<String> {
+    if is_binary(old) || is_binary(new) {
+        return None;
+    }
+    let old = String::from_utf8_lossy(old);
+    let new = String::from_utf8_lossy(new);
+    let diff = TextDiff::from_lines(old.as_ref(), new.as_ref());
+    Some(
+        diff.unified_diff()
+            .context_radius(3)
+            .header(from, to)
+            .to_string(),
+    )
+}
+
+/// Added and removed line counts.
+#[must_use]
+pub fn counts(old: &[u8], new: &[u8]) -> (usize, usize) {
+    let old_lines = split_lines(old);
+    let new_lines = split_lines(new);
+    let changes = changes(&old_lines, &new_lines);
+    (
+        changes.iter().map(|change| change.lines.len()).sum(),
+        changes.iter().map(|change| change.base.len()).sum(),
+    )
 }

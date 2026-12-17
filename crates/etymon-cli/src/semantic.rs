@@ -11,7 +11,7 @@ use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_refs::Head;
 use etymon_repo::tree_builder::fold;
-use etymon_repo::worktree::diff_reusing;
+use etymon_repo::worktree::diff_reusing_with;
 use etymon_repo::{ObjectStore, PathChanges, Repo, TreeCache, merge_base};
 use etymon_review::{
     App, Body, Call, Caller, Candidate, Outcome, Overlap, View, key, render_once, run,
@@ -932,7 +932,13 @@ fn worktree_trees(repo: &Repo, base: Option<&str>) -> Result<(Oid, Oid, Oid)> {
     let now = now_seconds();
     let all = Stats::read(&index);
     let known = all.trusted_before(now);
-    let (changes, _) = diff_reusing(repo.root(), Some(base_tree), repo.objects(), &known)?;
+    let (changes, _) = diff_reusing_with(
+        repo.root(),
+        Some(base_tree),
+        repo.objects(),
+        &known,
+        &repo.ignore()?,
+    )?;
     let tree = fold(Some(base_tree), &changes, repo.objects())?;
     Ok((base_commit, base_tree, tree))
 }
@@ -1672,7 +1678,12 @@ fn resolve_base(repo: &Repo, base: &str, raw: &str) -> Result<Oid> {
             .resolve(&log)
             .ok_or_else(|| anyhow::anyhow!("HEAD does not point at a commit"));
     }
-    for name in [format!("refs/heads/{base}"), format!("refs/tags/{base}")] {
+    for name in [
+        base.to_string(),
+        format!("refs/heads/{base}"),
+        format!("refs/tags/{base}"),
+        format!("refs/remotes/{base}"),
+    ] {
         if let Some(oid) = log.state().refs.get(&name) {
             return Ok(*oid);
         }

@@ -13,7 +13,7 @@ collection of repositories.
 
 ```sh
 etymon backup [--stop-daemon] <directory>
-etymon restore [--no-verify] <directory> <target>
+etymon restore-backup [--no-verify] <directory> <target>
 ```
 
 `backup` refuses a non-empty target and takes the collection guard shared, so a

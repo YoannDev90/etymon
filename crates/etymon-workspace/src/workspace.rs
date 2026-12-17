@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use etymon_core::id::Id128;
 use etymon_core::oid::Oid;
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::{scan_files_reusing, scan_files_watching};
+use etymon_repo::worktree::{scan_files_reusing_with, scan_files_watching_with};
 use etymon_repo::{PathChanges, Repo, TreeCache};
 use etymon_storage::{atomic_write, atomic_write_relaxed};
 
@@ -482,8 +482,10 @@ impl Workspace {
     ) -> Result<Scanned, Error> {
         let store = self.repo.objects();
         let scan = match dirty {
-            Some(paths) => scan_files_watching(&self.root, store, known, paths)?,
-            None => scan_files_reusing(&self.root, store, known)?,
+            Some(paths) => {
+                scan_files_watching_with(&self.root, store, known, paths, &self.repo.ignore()?)?
+            }
+            None => scan_files_reusing_with(&self.root, store, known, &self.repo.ignore()?)?,
         };
         let work = &scan.files;
         let base = match self.overlay.base {

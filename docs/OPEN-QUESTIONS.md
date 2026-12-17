@@ -149,7 +149,7 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Backup and restore: the unit is one repository's durable `.etymon` state
       (`repo`, `HEAD`, `ready`, the Git sidecar, objects, dictionaries, log and
       outbox). `etymon backup` writes a BLAKE3 manifest and data copy;
-      `etymon restore` verifies manifest, per-file digests, lengths, counts and
+      `etymon restore-backup` verifies manifest, per-file digests, lengths, counts and
       bytes before creating `.etymon`, then `etymon fsck` checks the result. See
       `docs/BACKUP.md`.
 

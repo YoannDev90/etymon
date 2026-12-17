@@ -1,0 +1,192 @@
+# Git-compatible command surface
+
+This document describes the commands that make `etymon` usable for everyday
+work without changing its model: the log is still the source of truth, the
+object format is unchanged, and every command writes through the same
+`Log`/`ObjectStore` paths as the rest of the CLI.
+
+The implementation is split by concern:
+
+| file | commands |
+| --- | --- |
+| `crates/etymon-repo/src/ignore.rs` | `.etymonignore` parsing |
+| `crates/etymon-cli/src/config.rs` | `config`, identity, editor, aliases, color |
+| `crates/etymon-cli/src/plumbing.rs` | `rev-parse`, `ls-files`, `for-each-ref`, `update-ref`, `symbolic-ref`, `check-ignore` |
+| `crates/etymon-cli/src/stage.rs` | `add`, `add -p`, `rm`, `mv` |
+| `crates/etymon-cli/src/diff.rs` | `diff`, `show`, `grep` |
+| `crates/etymon-cli/src/switch.rs` | `switch`, `checkout -b` |
+| `crates/etymon-cli/src/reset.rs` | `reset`, `restore` |
+| `crates/etymon-cli/src/stash.rs` | `stash` |
+| `crates/etymon-cli/src/merge.rs` | `merge` and its conflict state |
+| `crates/etymon-cli/src/bisect.rs` | `bisect` |
+| `crates/etymon-cli/src/sync.rs` | `remote`, `push -u`, `push --delete`, `fetch --prune`, `pull --rebase` |
+
+The end-to-end tests are `crates/etymon-cli/tests/git_compat.rs`.
+
+## `.etymonignore`
+
+`Repo::ignore` reads `.etymonignore` at the repository root and every scan
+(commit, status, add, diff, merge) filters through it. The syntax is Git-like:
+
+- blank lines and lines starting with `#` are ignored;
+- `!pattern` re-includes a path, and the last matching pattern wins;
+- a trailing `/` matches directories only;
+- a leading `/` anchors the pattern to the repository root;
+- `*`, `?`, `[...]` and `**` work as in Git;
+- a pattern without a slash matches at any depth.
+
+Nested `.etymonignore` files are not read. The ignore file itself is ordinary
+repository content and is committed.
+
+## Configuration
+
+`etymon config` reads and writes `.etymon/config` (local) or
+`~/.config/etymon/config` (global with `--global`). The format is one
+`key = value` per line.
+
+```sh
+etymon config user.name "Alice"
+etymon config user.email alice@example.com
+etymon config --global core.editor vim
+etymon config --list
+etymon config --unset user.email
+```
+
+The identity is used by every commit; `ETYMON_NAME`/`ETYMON_EMAIL` override
+it. The editor is resolved from `core.editor`, then `ETYMON_EDITOR`, `VISUAL`
+and `EDITOR`; `etymon commit` without `-m` opens it on
+`.etymon/COMMIT_EDITMSG`. `alias.<name>` expands to a command and is run before
+clap parses the arguments. `color.ui = never|auto|always` controls color on a
+terminal; `--json` is the machine form.
+
+## Staging
+
+`.etymon/stage` holds the paths staged for the next commit, relative to the
+HEAD tree.
+
+- `etymon add <path>...` stages worktree changes under the paths; `add -A` or
+  `add .` stages everything, still respecting `.etymonignore`.
+- `etymon add -p <path>` walks the text hunks and asks `y`/`n` for each.
+- `etymon rm <path>` stages a deletion and removes the file; `rm --cached`
+  only stages the deletion and keeps the file.
+- `etymon mv <from> <to>` moves the file and stages both sides.
+- `etymon commit` commits the stage when it is non-empty and the whole worktree
+  otherwise, so the old commit-all behaviour is preserved. `commit --amend`
+  replaces HEAD, keeping its parent and tree when no file changed.
+- `etymon diff --cached` shows the stage against HEAD; `etymon restore --staged`
+  and `etymon reset -- <path>` unstage paths.
+
+## Inspection
+
+- `etymon diff [--cached] [--stat] [--name-only] [OLD [NEW]]` is the classic
+  unified diff. Without revisions it compares HEAD with the worktree; with two
+  revisions it compares their trees.
+- `etymon show [REV] [--stat] [--json]` prints the commit and its patch.
+- `etymon grep [-i] [-n] [-e] PATTERN [REV] [-- PATHS...]` searches the worktree,
+  a revision, or the stage (`--cached`). A name that does not resolve as a
+  revision is treated as a path, so `grep -n TODO src/lib.rs` works.
+- `etymon log` accepts `--oneline`, `--graph`, `--all`, `-p`, `--stat` and
+  `--grep TEXT` in addition to `--limit`. `--all` walks every branch and tag;
+  `--graph` draws lanes for merges.
+
+## Branches, reset and restore
+
+- `etymon switch <branch>` updates HEAD and materialises the target tree in
+  place. It refuses staged or worktree changes that would be overwritten.
+- `etymon switch -c <branch> [--start <rev>]` and `etymon checkout -b <branch>`
+  create the branch and switch to it; `checkout -b <branch> <empty-dir>` still
+  materialises into an empty directory.
+- `etymon reset [--soft|--mixed|--hard] [REV] [-- PATHS...]` moves the current
+  branch (or detached HEAD). `--soft` keeps the worktree and the stage,
+  `--mixed` clears the stage, `--hard` rewrites the worktree. With paths it
+  unstages them, and `--hard` restores those paths from the target.
+- `etymon restore [--staged] [--source REV] <path>...` restores from the stage
+  entry when there is one, otherwise from HEAD (or `--source`). `--staged`
+  resets the stage entries instead.
+
+## Stash
+
+`etymon stash` (or `stash push -m MESSAGE`) writes the worktree and stage
+changes into a stash commit under `refs/stash`, resets the worktree to HEAD,
+and records the stack in `.etymon/stash`. `stash list`, `stash apply`,
+`stash pop`, `stash drop` and `stash clear` manage the stack. A stash can be
+applied only when HEAD is still the commit it was made on; applying onto a
+different commit is refused rather than guessed.
+
+## Merge
+
+`etymon merge <branch>` fast-forwards when the current branch is an ancestor,
+creates a merge commit when the changes are disjoint, and stops with conflict
+markers when both sides changed the same text. The merge state lives in
+`.etymon/MERGE_HEAD`, `.etymon/MERGE_MSG` and `.etymon/ORIG_HEAD`.
+
+```sh
+etymon merge feature
+# fix the files
+etymon merge --continue
+# or
+etymon merge --abort
+```
+
+Conflicts on a text file are written as one coarse `<<<<<<< HEAD` / `=======` /
+`>>>>>>> <branch>` block around the two versions; a path-level conflict (a
+delete against an edit, a binary, a symlink) keeps the current side and is
+reported. The merge does not move the branch until `--continue` succeeds.
+
+## Rewriting
+
+- `etymon cherry-pick <rev>` applies one commit's change on top of HEAD and
+  keeps the original author.
+- `etymon revert <rev>` creates a commit that undoes one commit.
+- `etymon rebase <upstream>` replays the current branch's first-parent commits
+  onto the upstream.
+
+These commands use the path-level three-way merge and refuse a conflict: the
+branch does not move, and no partial state is left. They are clean-only by
+design; `merge` is the command that records an interrupted conflict.
+
+## Bisect
+
+`etymon bisect start [BAD [GOOD]]`, `bisect good [REV]`, `bisect bad [REV]`,
+`bisect reset` and `bisect run <command> [-- args]` bisect the first-parent
+chain. `run` treats exit 0 as good, any other exit as bad and exit 125 as
+unsupported. `bisect reset` returns to the branch or commit recorded at
+`start`.
+
+## Remotes
+
+`etymon remote add|list|set-url|remove` manages `.etymon/remotes` (one
+`<name> <address>` line, plus the `etymon-remotes 1` header).
+
+- `etymon fetch --remote <name> [--prune]` updates `refs/remotes/<name>/*`;
+  `--prune` removes tracking refs the remote no longer has.
+- `etymon push --remote <name> --branch <branch> [-u] [--delete <branch>]`
+  uploads objects and moves the remote refs document. `-u` records
+  `branch.<branch>.remote` and `branch.<branch>.merge` in the local config.
+- `etymon pull --remote <name> [--rebase]` fetches and then merges (or
+  rebases onto) the tracking branch.
+
+The remote advertises refs in `<store>/refs` (`etymon-refs 1`, one
+`<oid> <name>` line, sorted); the ETag is the BLAKE3 of that document. A push
+uploads objects before it writes the refs, and a stale `If-Match` is retried
+against a fresh document.
+
+## Plumbing
+
+`rev-parse` resolves `HEAD`, branches, tags, `refs/remotes/*` and full
+object ids, with `--short`, `--show-toplevel`, `--git-dir` and
+`--is-inside-work-tree`. `ls-files` lists the HEAD tree (or `--stage`/a
+revision), `for-each-ref` prints refs, `update-ref` moves one with an optional
+old-value check, `symbolic-ref` reads or writes HEAD, and `check-ignore`
+exits 0 when a path is ignored and 1 when it is not.
+
+## Limits
+
+- `.etymonignore` is read at the root only.
+- `stash apply` requires the original HEAD.
+- `cherry-pick`, `revert` and `rebase` stop on a conflict; use `merge` when a
+  conflict needs to be recorded and resumed.
+- `merge` markers are coarse per file, not per hunk.
+- `bisect` follows the first parent; a merge-heavy history is not bisected.
+- The stage is an Etymon file, not Git's index; there is no Git index
+  compatibility layer.
