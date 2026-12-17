@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 use etymon_core::commit::Identity;
 use etymon_core::oid::Oid;
@@ -651,16 +651,24 @@ enum Command {
     },
     /// Report what changed between two revisions, in symbols.
     SemanticDiff {
-        /// Older revision.
-        old: String,
-        /// Newer revision.
-        new: String,
+        /// Older revision; omitted with --worktree.
+        #[arg(required_unless_present = "worktree")]
+        old: Option<String>,
+        /// Newer revision; omitted with --worktree.
+        #[arg(required_unless_present = "worktree")]
+        new: Option<String>,
         /// Maximum number of changes to report; zero means no limit.
         #[arg(long, default_value_t = 0)]
         limit: usize,
         /// Also report files whose only change is whitespace, comments or order.
         #[arg(long)]
         noise: bool,
+        /// Compare the working tree with the base instead of two revisions.
+        #[arg(long)]
+        worktree: bool,
+        /// Base revision for --worktree; defaults to HEAD or the workspace base.
+        #[arg(long)]
+        base: Option<String>,
     },
     /// Report what two branches did to the same symbols.
     Conflicts {
@@ -703,13 +711,21 @@ enum Command {
     },
     /// List the test files a change between two revisions reaches.
     AffectedTests {
-        /// Older revision.
-        old: String,
-        /// Newer revision.
-        new: String,
+        /// Older revision; omitted with --worktree.
+        #[arg(required_unless_present = "worktree")]
+        old: Option<String>,
+        /// Newer revision; omitted with --worktree.
+        #[arg(required_unless_present = "worktree")]
+        new: Option<String>,
         /// Only follow signature changes and removals; a body-only edit breaks no caller.
         #[arg(long)]
         breaking: bool,
+        /// Read the working tree instead of two revisions.
+        #[arg(long)]
+        worktree: bool,
+        /// Base revision for --worktree; defaults to HEAD or the workspace base.
+        #[arg(long)]
+        base: Option<String>,
     },
     /// List the commits that changed a symbol.
     History {
@@ -987,7 +1003,24 @@ fn run_json(command: Command) -> Result<()> {
             new,
             limit,
             noise,
-        } => semantic::diff(&old, &new, limit, noise, true),
+            worktree,
+            base,
+        } => {
+            if worktree {
+                if old.is_some() || new.is_some() {
+                    bail!("--worktree takes --base, not two revisions");
+                }
+                semantic::diff_worktree(base.as_deref(), limit, noise, true)
+            } else {
+                semantic::diff(
+                    old.as_deref().unwrap_or("HEAD"),
+                    new.as_deref().unwrap_or("HEAD"),
+                    limit,
+                    noise,
+                    true,
+                )
+            }
+        }
         Command::Review {
             old,
             new,
@@ -996,8 +1029,26 @@ fn run_json(command: Command) -> Result<()> {
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), true),
         Command::Callers { name, rev } => semantic::callers(&name, &rev, true),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, true),
-        Command::AffectedTests { old, new, breaking } => {
-            semantic::affected_tests(&old, &new, breaking, true)
+        Command::AffectedTests {
+            old,
+            new,
+            breaking,
+            worktree,
+            base,
+        } => {
+            if worktree {
+                if old.is_some() || new.is_some() {
+                    bail!("--worktree takes --base, not two revisions");
+                }
+                semantic::affected_tests_worktree(base.as_deref(), breaking, true)
+            } else {
+                semantic::affected_tests(
+                    old.as_deref().unwrap_or("HEAD"),
+                    new.as_deref().unwrap_or("HEAD"),
+                    breaking,
+                    true,
+                )
+            }
         }
         Command::History {
             symbol,
@@ -1287,7 +1338,24 @@ fn run_human(command: Command) -> Result<()> {
             new,
             limit,
             noise,
-        } => semantic::diff(&old, &new, limit, noise, false),
+            worktree,
+            base,
+        } => {
+            if worktree {
+                if old.is_some() || new.is_some() {
+                    bail!("--worktree takes --base, not two revisions");
+                }
+                semantic::diff_worktree(base.as_deref(), limit, noise, false)
+            } else {
+                semantic::diff(
+                    old.as_deref().unwrap_or("HEAD"),
+                    new.as_deref().unwrap_or("HEAD"),
+                    limit,
+                    noise,
+                    false,
+                )
+            }
+        }
         Command::Conflicts { ours, theirs, base } => {
             semantic::conflicts(&ours, &theirs, base.as_deref())
         }
@@ -1299,8 +1367,26 @@ fn run_human(command: Command) -> Result<()> {
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), false),
         Command::Callers { name, rev } => semantic::callers(&name, &rev, false),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, false),
-        Command::AffectedTests { old, new, breaking } => {
-            semantic::affected_tests(&old, &new, breaking, false)
+        Command::AffectedTests {
+            old,
+            new,
+            breaking,
+            worktree,
+            base,
+        } => {
+            if worktree {
+                if old.is_some() || new.is_some() {
+                    bail!("--worktree takes --base, not two revisions");
+                }
+                semantic::affected_tests_worktree(base.as_deref(), breaking, false)
+            } else {
+                semantic::affected_tests(
+                    old.as_deref().unwrap_or("HEAD"),
+                    new.as_deref().unwrap_or("HEAD"),
+                    breaking,
+                    false,
+                )
+            }
         }
         Command::History {
             symbol,

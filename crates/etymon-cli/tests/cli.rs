@@ -5488,3 +5488,123 @@ fn history_follows_a_symbol_introduced_on_a_side_branch() {
     assert_eq!(added["commit"], feature);
     assert_ne!(added["commit"], merge);
 }
+
+#[test]
+fn semantic_diff_can_read_the_working_tree() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32) -> i32 {\n    x\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let first = head_oid(root);
+    let before = stdout(&run(root, &["log", "--json"]));
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32, y: i32) -> i32 {\n    x + y\n}\n",
+    )
+    .expect("write");
+    let report = stdout(&run(root, &["semantic-diff", "--worktree"]));
+    assert!(report.contains("modified (signature)"), "{report}");
+
+    let after = stdout(&run(root, &["log", "--json"]));
+    assert_eq!(before, after, "the worktree diff wrote a log entry");
+
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32, y: i32) -> i32 {\n    x + y + 1\n}\n",
+    )
+    .expect("write");
+
+    let from_first = stdout(&run(
+        root,
+        &["semantic-diff", "--worktree", "--base", &first],
+    ));
+    assert!(from_first.contains("modified (signature)"), "{from_first}");
+
+    let from_head = stdout(&run(root, &["semantic-diff", "--worktree"]));
+    assert!(!from_head.contains("(signature)"), "{from_head}");
+}
+
+#[test]
+fn semantic_diff_reads_a_workspace_overlay() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32) -> i32 {\n    x\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let elsewhere = dir.path().join("workspace");
+    let checkout = run(
+        root,
+        &["checkout", "main", elsewhere.to_str().expect("utf8")],
+    );
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    fs::write(
+        elsewhere.join("src/lib.rs"),
+        b"pub fn parse(x: i32, y: i32) -> i32 {\n    x + y\n}\n",
+    )
+    .expect("write");
+    let report = stdout(&run(&elsewhere, &["semantic-diff", "--worktree"]));
+    assert!(report.contains("modified (signature)"), "{report}");
+
+    let refused = run(
+        &elsewhere,
+        &["semantic-diff", "--worktree", "--base", "HEAD"],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("--base is not supported"),
+        "{:?}",
+        refused
+    );
+}
+
+#[test]
+fn affected_tests_can_read_the_working_tree() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::create_dir(root.join("tests")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("tests/check.rs"),
+        b"use crate::tokenize;\n\n#[test]\nfn checks() {\n    let _ = tokenize(\"ab\");\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str, twice: bool) -> usize {\n    if twice { input.len() * 2 } else { input.len() }\n}\n",
+    )
+    .expect("write");
+    let report = stdout(&run(root, &["affected-tests", "--worktree", "--breaking"]));
+    assert!(report.contains("tests/check.rs"), "{report}");
+    assert!(report.contains("revision worktree"), "{report}");
+
+    let json = json_stdout(&run(root, &["affected-tests", "--worktree", "--json"]));
+    assert_eq!(json["worktree"], true);
+    assert_eq!(json["revision"], "worktree");
+}

@@ -10,7 +10,9 @@ use etymon_core::object::Object;
 use etymon_core::oid::Oid;
 use etymon_log::Log;
 use etymon_refs::Head;
-use etymon_repo::{ObjectStore, Repo, TreeCache, merge_base};
+use etymon_repo::tree_builder::fold;
+use etymon_repo::worktree::diff_reusing;
+use etymon_repo::{ObjectStore, PathChanges, Repo, TreeCache, merge_base};
 use etymon_review::{
     App, Body, Call, Caller, Candidate, Outcome, Overlap, View, key, render_once, run,
     terminal_size,
@@ -18,11 +20,12 @@ use etymon_review::{
 use etymon_semantic::{
     Cache, Change, Extract, Noise, SemanticExtractor, Symbol, Symbols, Verdict, body_of, for_path,
 };
+use etymon_workspace::{Stats, Workspace};
 use serde_json::{Value, json};
 
 use crate::history::MAIN;
 use crate::json;
-use crate::{discover, parse_oid};
+use crate::{discover, now_seconds, parse_oid};
 
 /// A call, with both ends placed in the repository.
 struct Edge {
@@ -695,27 +698,101 @@ pub fn diff(
 ) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
-    let old_oid = resolve(&repo, old)?;
-    let new_oid = resolve(&repo, new)?;
+    let old_commit = resolve(&repo, old)?;
+    let new_commit = resolve(&repo, new)?;
+    let old_tree = tree_of(&repo, old_commit)?;
+    let new_tree = tree_of(&repo, new_commit)?;
+    let old_label = old_commit.to_hex();
+    let new_label = new_commit.to_hex();
+    let comparison = Comparison {
+        old_tree,
+        new_tree,
+        old_label: &old_label,
+        new_label: &new_label,
+        limit,
+        noise: report_noise,
+        json: json_output,
+        worktree: false,
+    };
+    diff_trees(&repo, &cache, &comparison)
+}
 
-    let before = symbols_of(&collect(&repo, &cache, old_oid)?);
-    let after = symbols_of(&collect(&repo, &cache, new_oid)?);
+/// Compares the working tree, or a workspace overlay, with a base revision.
+pub fn diff_worktree(
+    base: Option<&str>,
+    limit: usize,
+    report_noise: bool,
+    json_output: bool,
+) -> Result<()> {
+    let repo = discover()?;
+    let cache = cache_for(&repo)?;
+    let (base_commit, base_tree, tree) = worktree_trees(&repo, base)?;
+    let base_label = base_commit.to_hex();
+    let comparison = Comparison {
+        old_tree: base_tree,
+        new_tree: tree,
+        old_label: &base_label,
+        new_label: "worktree",
+        limit,
+        noise: report_noise,
+        json: json_output,
+        worktree: true,
+    };
+    diff_trees(&repo, &cache, &comparison)
+}
+
+struct Comparison<'a> {
+    old_tree: Oid,
+    new_tree: Oid,
+    old_label: &'a str,
+    new_label: &'a str,
+    limit: usize,
+    noise: bool,
+    json: bool,
+    worktree: bool,
+}
+
+fn diff_trees(repo: &Repo, cache: &Cache, comparison: &Comparison<'_>) -> Result<()> {
+    let before = symbols_of(&collect_files_tree(
+        repo,
+        cache,
+        comparison.old_tree,
+        module_of,
+        None,
+    )?);
+    let after = symbols_of(&collect_files_tree(
+        repo,
+        cache,
+        comparison.new_tree,
+        module_of,
+        None,
+    )?);
 
     let changes = etymon_semantic::compare(&before, &after);
-    let noise = if report_noise {
-        noise_files(&repo, old_oid, new_oid)?
+    let noise = if comparison.noise {
+        noise_files_trees(repo, comparison.old_tree, comparison.new_tree)?
     } else {
         Vec::new()
     };
-    if json_output {
+    if comparison.json {
         let total = changes.len();
         let reported: Vec<Value> = changes
             .iter()
-            .take(if limit == 0 { total } else { limit })
+            .take(if comparison.limit == 0 {
+                total
+            } else {
+                comparison.limit
+            })
             .map(change_json)
             .collect();
         let mut result = json!({"changes": reported, "truncated": total > reported.len()});
-        if report_noise {
+        if comparison.worktree {
+            let object = result.as_object_mut().expect("object");
+            object.insert("base".to_string(), json!(comparison.old_label));
+            object.insert("revision".to_string(), json!(comparison.new_label));
+            object.insert("worktree".to_string(), json!(true));
+        }
+        if comparison.noise {
             let entries: Vec<Value> = noise
                 .iter()
                 .map(|(path, kind)| json!({"path": path, "kind": kind.as_str()}))
@@ -728,10 +805,11 @@ pub fn diff(
         json::emit(&json::value("semantic-diff", result))?;
         return Ok(());
     }
-    for change in changes
-        .iter()
-        .take(if limit == 0 { usize::MAX } else { limit })
-    {
+    for change in changes.iter().take(if comparison.limit == 0 {
+        usize::MAX
+    } else {
+        comparison.limit
+    }) {
         match change {
             Change::Moved { symbol, from, to } => {
                 println!("{:<9} {:<24} {from} → {to}", "moved", label(symbol));
@@ -810,10 +888,45 @@ pub fn diff(
     Ok(())
 }
 
+/// The tree pair a `--worktree` comparison reads.
+fn worktree_trees(repo: &Repo, base: Option<&str>) -> Result<(Oid, Oid, Oid)> {
+    if let Some(mut workspace) = Workspace::find(&std::env::current_dir()?)? {
+        if base.is_some() {
+            bail!(
+                "--base is not supported inside a workspace; the overlay is relative to its own base"
+            );
+        }
+        // The overlay is written by a commit; a read has to refresh it first, or
+        // an edit made since the last commit would be invisible.
+        workspace.prepare_watching(None, None)?;
+        let base_commit = workspace.base();
+        let base_tree = if base_commit == Oid::ZERO {
+            fold(None, &PathChanges::new(), repo.objects())?
+        } else {
+            tree_of(repo, base_commit)?
+        };
+        let tree = fold(Some(base_tree), &workspace.changes(), repo.objects())?;
+        return Ok((base_commit, base_tree, tree));
+    }
+
+    let base_commit = match base {
+        Some(raw) => resolve(repo, raw)?,
+        None => resolve(repo, "HEAD")?,
+    };
+    let base_tree = tree_of(repo, base_commit)?;
+    let index = repo.index_path();
+    let now = now_seconds();
+    let all = Stats::read(&index);
+    let known = all.trusted_before(now);
+    let (changes, _) = diff_reusing(repo.root(), Some(base_tree), repo.objects(), &known)?;
+    let tree = fold(Some(base_tree), &changes, repo.objects())?;
+    Ok((base_commit, base_tree, tree))
+}
+
 /// The changed files whose only difference is layout, comments or order.
-fn noise_files(repo: &Repo, old: Oid, new: Oid) -> Result<Vec<(String, Noise)>> {
-    let before = flatten_tree(repo, old)?;
-    let after = flatten_tree(repo, new)?;
+fn noise_files_trees(repo: &Repo, old_tree: Oid, new_tree: Oid) -> Result<Vec<(String, Noise)>> {
+    let before = flatten_tree_oid(repo, old_tree)?;
+    let after = flatten_tree_oid(repo, new_tree)?;
     let mut out = Vec::new();
     for (path, blob) in &before {
         let Some(new_blob) = after.get(path) else {
@@ -837,8 +950,7 @@ fn noise_files(repo: &Repo, old: Oid, new: Oid) -> Result<Vec<(String, Noise)>> 
     Ok(out)
 }
 
-fn flatten_tree(repo: &Repo, commit: Oid) -> Result<BTreeMap<Vec<u8>, Oid>> {
-    let tree = tree_of(repo, commit)?;
+fn flatten_tree_oid(repo: &Repo, tree: Oid) -> Result<BTreeMap<Vec<u8>, Oid>> {
     let trees = tree_cache_for(repo)?;
     Ok(trees
         .flatten(tree, repo.objects())?
@@ -1003,16 +1115,71 @@ pub fn impact(name: &str, rev: &str, json_output: bool) -> Result<()> {
 /// reverse call graph, including `Test` edges. A test is reported once, with the
 /// symbols that made it relevant. Only test files that still exist in the newer
 /// revision are reported: a deleted test is not a test to run.
+struct Labels {
+    base: String,
+    revision: String,
+    worktree: bool,
+}
+
 pub fn affected_tests(old: &str, new: &str, breaking: bool, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
     let old_commit = resolve(&repo, old)?;
     let new_commit = resolve(&repo, new)?;
+    let labels = Labels {
+        base: old_commit.to_hex(),
+        revision: new_commit.to_hex(),
+        worktree: false,
+    };
+    affected_trees(
+        &repo,
+        &cache,
+        tree_of(&repo, old_commit)?,
+        tree_of(&repo, new_commit)?,
+        &labels,
+        breaking,
+        json_output,
+    )
+}
 
-    let old_files = collect(&repo, &cache, old_commit)?;
-    let old_tests = collect_tests(&repo, &cache, old_commit)?;
-    let new_files = collect(&repo, &cache, new_commit)?;
-    let new_tests = collect_tests(&repo, &cache, new_commit)?;
+/// Lists the tests an uncommitted change reaches.
+pub fn affected_tests_worktree(
+    base: Option<&str>,
+    breaking: bool,
+    json_output: bool,
+) -> Result<()> {
+    let repo = discover()?;
+    let cache = cache_for(&repo)?;
+    let (base_commit, base_tree, tree) = worktree_trees(&repo, base)?;
+    let labels = Labels {
+        base: base_commit.to_hex(),
+        revision: "worktree".to_string(),
+        worktree: true,
+    };
+    affected_trees(
+        &repo,
+        &cache,
+        base_tree,
+        tree,
+        &labels,
+        breaking,
+        json_output,
+    )
+}
+
+fn affected_trees(
+    repo: &Repo,
+    cache: &Cache,
+    old_tree: Oid,
+    new_tree: Oid,
+    labels: &Labels,
+    breaking: bool,
+    json_output: bool,
+) -> Result<()> {
+    let old_files = collect_files_tree(repo, cache, old_tree, module_of, None)?;
+    let old_tests = collect_files_tree(repo, cache, old_tree, test_module_of, None)?;
+    let new_files = collect_files_tree(repo, cache, new_tree, module_of, None)?;
+    let new_tests = collect_files_tree(repo, cache, new_tree, test_module_of, None)?;
 
     let before = symbols_of_all(&old_files, &old_tests);
     let after = symbols_of_all(&new_files, &new_tests);
@@ -1100,8 +1267,9 @@ pub fn affected_tests(old: &str, new: &str, breaking: bool, json_output: bool) -
         json::emit(&json::value(
             "affected-tests",
             json!({
-                "base": old_commit.to_hex(),
-                "revision": new_commit.to_hex(),
+                "base": labels.base,
+                "revision": labels.revision,
+                "worktree": labels.worktree,
                 "changes": considered.len(),
                 "breaking": breaking,
                 "tests": entries,
@@ -1110,8 +1278,8 @@ pub fn affected_tests(old: &str, new: &str, breaking: bool, json_output: bool) -
         return Ok(());
     }
 
-    println!("base {}", old_commit.to_hex());
-    println!("revision {}", new_commit.to_hex());
+    println!("base {}", labels.base);
+    println!("revision {}", labels.revision);
     let label = if breaking {
         "breaking change(s)"
     } else {
