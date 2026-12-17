@@ -5227,3 +5227,40 @@ fn a_cadence_appends_a_checkpoint_after_a_local_commit() {
     );
     assert!(stdout(&verify).contains("1 checkpoint"));
 }
+
+#[test]
+fn semantic_diff_marks_a_signature_change() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32) -> i32 {\n    x\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let old = head_oid(root);
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32, y: i32) -> i32 {\n    x + y\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let new = head_oid(root);
+
+    let human = stdout(&run(root, &["semantic-diff", &old, &new]));
+    assert!(human.contains("modified (signature)"), "{human}");
+    assert!(human.contains("x : i32"), "{human}");
+
+    let json = json_stdout(&run(root, &["semantic-diff", &old, &new, "--json"]));
+    assert_eq!(json["changes"][0]["signature_changed"], true);
+    assert_eq!(json["changes"][0]["kind"], "modified");
+    assert!(
+        json["changes"][0]["to_signature"]
+            .as_str()
+            .expect("to_signature")
+            .contains("y : i32")
+    );
+}

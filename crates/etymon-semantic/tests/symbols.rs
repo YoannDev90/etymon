@@ -560,3 +560,78 @@ fn a_version_3_extract_is_refused() {
     let bytes = b"symbols\t3\nlanguage\trust\ncount\t0\nlinks\t0\nimports\t0\ncalls\t0\n\n";
     assert!(Extract::decode(bytes).is_err());
 }
+
+#[test]
+fn a_parameter_change_is_a_signature_change() {
+    let old = one(
+        "src/lib.rs",
+        Symbol::new(
+            Kind::Function,
+            "parse".to_string(),
+            1,
+            1,
+            [1; 32],
+            Vec::new(),
+            "fn $ ( x : i32 ) -> i32".to_string(),
+        ),
+    );
+    let new = one(
+        "src/lib.rs",
+        Symbol::new(
+            Kind::Function,
+            "parse".to_string(),
+            1,
+            1,
+            [2; 32],
+            Vec::new(),
+            "fn $ ( x : i32 , y : i32 ) -> i32".to_string(),
+        ),
+    );
+    let changes = compare(&old, &new);
+    let Change::Modified {
+        signature_changed,
+        from_signature,
+        ..
+    } = &changes[0]
+    else {
+        panic!("{changes:?}");
+    };
+    assert!(*signature_changed);
+    assert!(from_signature.contains("x : i32"), "{from_signature}");
+}
+
+#[test]
+fn a_body_change_is_not_a_signature_change() {
+    let old = one(
+        "src/lib.rs",
+        Symbol::new(
+            Kind::Function,
+            "parse".to_string(),
+            1,
+            1,
+            [1; 32],
+            Vec::new(),
+            "fn $ ( x : i32 ) -> i32".to_string(),
+        ),
+    );
+    let new = one(
+        "src/lib.rs",
+        Symbol::new(
+            Kind::Function,
+            "parse".to_string(),
+            1,
+            1,
+            [2; 32],
+            Vec::new(),
+            "fn $ ( x : i32 ) -> i32".to_string(),
+        ),
+    );
+    let changes = compare(&old, &new);
+    let Change::Modified {
+        signature_changed, ..
+    } = &changes[0]
+    else {
+        panic!("{changes:?}");
+    };
+    assert!(!*signature_changed);
+}

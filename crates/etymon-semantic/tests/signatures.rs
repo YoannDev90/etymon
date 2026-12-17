@@ -11,7 +11,12 @@ fn signature(source: &str, path: &str, name: &str) -> String {
         .symbols
         .iter()
         .find(|symbol| symbol.name == name)
-        .unwrap_or_else(|| panic!("no {name} in {:?}", extract.symbols.iter().map(|s| &s.name).collect::<Vec<_>>()))
+        .unwrap_or_else(|| {
+            panic!(
+                "no {name} in {:?}",
+                extract.symbols.iter().map(|s| &s.name).collect::<Vec<_>>()
+            )
+        })
         .signature
         .clone()
 }

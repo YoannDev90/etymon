@@ -41,6 +41,10 @@ pub enum Change {
         to_path: String,
         /// Estimated Jaccard similarity of the token sets.
         similarity: f32,
+        /// Whether the declaration prefix changed.
+        signature_changed: bool,
+        /// The declaration prefix before the change.
+        from_signature: String,
     },
     /// Same place, same name, different content.
     Modified {
@@ -48,6 +52,10 @@ pub enum Change {
         symbol: Symbol,
         /// File holding it.
         path: String,
+        /// Whether the declaration prefix changed.
+        signature_changed: bool,
+        /// The declaration prefix before the change.
+        from_signature: String,
     },
     /// Only in the newer revision.
     Added {
@@ -187,6 +195,8 @@ pub fn compare(old: &Symbols, new: &Symbols) -> Vec<Change> {
             Some(index) => {
                 used[index] = true;
                 changes.push(Change::Modified {
+                    signature_changed: symbol.signature != newer[index].1.signature,
+                    from_signature: symbol.signature.clone(),
                     symbol: newer[index].1.clone(),
                     path,
                 });
@@ -228,6 +238,8 @@ pub fn compare(old: &Symbols, new: &Symbols) -> Vec<Change> {
             used[new_index] = true;
             let (path, symbol) = &still_leftover[old_index];
             changes.push(Change::Shifted {
+                signature_changed: symbol.signature != newer[new_index].1.signature,
+                from_signature: symbol.signature.clone(),
                 symbol: newer[new_index].1.clone(),
                 from_path: path.clone(),
                 from_name: symbol.name.clone(),

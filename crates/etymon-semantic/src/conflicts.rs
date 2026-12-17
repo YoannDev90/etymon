@@ -164,7 +164,7 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 symbol: label(&symbol),
                 fingerprint: symbol.fingerprint,
             },
-            Change::Modified { symbol, path } => Touch {
+            Change::Modified { symbol, path, .. } => Touch {
                 base: Some((path.clone(), symbol.name.clone())),
                 new: Some((path.clone(), symbol.name.clone())),
                 verb: "modified",
@@ -199,6 +199,7 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 from_name,
                 to_path,
                 similarity,
+                ..
             } => Touch {
                 base: Some((from_path.clone(), from_name.clone())),
                 new: Some((to_path.clone(), symbol.name.clone())),

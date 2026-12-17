@@ -484,7 +484,7 @@ fn change_target(change: &Change) -> (&Symbol, String, &'static str, Option<f32>
             };
             (symbol, to_path.clone(), status, Some(*similarity), false)
         }
-        Change::Modified { symbol, path } => (symbol, path.clone(), "changed", None, false),
+        Change::Modified { symbol, path, .. } => (symbol, path.clone(), "changed", None, false),
         Change::Added { symbol, path } => (symbol, path.clone(), "added", None, false),
         Change::Removed { symbol, path } => (symbol, path.clone(), "removed", None, true),
     }
@@ -734,6 +734,8 @@ pub fn diff(
                 from_name,
                 to_path,
                 similarity,
+                signature_changed,
+                from_signature,
             } => {
                 let percent = (similarity * 100.0).round() as u32;
                 if from_path == to_path {
@@ -749,9 +751,32 @@ pub fn diff(
                         label(symbol)
                     );
                 }
+                if *signature_changed {
+                    println!(
+                        "          (signature) {from_signature} → {}",
+                        symbol.signature
+                    );
+                }
             }
-            Change::Modified { symbol, path } => {
-                println!("{:<9} {:<24} {path}", "modified", label(symbol));
+            Change::Modified {
+                symbol,
+                path,
+                signature_changed,
+                from_signature,
+            } => {
+                if *signature_changed {
+                    println!(
+                        "{:<18} {:<24} {path}",
+                        "modified (signature)",
+                        label(symbol)
+                    );
+                    println!(
+                        "          (signature) {from_signature} → {}",
+                        symbol.signature
+                    );
+                } else {
+                    println!("{:<9} {:<24} {path}", "modified", label(symbol));
+                }
             }
             Change::Added { symbol, path } => {
                 println!("{:<9} {:<24} {path}", "added", label(symbol));
@@ -837,6 +862,8 @@ fn change_json(change: &Change) -> Value {
             from_name,
             to_path,
             similarity,
+            signature_changed,
+            from_signature,
         } => json!({
             "kind": "shifted",
             "symbol": symbol.name,
@@ -845,12 +872,23 @@ fn change_json(change: &Change) -> Value {
             "from_name": from_name,
             "to_path": to_path,
             "similarity": similarity,
+            "signature_changed": signature_changed,
+            "from_signature": from_signature,
+            "to_signature": symbol.signature,
         }),
-        Change::Modified { symbol, path } => json!({
+        Change::Modified {
+            symbol,
+            path,
+            signature_changed,
+            from_signature,
+        } => json!({
             "kind": "modified",
             "symbol": symbol.name,
             "symbol_kind": symbol.kind.as_str(),
             "path": path,
+            "signature_changed": signature_changed,
+            "from_signature": from_signature,
+            "to_signature": symbol.signature,
         }),
         Change::Added { symbol, path } => json!({
             "kind": "added",
@@ -1761,7 +1799,7 @@ fn ends(change: &Change) -> [(&str, &str); 2] {
             (from_path.as_str(), from_name.as_str()),
             (to_path.as_str(), symbol.name.as_str()),
         ],
-        Change::Modified { symbol, path } => [
+        Change::Modified { symbol, path, .. } => [
             (path.as_str(), symbol.name.as_str()),
             (path.as_str(), symbol.name.as_str()),
         ],

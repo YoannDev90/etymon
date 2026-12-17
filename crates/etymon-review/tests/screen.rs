@@ -21,6 +21,8 @@ fn modified(name: &str, path: &str) -> Change {
     Change::Modified {
         symbol: symbol(name, 1),
         path: path.to_string(),
+        signature_changed: false,
+        from_signature: String::new(),
     }
 }
 
