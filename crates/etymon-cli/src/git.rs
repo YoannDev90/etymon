@@ -9,7 +9,16 @@ use crate::{GitAction, discover, json};
 /// Runs one Git bridge command.
 pub fn run(action: GitAction, json_output: bool) -> Result<()> {
     match action {
-        GitAction::Import { path, lfs, strict } => {
+        GitAction::Import {
+            path,
+            lfs,
+            strict,
+            fetch_submodules,
+        } => {
+            if fetch_submodules {
+                etymon_git::fetch_submodules(&path)
+                    .with_context(|| format!("fetch submodules in {}", path.display()))?;
+            }
             let repo = discover()?;
             let report = if strict {
                 etymon_git::import_lfs_strict(&repo, &path)
@@ -44,19 +53,21 @@ fn emit(command: &str, report: &Report, json_output: bool) -> Result<()> {
                 "commits": report.commits,
                 "tags": report.tags,
                 "refs": report.refs,
+                "submodules": report.submodules,
                 "skipped": report.skipped,
                 "clean": report.is_clean(),
             }),
         ))
     } else {
         println!(
-            "{} {} blobs, {} trees, {} commits, {} tags, {} refs",
+            "{} {} blobs, {} trees, {} commits, {} tags, {} refs, {} submodules",
             command.trim_start_matches("git-"),
             report.blobs,
             report.trees,
             report.commits,
             report.tags,
-            report.refs
+            report.refs,
+            report.submodules
         );
         for skipped in &report.skipped {
             println!("skipped {skipped}");

@@ -111,12 +111,17 @@ authorization, and `etymon gc` roots.
 
 ## Git-compatible daily-driver commands
 
-`docs/CLI.md` is the reference. `.etyignore` is read at the repository root
-(`Repo::ignore`, with `.etymonignore` as the legacy fallback) and filters every
-scan. `etymon ignore init` detects languages with the semantic extractor and
-common manifests, then writes patterns from the github/gitignore submodule
-(`crates/etymon-cli/templates/gitignore`, CC0-1.0); `ignore add`, `detect` and
-`list` complete the command. Run the `Update gitignore submodule` workflow
+`docs/CLI.md` is the reference. `Repo::ignore` reads `.etyignore` at the root
+and in every directory, falls back to `.gitignore`, and reads
+`.git/info/exclude` as the lowest-priority root source; `.etymonignore` remains
+the legacy root fallback. A root `.etyignore` wins over a root `.gitignore`, and
+a nested `.etyignore` wins over a nested `.gitignore`. `etymon ignore init`
+detects languages with the semantic extractor and common manifests, then writes
+patterns from the github/gitignore submodule
+(`crates/etymon-cli/templates/gitignore`, CC0-1.0); `ignore add`, `detect`,
+`list` and `import` complete the command. `ignore import` converts a root
+`.gitignore` into `.etyignore`; nested `.gitignore` files are read directly. Run
+the `Update gitignore submodule` workflow
 before tagging; it advances the pin to upstream `main`, and the Release
 `preflight` job fails if the tag does not carry the latest pin. Initialize the
 submodule with `git submodule update --init --recursive` before building.
@@ -599,8 +604,17 @@ replays onto the fetched branch. The tests are `tests/git_compat.rs`.
   Git identifier in the Etymon tree entry, 20 or 32 bytes by format (rest zero);
   export reads it back. A gitlink created by Etymon itself has no raw Git
   identifier and is refused on export.
-- Submodule fetching is not implemented; it is reported as unsupported, never
-  guessed. Alternates are followed recursively and LFS expansion is opt-in
+- Submodules: a gitlink stays in the parent tree, `.gitmodules` is ordinary
+  content, and a checked-out submodule is imported into a separate Etymon
+  repository under `.etymon/submodules/<sha256(path)>`. Import is recursive; a
+  canonical-path stack and a 32-level depth guard stop cycles, and escaping
+  paths are refused. `git import --fetch-submodules` delegates remote fetch,
+  credentials and LFS smudge to `git submodule update --init --recursive`.
+  Export writes each child repository into its path and writes `.gitmodules` in
+  a non-bare target; a bare target reports submodules as skipped. Parent `fsck`
+  and `gc` do not traverse child repositories, and parent backup covers only the
+  parent.
+- Alternates are followed recursively and LFS expansion is opt-in
   (`--lfs`, with `--strict` to fail on a miss). Import is resumable because
   objects are content-addressed: rerun the same command after a crash.
 - `docs/GIT.md` has the exact scope and fidelity limits. The round-trip suite is

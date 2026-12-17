@@ -434,8 +434,12 @@ migration path, and the way a human can review work with existing tools.
   `.etymon/git`; an unknown format is refused rather than misread.
 - **Fidelity report.** Implemented: every skipped ref or unsupported mode is
   listed, and `--json` exposes the same report.
-- **Gitlinks.** Preserved without fetching the submodule by carrying the raw Git
-  SHA-1 or SHA-256 in the Etymon tree entry; export reads it back exactly.
+- **Gitlinks.** Preserved by carrying the raw Git SHA-1 or SHA-256 in the Etymon
+  tree entry; export reads it back exactly. A checked-out submodule is imported
+  into a separate Etymon repository under `.etymon/submodules/<sha256(path)>`,
+  recursively; export writes each child back into its path. `--fetch-submodules`
+  delegates remote fetch, credentials and LFS smudge filters to Git. A bare
+  parent reports submodules as skipped.
 
 *First-slice exit criterion:* `export(import(repo))` reproduces every reachable
 object ID of the source repository, for SHA-1 and SHA-256 repositories, whether
@@ -519,7 +523,9 @@ objects, pack index v1/v2, `OFS_DELTA`/`REF_DELTA` chains, refs, `HEAD`,
 annotated tags, merge commits and gitlinks, with an explicit fidelity report.
 Import is incremental and resumable: a second run updates moved or removed refs,
 and rerunning after a crash skips content-addressed objects already written.
-Alternates and opt-in LFS expansion are implemented; submodule fetching remains.
+Alternates and opt-in LFS expansion are implemented. Submodules are imported
+into child Etymon repositories when they are checked out; remote fetch is opt-in
+through `git import --fetch-submodules`, which delegates to Git.
 Phase 7 has started: `benches/integrate.sh` measures a merge and its peak RSS, and
 `benches/scale.sh` measures `status` and a commit at 50 000 files; the numbers and
 their shape are in `docs/BENCHMARKS.md`.

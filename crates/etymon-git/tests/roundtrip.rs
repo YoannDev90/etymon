@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use etymon_core::object::Object;
-use etymon_git::{export, export_packed, import, import_lfs, import_lfs_strict};
+use etymon_git::{export, export_packed, fetch_submodules, import, import_lfs, import_lfs_strict};
 use etymon_log::Log;
 use etymon_repo::Repo;
 use sha2::{Digest, Sha256};
@@ -779,4 +779,168 @@ fn loose_and_packed_objects_mix() {
     let destination = destination.path().join("git");
     export(&repo, &destination).expect("export");
     assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn a_local_submodule_is_imported_and_exported() {
+    let sub = tempdir().expect("submodule");
+    init_git(sub.path());
+    write(sub.path(), "lib.rs", b"pub fn value() -> u8 { 7 }\n");
+    git(sub.path(), &["add", "."]);
+    git(sub.path(), &["commit", "-q", "-m", "sub base"]);
+
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "base.txt", b"base\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    let sub_url = sub.path().to_str().expect("sub path");
+    git(
+        source.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub_url,
+            "sub",
+        ],
+    );
+    git(source.path(), &["commit", "-q", "-m", "submodule"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    let report = import(&repo, source.path()).expect("import");
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.submodules, 1, "{report:?}");
+
+    let child_root = fs::read_dir(etymon_dir.path().join(".etymon/submodules"))
+        .expect("submodules")
+        .next()
+        .expect("one child")
+        .expect("child")
+        .path();
+    assert!(
+        child_root.join(".etymon/repo").is_file(),
+        "{}",
+        child_root.display()
+    );
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    let exported = export(&repo, &destination).expect("export");
+    assert_eq!(exported.submodules, 1, "{exported:?}");
+    assert!(destination.join("sub/.git").is_dir());
+    assert_eq!(
+        ref_value(sub.path(), "refs/heads/main"),
+        ref_value(&destination.join("sub"), "refs/heads/main")
+    );
+    assert_eq!(
+        ref_value(source.path(), "refs/heads/main"),
+        ref_value(&destination, "refs/heads/main")
+    );
+    assert_eq!(object_set(source.path()), object_set(&destination));
+}
+
+#[test]
+fn nested_local_submodules_are_imported_and_exported() {
+    let leaf = tempdir().expect("leaf");
+    init_git(leaf.path());
+    write(leaf.path(), "leaf.txt", b"leaf\n");
+    git(leaf.path(), &["add", "."]);
+    git(leaf.path(), &["commit", "-q", "-m", "leaf"]);
+
+    let middle = tempdir().expect("middle");
+    init_git(middle.path());
+    write(middle.path(), "middle.txt", b"middle\n");
+    git(middle.path(), &["add", "."]);
+    git(middle.path(), &["commit", "-q", "-m", "middle"]);
+    git(
+        middle.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            leaf.path().to_str().expect("leaf path"),
+            "nested",
+        ],
+    );
+    git(middle.path(), &["commit", "-q", "-m", "nested"]);
+
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "base.txt", b"base\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    git(
+        source.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            middle.path().to_str().expect("middle path"),
+            "sub",
+        ],
+    );
+    git(source.path(), &["commit", "-q", "-m", "submodule"]);
+
+    fetch_submodules(source.path()).expect("fetch submodules");
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    let report = import(&repo, source.path()).expect("import");
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.submodules, 2, "{report:?}");
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    let exported = export(&repo, &destination).expect("export");
+    assert_eq!(exported.submodules, 2, "{exported:?}");
+    assert!(destination.join("sub/nested/.git").is_dir());
+    assert_eq!(
+        ref_value(leaf.path(), "refs/heads/main"),
+        ref_value(&destination.join("sub/nested"), "refs/heads/main")
+    );
+    assert_eq!(
+        ref_value(middle.path(), "refs/heads/main"),
+        ref_value(&destination.join("sub"), "refs/heads/main")
+    );
+}
+
+#[test]
+fn a_remote_submodule_that_is_not_checked_out_is_reported() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(
+        source.path(),
+        ".gitmodules",
+        b"[submodule \"sub\"]\n\tpath = sub\n\turl = https://example.invalid/sub.git\n",
+    );
+    let gitlink = "0123456789abcdef0123456789abcdef01234567";
+    git(
+        source.path(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{gitlink},sub"),
+        ],
+    );
+    git(source.path(), &["add", ".gitmodules"]);
+    git(source.path(), &["commit", "-q", "-m", "remote submodule"]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    let report = import(&repo, source.path()).expect("import");
+    assert_eq!(report.submodules, 0, "{report:?}");
+    assert!(!report.is_clean(), "{report:?}");
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|note| note.contains("not checked out")),
+        "{report:?}"
+    );
 }

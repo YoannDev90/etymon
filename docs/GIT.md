@@ -36,8 +36,9 @@ It also covers:
 
 It does not cover:
 
-- fetching submodule repositories: gitlinks are preserved, but their content is
-  not imported;
+- fetching a submodule that is not checked out, unless `--fetch-submodules` is
+  given: without it, gitlinks are preserved and checked-out submodules are
+  imported, while a missing one is reported;
 - grafts and replace semantics;
 - fetching LFS objects from a remote LFS server. Only the local cache is read.
 
@@ -45,10 +46,46 @@ Those are refused or reported, never guessed. A ref whose object cannot be
 resolved from a loose object, a local pack or an alternate is listed in the
 report; the command exits with an error when no ref could be imported.
 
+## Submodules
+
+A gitlink stays a gitlink in the parent tree, and `.gitmodules` is imported as
+ordinary content. When the source worktree has the submodule checked out, its
+history is imported into a separate Etymon repository under
+`.etymon/submodules/<sha256(path)>` inside the parent repository. The parent
+tree keeps the raw Git identifier, so the parent round-trip is unchanged. The
+child repository is a normal Etymon repository: `fsck`, `gc`, remotes and the
+Git bridge work on it independently.
+
+The import is recursive. A submodule of a submodule gets its own child
+repository under the child's `.etymon/submodules`, and the report's
+`submodules` count includes every level. A canonical-path stack stops a direct
+loop, and a 32-level depth guard stops a longer cycle; either is reported as a
+skipped submodule, never followed forever. A path in `.gitmodules` that escapes
+the source worktree is refused.
+
+Local submodules are imported when they are checked out. Remote submodules are
+not fetched implicitly: run `git submodule update --init --recursive` in the
+source first, or pass `--fetch-submodules`. That opt-in flag delegates the
+clone, the credential helper and the LFS smudge filters to Git, and enables
+Git's local `file` transport for local submodules. It executes Git on the source
+repository, so it is never implicit.
+
+Export writes each imported child repository into its path under the target
+worktree, then leaves the parent gitlink and `.gitmodules` in place. A parent
+exported to a bare repository reports its submodules as skipped, because there
+is no worktree path to hold them. A gitlink with no imported child repository is
+reported, not guessed. The parent `.gitmodules` blob is written into a
+non-bare target so a later `git submodule` command can read it.
+
+The child repositories are not part of the parent object store. Parent `fsck`
+and `gc` do not traverse them; run those commands inside each child when
+needed. A parent backup currently covers the parent repository only.
+
 ## Import
 
 ```sh
 etymon git import /path/to/git-worktree
+etymon git import --fetch-submodules /path/to/git-worktree
 ```
 
 The first import requires an empty Etymon repository. Later imports update the
@@ -134,7 +171,8 @@ Internal `refs/etymon/*` collection refs are not exported.
 Both commands accept `--json`. The human report is one line followed by
 `skipped ...` lines. The JSON report has the versioned schema from
 `docs/JSON.md` and carries `blobs`, `trees`, `commits`, `tags`, `refs`,
-`skipped` and `clean`.
+`submodules`, `skipped` and `clean`. `submodules` counts child repositories at
+every nesting level.
 
 ## Tests
 
@@ -150,7 +188,10 @@ reachable object id and ref, and runs `git fsck --full` on the export. A packed
 export is checked with `git verify-pack`, which validates every CRC and the pack
 trailer, and compared with the source.
 A second import checks that unchanged refs add no entry, and a changed/deleted
-ref checks incremental updates.
+ref checks incremental updates. Submodule tests import a local submodule, a
+nested local submodule, and a remote URL that is not checked out; the nested
+case runs `fetch_submodules` first and checks both child repositories after
+export.
 
 The CLI test `git_import_and_export_round_trip` runs the same path through the
 `etymon` binary.

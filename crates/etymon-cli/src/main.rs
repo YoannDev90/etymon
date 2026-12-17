@@ -195,6 +195,9 @@ pub enum GitAction {
         /// Fail when an LFS pointer cannot be expanded; requires --lfs.
         #[arg(long, requires = "lfs")]
         strict: bool,
+        /// Run `git submodule update --init --recursive` before importing.
+        #[arg(long)]
+        fetch_submodules: bool,
     },
     /// Export this Etymon repository into a new or empty Git worktree.
     Export {
@@ -2162,6 +2165,14 @@ enum IgnoreAction {
     Detect,
     /// List the available language templates.
     List,
+    /// Convert a root .gitignore into .etyignore.
+    Import {
+        /// Source file; defaults to .gitignore at the repository root.
+        file: Option<PathBuf>,
+        /// Overwrite an existing .etyignore.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]

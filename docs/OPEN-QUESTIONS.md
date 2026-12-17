@@ -69,7 +69,8 @@ are all closed; what remains is design detail to settle as the code lands.
       rejected before checkout.
 - [x] File modes: regular, executable, symlink, gitlink and subtree are encoded.
       Gitlinks are preserved but not materialised; empty directories are not
-      represented; submodules are not supported in v1.
+      represented. The Git bridge imports a checked-out submodule into a child
+      Etymon repository, but Etymon's own tree still has no submodule object.
 - [x] Large files: one object holds the whole payload, capped at 1 GiB. v1 does
       not chunk or offload to external storage; the object plane accepts 64 MiB
       per request and uses `PATCH` for larger uploads.

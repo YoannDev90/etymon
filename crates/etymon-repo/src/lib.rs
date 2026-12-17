@@ -480,18 +480,10 @@ impl Repo {
         GcLock::acquire(self.gc_lock_path(), false)
     }
 
-    /// Reads `.etyignore` from the repository root, or the legacy
-    /// `.etymonignore` when the primary is absent.
+    /// Reads the ignore tree: `.etyignore` (or legacy `.etymonignore`) and
+    /// nested ignore files, with `.gitignore` as the fallback.
     pub fn ignore(&self) -> Result<Ignore, Error> {
-        for name in [IGNORE_FILE, LEGACY_IGNORE_FILE] {
-            let path = self.root.join(name);
-            match fs::read(&path) {
-                Ok(bytes) => return Ok(Ignore::parse(&String::from_utf8_lossy(&bytes))),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(Error::Io(error)),
-            }
-        }
-        Ok(Ignore::default())
+        Ignore::load(&self.root).map_err(Error::Io)
     }
 
     /// Returns the object database.

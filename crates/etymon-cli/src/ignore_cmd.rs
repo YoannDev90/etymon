@@ -265,6 +265,65 @@ fn add(languages: &[String], json_output: bool) -> Result<()> {
     Ok(())
 }
 
+fn import(file: Option<&Path>, force: bool, json_output: bool) -> Result<()> {
+    let repo = discover()?;
+    let source = match file {
+        Some(path) if path.is_absolute() => path.to_path_buf(),
+        Some(path) => std::env::current_dir()?.join(path),
+        None => repo.root().join(".gitignore"),
+    };
+    let bytes = fs::read(&source).with_context(|| format!("read {}", source.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let path = ignore_path(&repo);
+    if path.exists() && !force {
+        bail!(
+            "{} already exists; use --force or `etymon ignore add`",
+            path.display()
+        );
+    }
+    let source_root = source.parent().and_then(|path| fs::canonicalize(path).ok());
+    let repo_root = fs::canonicalize(repo.root()).ok();
+    if source_root != repo_root {
+        bail!(
+            "{} is not at the repository root; nested .gitignore files are read directly",
+            source.display()
+        );
+    }
+    let mut content = format!(
+        "# Imported from {} by `etymon ignore import`.\n# Edit freely; this file is committed.\n\n",
+        source.display()
+    );
+    content.push_str(&text);
+    if !content.ends_with('\n') {
+        content.push('\n');
+    }
+    etymon_storage::atomic_write(&path, content.as_bytes())?;
+    let patterns = text
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            !line.is_empty() && !line.starts_with('#')
+        })
+        .count();
+    if json_output {
+        output_json::emit(&output_json::value(
+            "ignore",
+            json!({
+                "path": path.display().to_string(),
+                "source": source.display().to_string(),
+                "patterns": patterns,
+            }),
+        ))?;
+    } else {
+        println!(
+            "imported {patterns} pattern(s) from {} into {}",
+            source.display(),
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 fn show_detected(found: &BTreeMap<String, Detected>, json_output: bool) -> Result<()> {
     if json_output {
         let entries: Vec<Value> = found
@@ -339,5 +398,6 @@ pub fn run(action: Option<IgnoreAction>, json_output: bool) -> Result<()> {
             show_detected(&found, json_output)
         }
         IgnoreAction::List => list(json_output),
+        IgnoreAction::Import { file, force } => import(file.as_deref(), force, json_output),
     }
 }

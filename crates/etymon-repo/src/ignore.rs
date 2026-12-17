@@ -1,16 +1,37 @@
-//! `.etyignore` patterns.
+//! `.etyignore` and `.gitignore` patterns.
 //!
-//! `.etymonignore` is still read as a legacy name when `.etyignore` is absent.
+//! `.etyignore` is the primary name; `.etymonignore` remains a legacy fallback.
+//! A root `.etyignore`/legacy file wins over a root `.gitignore`, and a nested
+//! `.etyignore` wins over a nested `.gitignore` in the same directory.
+//! `.git/info/exclude` is read as the lowest-priority root source.
 //!
 //! The syntax follows Git's ignore files closely enough for the common cases:
 //! comments, negation, a trailing slash for directories, a leading slash to
 //! anchor, and `*`, `?`, `[]` and `**` inside a component. A pattern without a
 //! slash matches at any depth; a pattern with a slash is relative to the
-//! repository root.
+//! directory holding the ignore file.
 
-/// A parsed ignore file.
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::{IGNORE_FILE, LEGACY_IGNORE_FILE};
+
+/// A parsed ignore tree.
 #[derive(Clone, Debug, Default)]
 pub struct Ignore {
+    root: Option<PathBuf>,
+    root_files: Vec<IgnoreFile>,
+    cache: Arc<Mutex<HashMap<Vec<u8>, IgnoreFile>>>,
+}
+
+#[derive(Clone, Debug)]
+struct IgnoreFile {
+    base: Vec<u8>,
     patterns: Vec<Pattern>,
 }
 
@@ -23,9 +44,122 @@ struct Pattern {
 }
 
 impl Ignore {
-    /// Parses the text of an ignore file.
+    /// Parses the text of a root ignore file.
     #[must_use]
     pub fn parse(text: &str) -> Self {
+        Self::parse_at(b"", text)
+    }
+
+    /// Parses the text of an ignore file rooted at `base`.
+    #[must_use]
+    pub fn parse_at(base: &[u8], text: &str) -> Self {
+        Self {
+            root: None,
+            root_files: vec![IgnoreFile::parse(base, text)],
+            cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Loads the root ignore sources and reads nested files on demand.
+    ///
+    /// The root order is `.git/info/exclude`, then `.etyignore` (or the legacy
+    /// `.etymonignore`), then `.gitignore` only when neither Etymon name exists.
+    /// Nested directories use the same Etymon-first order.
+    pub fn load(root: &Path) -> io::Result<Self> {
+        let mut root_files = Vec::new();
+        if let Some(file) = read_first(root, b"", &[".git/info/exclude"])? {
+            root_files.push(file);
+        }
+        if let Some(file) = read_first(root, b"", &[IGNORE_FILE, LEGACY_IGNORE_FILE, ".gitignore"])?
+        {
+            root_files.push(file);
+        }
+        Ok(Self {
+            root: Some(root.to_path_buf()),
+            root_files,
+            cache: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    /// Returns true when no pattern was parsed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.root.is_none() && self.root_files.iter().all(|file| file.patterns.is_empty())
+    }
+
+    /// Returns true when `path` is ignored. `is_dir` selects directory-only
+    /// patterns.
+    #[must_use]
+    pub fn matches(&self, path: &[u8], is_dir: bool) -> bool {
+        let mut ignored = false;
+        for file in &self.root_files {
+            file.apply(path, is_dir, &mut ignored);
+        }
+        let Some(root) = &self.root else {
+            return ignored;
+        };
+        let parts: Vec<&[u8]> = path
+            .split(|&byte| byte == b'/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        let mut base = Vec::new();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            if !base.is_empty() {
+                base.push(b'/');
+            }
+            base.extend_from_slice(part);
+            let file = self.load_dir(root, &base);
+            file.apply(path, is_dir, &mut ignored);
+        }
+        ignored
+    }
+
+    /// Returns true when `path` or one of its parent directories is ignored.
+    ///
+    /// A walk skips an ignored directory before it reaches the children, but the
+    /// watcher path starts from a list of files and needs the ancestor check.
+    #[must_use]
+    pub fn ignores_path(&self, path: &[u8]) -> bool {
+        let parts: Vec<&[u8]> = path
+            .split(|&byte| byte == b'/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        let mut prefix = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            if !prefix.is_empty() {
+                prefix.push(b'/');
+            }
+            prefix.extend_from_slice(part);
+            let is_dir = index + 1 < parts.len();
+            if self.matches(&prefix, is_dir) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn load_dir(&self, root: &Path, base: &[u8]) -> IgnoreFile {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(file) = cache.get(base) {
+            return file.clone();
+        }
+        let file = read_first(root, base, &[IGNORE_FILE, LEGACY_IGNORE_FILE, ".gitignore"])
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| IgnoreFile {
+                base: base.to_vec(),
+                patterns: Vec::new(),
+            });
+        cache.insert(base.to_vec(), file.clone());
+        file
+    }
+}
+
+impl IgnoreFile {
+    fn parse(base: &[u8], text: &str) -> Self {
         let mut patterns = Vec::new();
         for line in text.lines() {
             let line = line.trim_end_matches('\r');
@@ -56,57 +190,66 @@ impl Ignore {
                 parts,
             });
         }
-        Self { patterns }
+        Self {
+            base: base.to_vec(),
+            patterns,
+        }
     }
 
-    /// Returns true when no pattern was parsed.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.patterns.is_empty()
-    }
-
-    /// Returns true when `path` is ignored. `is_dir` selects directory-only
-    /// patterns.
-    #[must_use]
-    pub fn matches(&self, path: &[u8], is_dir: bool) -> bool {
-        let mut ignored = false;
+    fn apply(&self, path: &[u8], is_dir: bool, ignored: &mut bool) {
+        let Some(relative) = relative(path, &self.base) else {
+            return;
+        };
+        if relative.is_empty() {
+            return;
+        }
         for pattern in &self.patterns {
             if pattern.dir_only && !is_dir {
                 continue;
             }
-            if pattern.matches(path) {
-                ignored = !pattern.negated;
+            if pattern.matches(relative) {
+                *ignored = !pattern.negated;
             }
         }
-        ignored
     }
+}
 
-    /// Returns true when `path` or one of its parent directories is ignored.
-    ///
-    /// A walk skips an ignored directory before it reaches the children, but the
-    /// watcher path starts from a list of files and needs the ancestor check.
-    #[must_use]
-    pub fn ignores_path(&self, path: &[u8]) -> bool {
-        if self.patterns.is_empty() {
-            return false;
-        }
-        let parts: Vec<&[u8]> = path
-            .split(|&byte| byte == b'/')
-            .filter(|part| !part.is_empty())
-            .collect();
-        let mut prefix = Vec::new();
-        for (index, part) in parts.iter().enumerate() {
-            if !prefix.is_empty() {
-                prefix.push(b'/');
-            }
-            prefix.extend_from_slice(part);
-            let is_dir = index + 1 < parts.len();
-            if self.matches(&prefix, is_dir) {
-                return true;
-            }
-        }
-        false
+fn relative<'a>(path: &'a [u8], base: &[u8]) -> Option<&'a [u8]> {
+    if base.is_empty() {
+        return Some(path);
     }
+    if path.len() <= base.len() || !path.starts_with(base) || path[base.len()] != b'/' {
+        return None;
+    }
+    Some(&path[base.len() + 1..])
+}
+
+fn read_first(root: &Path, base: &[u8], names: &[&str]) -> io::Result<Option<IgnoreFile>> {
+    let dir = path_for(root, base);
+    for name in names {
+        match fs::read(dir.join(name)) {
+            Ok(bytes) => {
+                return Ok(Some(IgnoreFile::parse(
+                    base,
+                    &String::from_utf8_lossy(&bytes),
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+fn path_for(root: &Path, base: &[u8]) -> PathBuf {
+    let mut path = root.to_path_buf();
+    for part in base
+        .split(|&byte| byte == b'/')
+        .filter(|part| !part.is_empty())
+    {
+        path.push(OsStr::from_bytes(part));
+    }
+    path
 }
 
 impl Pattern {
@@ -221,6 +364,8 @@ fn class(pattern: &[u8], start: usize, ch: u8) -> Option<(bool, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::Ignore;
 
     #[test]
@@ -269,5 +414,57 @@ mod tests {
         assert!(!ignore.ignores_path(b"file12.txt"));
         assert!(ignore.ignores_path(b"a.rs"));
         assert!(!ignore.ignores_path(b"d.rs"));
+    }
+
+    #[test]
+    fn a_nested_file_is_relative_to_its_directory() {
+        let ignore = Ignore::parse_at(b"src", "*.log\n/build/\n");
+        assert!(ignore.ignores_path(b"src/app.log"));
+        assert!(ignore.ignores_path(b"src/sub/app.log"));
+        assert!(ignore.ignores_path(b"src/build/out"));
+        assert!(!ignore.ignores_path(b"build/out"));
+        assert!(!ignore.ignores_path(b"src/other.txt"));
+    }
+
+    #[test]
+    fn a_root_etyignore_wins_over_a_root_gitignore() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join(".etyignore"), "target/\n").expect("etyignore");
+        fs::write(temp.path().join(".gitignore"), "*.log\n").expect("gitignore");
+        let ignore = Ignore::load(temp.path()).expect("load");
+        assert!(ignore.ignores_path(b"target/out"));
+        assert!(!ignore.ignores_path(b"app.log"));
+    }
+
+    #[test]
+    fn git_info_exclude_is_a_low_priority_root_source() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(temp.path().join(".git/info")).expect("mkdir");
+        fs::write(temp.path().join(".git/info/exclude"), "secret/\n").expect("exclude");
+        let ignore = Ignore::load(temp.path()).expect("load");
+        assert!(ignore.ignores_path(b"secret/key"));
+    }
+
+    #[test]
+    fn a_nested_etyignore_wins_over_a_nested_gitignore() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(temp.path().join("src")).expect("mkdir");
+        fs::write(temp.path().join("src/.etyignore"), "*.tmp\n").expect("etyignore");
+        fs::write(temp.path().join("src/.gitignore"), "*.log\n").expect("gitignore");
+        let ignore = Ignore::load(temp.path()).expect("load");
+        assert!(ignore.ignores_path(b"src/debug.tmp"));
+        assert!(!ignore.ignores_path(b"src/debug.log"));
+    }
+
+    #[test]
+    fn gitignore_is_a_fallback_and_nested_files_apply() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join(".gitignore"), "target/\n").expect("gitignore");
+        fs::create_dir_all(temp.path().join("src")).expect("mkdir");
+        fs::write(temp.path().join("src/.gitignore"), "*.log\n").expect("nested gitignore");
+        let ignore = Ignore::load(temp.path()).expect("load");
+        assert!(ignore.ignores_path(b"target/out"));
+        assert!(ignore.ignores_path(b"src/app.log"));
+        assert!(!ignore.ignores_path(b"src/app.rs"));
     }
 }

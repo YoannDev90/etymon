@@ -83,6 +83,21 @@ fn commit(dir: &Path, message: &str) {
     ok(run(dir, &["commit", "-m", message]));
 }
 
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 #[test]
 fn ignore_config_editor_and_amend() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -530,4 +545,130 @@ fn legacy_ignore_name_is_still_read() {
     let migrated = fs::read_to_string(dir.join(".etyignore")).expect("migrated");
     assert!(migrated.contains("legacy/"));
     assert!(migrated.contains("# Go"));
+}
+
+#[test]
+fn gitignore_is_read_and_can_be_imported() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path();
+    init(dir);
+    write(dir, ".gitignore", "target/\n*.log\n");
+    write(dir, "src/.gitignore", "*.tmp\n");
+    write(dir, "target/out", "ignored");
+    write(dir, "app.log", "ignored");
+    write(dir, "src/debug.tmp", "ignored");
+    write(dir, "keep.txt", "keep");
+
+    let status = ok(run(dir, &["status"]));
+    assert!(status.contains("keep.txt"));
+    assert!(!status.contains("target/out"));
+    assert!(!status.contains("app.log"));
+    assert!(!status.contains("src/debug.tmp"));
+    assert!(
+        run(dir, &["check-ignore", "src/debug.tmp"])
+            .status
+            .success()
+    );
+
+    let imported = ok(run(dir, &["ignore", "import"]));
+    assert!(imported.contains("2 pattern(s)"));
+    let etyignore = fs::read_to_string(dir.join(".etyignore")).expect("etyignore");
+    assert!(etyignore.contains("target/"));
+    assert!(etyignore.contains("*.log"));
+    assert!(!run(dir, &["ignore", "import"]).status.success());
+    ok(run(dir, &["ignore", "import", "--force"]));
+}
+
+#[test]
+fn a_imported_gitignore_is_honoured_after_git_import() {
+    let source = tempfile::tempdir().expect("source");
+    let source_dir = source.path();
+    fs::create_dir_all(source_dir).expect("mkdir source");
+    git(source_dir, &["init", "-q", "-b", "main"]);
+    git(source_dir, &["config", "user.name", "Etymon Test"]);
+    git(source_dir, &["config", "user.email", "etymon@example.test"]);
+    write(source_dir, ".gitignore", "target/\n");
+    write(source_dir, "src/.gitignore", "*.log\n");
+    write(source_dir, "src/main.rs", "fn main() {}\n");
+    git(source_dir, &["add", "."]);
+    git(source_dir, &["commit", "-q", "-m", "base"]);
+
+    let etymon = tempfile::tempdir().expect("etymon");
+    let dir = etymon.path();
+    init(dir);
+    let imported = run(
+        dir,
+        &["git", "import", source_dir.to_str().expect("source path")],
+    );
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+
+    write(dir, ".gitignore", "target/\n");
+    write(dir, "src/.gitignore", "*.log\n");
+    write(dir, "target/debug/app", "ignored");
+    write(dir, "src/debug.log", "ignored");
+    let status = ok(run(dir, &["status"]));
+    assert!(!status.contains("target/debug/app"));
+    assert!(!status.contains("src/debug.log"));
+}
+
+#[test]
+fn git_import_fetches_a_local_submodule_on_request() {
+    let sub = tempfile::tempdir().expect("submodule");
+    fs::create_dir_all(sub.path()).expect("mkdir sub");
+    git(sub.path(), &["init", "-q", "-b", "main"]);
+    git(sub.path(), &["config", "user.name", "Etymon Test"]);
+    git(sub.path(), &["config", "user.email", "etymon@example.test"]);
+    write(sub.path(), "lib.txt", "sub\n");
+    git(sub.path(), &["add", "."]);
+    git(sub.path(), &["commit", "-q", "-m", "sub"]);
+
+    let source = tempfile::tempdir().expect("source");
+    fs::create_dir_all(source.path()).expect("mkdir source");
+    git(source.path(), &["init", "-q", "-b", "main"]);
+    git(source.path(), &["config", "user.name", "Etymon Test"]);
+    git(
+        source.path(),
+        &["config", "user.email", "etymon@example.test"],
+    );
+    write(source.path(), "base.txt", "base\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    git(
+        source.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub.path().to_str().expect("sub path"),
+            "sub",
+        ],
+    );
+    git(source.path(), &["commit", "-q", "-m", "submodule"]);
+
+    let etymon = tempfile::tempdir().expect("etymon");
+    init(etymon.path());
+    let imported = run(
+        etymon.path(),
+        &[
+            "git",
+            "import",
+            "--fetch-submodules",
+            source.path().to_str().expect("source path"),
+        ],
+    );
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(
+        stdout(&imported).contains("1 submodules"),
+        "{}",
+        stdout(&imported)
+    );
 }

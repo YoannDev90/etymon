@@ -6,8 +6,9 @@ A backup is a verified copy of the durable state of one repository:
 - `objects/`, `dicts/`, `log/` and `outbox/`.
 
 Workspaces, caches, sockets and lock files are deliberately excluded: they are
-rebuildable, process-local or transient. The backup holds one repository, not a
-collection of repositories.
+rebuildable, process-local or transient. Child repositories under
+`.etymon/submodules` are separate units and are not covered by this backup. The
+backup holds one repository, not a collection of repositories.
 
 ## Commands
 

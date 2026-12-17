@@ -78,12 +78,14 @@ result but not `--json`.
 
 ```json
 {"blobs": 4, "trees": 3, "commits": 2, "tags": 1, "refs": 2,
+ "submodules": 1,
  "skipped": ["refs/pull/1/head: object is missing"],
  "clean": false}
 ```
 
-`clean` is true when `skipped` is empty. The two commands share the schema; the
-`command` field says `git-import` or `git-export`.
+`clean` is true when `skipped` is empty. `submodules` counts child repositories
+imported or exported, at every nesting level. The two commands share the schema;
+the `command` field says `git-import` or `git-export`.
 
 ### `branch`
 

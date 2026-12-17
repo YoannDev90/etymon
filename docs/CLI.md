@@ -27,20 +27,23 @@ The end-to-end tests are `crates/etymon-cli/tests/git_compat.rs`.
 
 ## `.etyignore`
 
-`Repo::ignore` reads `.etyignore` at the repository root and every scan
-(commit, status, add, diff, merge) filters through it. The syntax is Git-like:
+`Repo::ignore` reads the ignore tree: `.etyignore` at the root and in any
+directory, `.gitignore` as the fallback, and `.git/info/exclude` as the
+lowest-priority root source. Every scan (commit, status, add, diff, merge)
+filters through it. The syntax is Git-like:
 
 - blank lines and lines starting with `#` are ignored;
 - `!pattern` re-includes a path, and the last matching pattern wins;
 - a trailing `/` matches directories only;
-- a leading `/` anchors the pattern to the repository root;
+- a leading `/` anchors the pattern to the directory holding the ignore file;
 - `*`, `?`, `[...]` and `**` work as in Git;
 - a pattern without a slash matches at any depth.
 
-`.etymonignore` is still read as a legacy fallback when `.etyignore` is absent;
-`etymon ignore add` copies a legacy file into `.etyignore` before appending, so
-the old patterns are kept. Nested ignore files are not read. The ignore file itself is ordinary
-repository content and is committed.
+A root `.etyignore` wins over a root `.gitignore`; in any directory, a nested
+`.etyignore` wins over a nested `.gitignore`. `.etymonignore` is still read as a
+legacy fallback when `.etyignore` is absent. `etymon ignore add` copies a legacy
+file into `.etyignore` before appending, so the old patterns are kept. The ignore
+file itself is ordinary repository content and is committed.
 
 ## Generating the ignore file
 
@@ -54,7 +57,10 @@ github/gitignore templates:
   `--language rust,python` restricts it, `--print` prints without writing and
   `--force` replaces an existing file;
 - `etymon ignore add [LANG...]` appends templates (detected when omitted) and
-  deduplicates patterns already present.
+  deduplicates patterns already present;
+- `etymon ignore import [FILE]` converts a root `.gitignore` (or `FILE`) into
+  `.etyignore`; `--force` replaces an existing `.etyignore`. Nested
+  `.gitignore` files are read directly and are not copied into the root file.
 
 The templates are a git submodule of github/gitignore (CC0-1.0) at
 `crates/etymon-cli/templates/gitignore`; initialize it with
@@ -213,7 +219,9 @@ exits 0 when a path is ignored and 1 when it is not.
 
 ## Limits
 
-- `.etyignore` is read at the root only; `.etymonignore` is the legacy fallback.
+- `.etyignore` and `.gitignore` are read at every depth; `.etymonignore` is the
+  legacy root fallback, and `.git/info/exclude` is the lowest-priority root
+  source.
 - Language detection is a heuristic: it skips the build directories above and
   reads the templates from the pinned github/gitignore submodule.
 - `stash apply` requires the original HEAD.
