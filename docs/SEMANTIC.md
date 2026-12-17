@@ -191,7 +191,8 @@ working tree, without writing a commit or a log entry.
 
 - At the repository root, it scans the working tree against `--base` or `HEAD`,
   reusing the index stamps when they are trusted, and builds the tree in memory.
-- Inside a workspace, it refreshes the overlay and compares it with the
+- Inside a workspace, it refreshes the overlay from the daemon watcher when one
+  is running, or with a full scan otherwise, and compares it with the
   workspace's own base. `--base` is refused there: the overlay is defined
   relative to that base.
 

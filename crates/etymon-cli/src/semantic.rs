@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::history::MAIN;
 use crate::json;
+use crate::remote;
 use crate::{discover, now_seconds, parse_oid};
 
 /// A call, with both ends placed in the repository.
@@ -897,8 +898,21 @@ fn worktree_trees(repo: &Repo, base: Option<&str>) -> Result<(Oid, Oid, Oid)> {
             );
         }
         // The overlay is written by a commit; a read has to refresh it first, or
-        // an edit made since the last commit would be invisible.
-        workspace.prepare_watching(None, None)?;
+        // an edit made since the last commit would be invisible. Use the daemon's
+        // watcher when it has one, and fall back to a full scan otherwise.
+        let watching = remote::watching(Some(workspace.root()));
+        let dirty = match (watching, workspace.watcher()) {
+            (Some((started, _)), Some((known, version))) if started == known => {
+                remote::dirty(version, Some(workspace.root())).filter(|(at, _, _)| *at == started)
+            }
+            _ => None,
+        };
+        let _ = match dirty {
+            Some((started, version, paths)) => {
+                workspace.prepare_watching(Some(&paths), Some((started, version)))?
+            }
+            None => workspace.prepare_watching(None, watching)?,
+        };
         let base_commit = workspace.base();
         let base_tree = if base_commit == Oid::ZERO {
             fold(None, &PathChanges::new(), repo.objects())?
