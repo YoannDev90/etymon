@@ -195,7 +195,7 @@ working tree, without writing a commit or a log entry.
   workspace's own base. `--base` is refused there: the overlay is defined
   relative to that base.
 
-The base commit is the `base` field of the JSON; the revision is `worktree`. The
+A revision is a ref, an oid, or a Git-style chain (`HEAD~2^2`). The base commit is the `base` field of the JSON; the revision is `worktree`. The
 objects the scan writes are ordinary unreferenced objects; `gc` removes them.
 
 `etymon affected-tests --worktree [--base REV]` uses the same tree pair, so the

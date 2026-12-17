@@ -5608,3 +5608,87 @@ fn affected_tests_can_read_the_working_tree() {
     assert_eq!(json["worktree"], true);
     assert_eq!(json["revision"], "worktree");
 }
+
+#[test]
+fn revision_syntax_follows_first_parents() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32) -> i32 {\n    x\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32) -> i32 {\n    x + 1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32) -> i32 {\n    x + 2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "three"]).status.success());
+
+    let report = stdout(&run(root, &["semantic-diff", "HEAD~2", "HEAD"]));
+    assert!(report.contains("modified"), "{report}");
+    assert!(
+        !run(root, &["semantic-diff", "HEAD~3", "HEAD"])
+            .status
+            .success()
+    );
+    let same = stdout(&run(root, &["semantic-diff", "HEAD~0", "HEAD^0"]));
+    assert!(same.trim().is_empty(), "{same}");
+    assert!(
+        !run(root, &["semantic-diff", "HEAD~x", "HEAD"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn revision_syntax_follows_merge_parents() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/lib.rs"), b"pub fn a() -> i32 {\n    1\n}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    let elsewhere = dir.path().join("feature-workspace");
+    let checkout = run(
+        root,
+        &["checkout", "feature", elsewhere.to_str().expect("utf8")],
+    );
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+    fs::write(
+        elsewhere.join("src/lib.rs"),
+        b"pub fn a() -> i32 {\n    1\n}\n\npub fn b() -> i32 {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(&elsewhere, &["commit", "-m", "add b"]).status.success());
+
+    fs::write(root.join("src/lib.rs"), b"pub fn a() -> i32 {\n    3\n}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "edit a"]).status.success());
+    let integrate = run(root, &["integrate", "feature"]);
+    assert!(
+        integrate.status.success(),
+        "{}{}",
+        stdout(&integrate),
+        String::from_utf8_lossy(&integrate.stderr)
+    );
+
+    let first = stdout(&run(root, &["semantic-diff", "main^1", "main"]));
+    assert!(first.contains("added"), "{first}");
+    let second = stdout(&run(root, &["semantic-diff", "main^2", "main"]));
+    assert!(second.contains("modified"), "{second}");
+}

@@ -9,7 +9,8 @@ through them.
 etymon history tokenize [--rev REV] [--path PATH] [--limit N] [--json]
 ```
 
-The revision defaults to `HEAD`. The symbol may be bare (`tokenize`) or
+The revision defaults to `HEAD` and may be a ref, an oid, or a Git-style chain
+(`HEAD~2^2`; `~N` follows first parents, `^N` the Nth parent). The symbol may be bare (`tokenize`) or
 qualified (`Parser::parse`). When a bare name is declared more than once, pass
 the qualified name or `--path`; the error lists every place it found.
 
@@ -46,7 +47,7 @@ A file that is byte-identical to its parent's is not read.
 etymon blame src/lib.rs [--rev REV] [--limit N] [--json]
 ```
 
-Every symbol in the file at the revision is attributed to the commit that last
+The revision follows the same syntax as `history`. Every symbol in the file at the revision is attributed to the commit that last
 changed it. It is the first step of the same walk, per symbol.
 
 ```

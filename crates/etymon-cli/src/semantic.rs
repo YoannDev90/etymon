@@ -1586,18 +1586,95 @@ fn strip_source_root(path: &str) -> &str {
 
 /// Resolves a branch, a tag or an object identifier.
 pub(crate) fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
+    let (base, ops) = split_revision(raw)?;
+    let mut oid = resolve_base(repo, base, raw)?;
+    for op in ops {
+        oid = match op {
+            RevisionOp::FirstParent(0) | RevisionOp::Parent(0) => oid,
+            RevisionOp::FirstParent(count) => {
+                let mut current = oid;
+                for _ in 0..count {
+                    current = parent_of(repo, current, 1, raw)?;
+                }
+                current
+            }
+            RevisionOp::Parent(index) => parent_of(repo, oid, index, raw)?,
+        };
+    }
+    Ok(oid)
+}
+
+/// One step of a Git-style revision expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevisionOp {
+    /// `~N`: the Nth first-parent ancestor.
+    FirstParent(usize),
+    /// `^N`: the Nth parent; `^0` is the commit itself.
+    Parent(usize),
+}
+
+/// Splits `HEAD~2^2` into `HEAD` and the operations that follow it.
+fn split_revision(raw: &str) -> Result<(&str, Vec<RevisionOp>)> {
+    let Some(first) = raw.find(|character: char| character == '~' || character == '^') else {
+        return Ok((raw, Vec::new()));
+    };
+    let base = &raw[..first];
+    if base.is_empty() {
+        bail!("revision {raw} has no base");
+    }
+    let mut ops = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut index = first;
+    while index < bytes.len() {
+        let marker = bytes[index];
+        if marker != b'~' && marker != b'^' {
+            bail!("invalid revision {raw}");
+        }
+        index += 1;
+        let start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        let count = if start == index {
+            1
+        } else {
+            raw[start..index]
+                .parse::<usize>()
+                .with_context(|| format!("invalid revision {raw}"))?
+        };
+        ops.push(if marker == b'~' {
+            RevisionOp::FirstParent(count)
+        } else {
+            RevisionOp::Parent(count)
+        });
+    }
+    Ok((base, ops))
+}
+
+fn resolve_base(repo: &Repo, base: &str, raw: &str) -> Result<Oid> {
     let log = Log::open(repo.log_dir())?;
-    if raw == "HEAD" {
+    if base == "HEAD" {
         return Head::read_or_default(&repo.head_path())?
             .resolve(&log)
             .ok_or_else(|| anyhow::anyhow!("HEAD does not point at a commit"));
     }
-    for name in [format!("refs/heads/{raw}"), format!("refs/tags/{raw}")] {
+    for name in [format!("refs/heads/{base}"), format!("refs/tags/{base}")] {
         if let Some(oid) = log.state().refs.get(&name) {
             return Ok(*oid);
         }
     }
-    parse_oid(raw)
+    parse_oid(base).map_err(|_| anyhow::anyhow!("unknown revision {raw}"))
+}
+
+fn parent_of(repo: &Repo, oid: Oid, index: usize, raw: &str) -> Result<Oid> {
+    let Object::Commit(commit) = repo.read_object(oid)? else {
+        bail!("{oid} is not a commit");
+    };
+    commit
+        .parents
+        .get(index.saturating_sub(1))
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("revision {raw} goes past the root"))
 }
 
 /// Opens a change in a terminal, on the impact screen by default.
@@ -2180,7 +2257,7 @@ pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{module_of, strip_source_root};
+    use super::{RevisionOp, module_of, split_revision, strip_source_root};
 
     #[test]
     fn a_jvm_source_root_is_not_part_of_the_module() {
@@ -2212,5 +2289,30 @@ mod tests {
     fn other_source_roots_are_left_alone() {
         assert_eq!(strip_source_root("src/lib.rs"), "src/lib.rs");
         assert_eq!(strip_source_root("pkg/helpers.py"), "pkg/helpers.py");
+    }
+    #[test]
+    fn a_revision_splits_into_a_base_and_operations() {
+        assert_eq!(split_revision("HEAD").unwrap(), ("HEAD", vec![]));
+        assert_eq!(
+            split_revision("HEAD~2").unwrap(),
+            ("HEAD", vec![RevisionOp::FirstParent(2)])
+        );
+        assert_eq!(
+            split_revision("main^").unwrap(),
+            ("main", vec![RevisionOp::Parent(1)])
+        );
+        assert_eq!(
+            split_revision("HEAD~2^2~1").unwrap(),
+            (
+                "HEAD",
+                vec![
+                    RevisionOp::FirstParent(2),
+                    RevisionOp::Parent(2),
+                    RevisionOp::FirstParent(1),
+                ]
+            )
+        );
+        assert!(split_revision("~1").is_err());
+        assert!(split_revision("HEAD~x").is_err());
     }
 }

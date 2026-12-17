@@ -523,6 +523,27 @@ authorization, and `etymon gc` roots.
   writes the marker durably (it carries the initial branch, base and agent) and the
   initial state relaxed; if that state is lost, it is reconstructed from the marker.
 
+## Semantic lineage
+
+- Every symbol carries a normalized declaration signature: the prefix before the
+  body, comments dropped, whitespace normalized, the name replaced by `$`.
+  `semantic-diff` prints `modified (signature)` and JSON adds
+  `signature_changed`/`from_signature`/`to_signature`; `affected-tests
+  --breaking` follows only signature changes and removals; `conflicts` has a
+  `Signature` verdict and `integrate` refuses it. The extract codec is v4; Rust
+  extraction is v4 and Python/Go/Java are v3.
+- `etymon history <symbol>` and `etymon blame <path>` live in
+  `crates/etymon-cli/src/lineage.rs`. They walk changed paths only, follow the
+  first merge parent that still has the symbol, and attribute a symbol introduced
+  on a side branch to that branch's commit. `docs/LINEAGE.md` is the reference.
+- `semantic-diff --worktree` and `affected-tests --worktree` compare the working
+  tree, or a workspace overlay, with `--base` (HEAD by default) without writing a
+  commit or a log entry. A workspace refreshes its overlay from the daemon
+  watcher first; `--base` is refused inside a workspace.
+- `semantic::resolve` accepts a ref, an oid, or a Git-style chain (`HEAD~2^2`);
+  `~N` follows first parents and `^N` follows the Nth parent. It backs every
+  command that takes a revision.
+
 ## Git bridge
 
 - `etymon-git` imports loose and packed SHA-1 and SHA-256 Git objects, follows

@@ -651,10 +651,10 @@ enum Command {
     },
     /// Report what changed between two revisions, in symbols.
     SemanticDiff {
-        /// Older revision; omitted with --worktree.
+        /// Older revision (ref, oid, or HEAD~2^2); omitted with --worktree.
         #[arg(required_unless_present = "worktree")]
         old: Option<String>,
-        /// Newer revision; omitted with --worktree.
+        /// Newer revision (ref, oid, or HEAD~2^2); omitted with --worktree.
         #[arg(required_unless_present = "worktree")]
         new: Option<String>,
         /// Maximum number of changes to report; zero means no limit.
@@ -711,10 +711,10 @@ enum Command {
     },
     /// List the test files a change between two revisions reaches.
     AffectedTests {
-        /// Older revision; omitted with --worktree.
+        /// Older revision (ref, oid, or HEAD~2^2); omitted with --worktree.
         #[arg(required_unless_present = "worktree")]
         old: Option<String>,
-        /// Newer revision; omitted with --worktree.
+        /// Newer revision (ref, oid, or HEAD~2^2); omitted with --worktree.
         #[arg(required_unless_present = "worktree")]
         new: Option<String>,
         /// Only follow signature changes and removals; a body-only edit breaks no caller.
@@ -731,7 +731,7 @@ enum Command {
     History {
         /// Symbol name, bare or qualified (`Parser::parse`).
         symbol: String,
-        /// Revision to start from.
+        /// Revision to start from (ref, oid, or HEAD~2^2).
         #[arg(long, default_value = "HEAD")]
         rev: String,
         /// Disambiguate a name declared in more than one file.
@@ -745,7 +745,7 @@ enum Command {
     Blame {
         /// File whose symbols are attributed.
         path: String,
-        /// Revision to attribute.
+        /// Revision to attribute (ref, oid, or HEAD~2^2).
         #[arg(long, default_value = "HEAD")]
         rev: String,
         /// Maximum number of commits to walk per symbol; zero means no limit.
