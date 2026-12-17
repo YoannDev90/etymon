@@ -6,6 +6,24 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+### Added
+
+- Every symbol carries its declaration signature: the prefix before the body,
+  with comments dropped, whitespace normalized and the name replaced by `$`.
+  `semantic-diff` reports `modified (signature)` with the old and new prefix, and
+  JSON adds `signature_changed`, `from_signature` and `to_signature`.
+- `etymon affected-tests --breaking` follows only signature changes and removals,
+  the changes that break a caller; a body-only edit is not followed.
+- `etymon conflicts` reports a `signature` conflict when both branches changed
+  one symbol's declaration prefix to different shapes, and `integrate` refuses
+  it like a structural conflict.
+- `etymon history <symbol>` follows a symbol through commits, renames and moves,
+  and `etymon blame <path>` attributes each symbol to the commit that last
+  changed it. Both accept `--rev`, `--limit` and `--json`; `history` also accepts
+  `--path` to disambiguate a name declared more than once. The walk reads only
+  the paths that changed between two trees and follows the merge parent that
+  still has the symbol. See `docs/LINEAGE.md`.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

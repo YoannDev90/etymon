@@ -107,6 +107,32 @@ Below sixty percent similarity, or below eight distinct tokens, two symbols are 
 paired: small symbols resemble each other by accident, and a getter looks like
 every other getter.
 
+## The signature
+
+A symbol also carries the declaration prefix before its body, with comments
+dropped, whitespace normalized, and its own name replaced by `$`:
+
+```
+pub fn $ ( input : & str ) -> usize
+def $ ( x : int , y : int = 1 ) -> int :
+func ( r * Reader ) $ ( s string ) error
+```
+
+For the same reasons as the fingerprint, a rename does not change the signature
+and a body edit does not either. What does change it is a parameter, a return
+type, a receiver, a qualifier or a default value: the part a caller depends on.
+
+`semantic-diff` says `modified (signature)` and prints the old and new prefix.
+JSON carries `signature_changed`, `from_signature` and `to_signature`.
+
+The body is found by the grammar's `body` field, then by a short list of body
+kinds (`block`, `statement_block`, `compound_statement`, `declaration_list`,
+`field_declaration_list`, `class_body`, and so on). A grammar with neither, such
+as Haskell or an arrow function with an expression body, keeps the whole
+declaration as its signature, so an edit there is reported as a signature change.
+A type's fields are its body: adding a struct field is a body change, not a
+signature change.
+
 ## The cache
 
 Extracts are stored under `.etymon/semantic/<language>-v<version>/<oid>`, keyed
@@ -154,6 +180,9 @@ never decides the answer.
 
 Kind is part of the second key on purpose: `pub mod walk;` and `fn walk` share a
 name, and pairing them would report a declaration as a modification of a function.
+
+A modification whose declaration prefix moved is still a modification; the human
+output marks it `modified (signature)` and JSON sets `signature_changed`.
 
 ## Noise
 
@@ -263,6 +292,11 @@ revision are reported: a deleted test is not a test to run.
 `tests/` is the test boundary. Unit tests inside a source file are part of that
 file's symbols and call graph, but they are not reported as a separate test file.
 
+`--breaking` narrows the answer to the changes that break a caller: a modified or
+shifted symbol whose signature changed, and a removed symbol. A body-only edit
+still changes the symbol but no caller's call, so it is not followed. The summary
+says `N breaking change(s)`.
+
 The JSON form is described in `docs/JSON.md`.
 
 ## Renames that are not renames
@@ -315,6 +349,7 @@ What is reported:
 | added | added, other body | conflict |
 | removed | removed | agreed |
 | modified | modified, same body | agreed |
+| modified, signature | modified, other signature | conflict (signature) |
 | anything | nothing | not reported |
 
 The ancestor is found with `merge_base`; `--base` overrides it when the branches
@@ -327,6 +362,11 @@ merges anyway, and says the tree may not compile.
 It does not refuse `both edited`: two branches editing the same function in different
 places is what a text merge is good at, and second-guessing it there would make the
 command useless.
+
+A `signature` conflict is both branches changing the declaration prefix to
+different shapes. The detail says `modified in src/lib.rs (signature)`. The text
+merge could combine the bodies, but each side's callers were written for a
+different prefix, so `integrate` refuses it with the structural conflicts.
 
 ## Measuring moves and renames
 

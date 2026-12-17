@@ -139,7 +139,9 @@ There is no separate `diff` command; `semantic-diff` is the diff surface.
 `kind` is one of `moved`, `renamed`, `shifted`, `modified`, `added`, `removed`.
 A `moved` change has `from` and `to`; a `renamed` change has `path`, `from` and
 `to`; a `shifted` change has `from_path`, `from_name`, `to_path` and
-`similarity`.
+`similarity`. A `modified` or `shifted` change also has `signature_changed`,
+`from_signature` and `to_signature`; `signature_changed` is true when the
+declaration prefix moved.
 
 With `--noise`, the result also has a `noise` array:
 
@@ -165,13 +167,46 @@ only.
 ### `affected-tests`
 
 ```json
-{"base": "...", "revision": "...", "changes": 3,
+{"base": "...", "revision": "...", "changes": 3, "breaking": false,
  "tests": [{"path": "tests/check.rs", "symbols": ["checks"]}]}
 ```
 
 `tests` is sorted by path, and each `symbols` list is sorted. Only test files that
 exist in `revision` are reported. An empty `tests` array is a successful answer:
-no test file is reached.
+no test file is reached. With `--breaking`, `changes` counts only the signature
+changes and removals that were followed, and `breaking` is true.
+
+### `history`
+
+```json
+{"symbol": "tokenize", "revision": "...", "path": "src/lib.rs",
+ "steps": [{"commit": "...",
+            "author": {"name": "...", "email": "...", "time": 0, "tz": "+0000"},
+            "kind": "renamed", "signature": false,
+            "path": "src/lib.rs", "symbol": "function tokenize",
+            "name": "tokenize", "from_name": "parse", "from_path": null,
+            "similarity": null}]}
+```
+
+`steps` is newest first and stops at the commit that added the symbol. `kind` is
+`added`, `modified`, `renamed` or `moved`; a shifted symbol is a `renamed` or
+`moved` step with `similarity`. `from_name` is set on a rename, `from_path` on a
+move. `signature` says whether that step changed the declaration prefix. The
+`--limit` bounds the commits walked, not the steps returned.
+
+### `blame`
+
+```json
+{"path": "src/lib.rs", "revision": "...",
+ "symbols": [{"name": "parse", "kind": "function", "start_line": 1,
+              "end_line": 3, "commit": "...",
+              "author": {"name": "...", "email": "...", "time": 0, "tz": "+0000"},
+              "change": "modified", "signature": false}]}
+```
+
+Each symbol is attributed to the commit that last changed it. `change` is the kind
+of that last change. A symbol whose change was not found within `--limit` has no
+`commit`; the rest of its entry is still present.
 
 ### `raft`
 
