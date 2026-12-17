@@ -101,6 +101,7 @@ fn symbol(name: &str, fingerprint: u8) -> Symbol {
         end_line: 1,
         fingerprint: [fingerprint; 32],
         sketch: Vec::new(),
+        signature: String::new(),
     }
 }
 
@@ -529,4 +530,33 @@ fn a_call_written_as_a_path_from_the_crate_root_is_kept() {
             },
         ]
     );
+}
+
+#[test]
+fn an_extract_round_trips_the_signature() {
+    let symbol = Symbol::new(
+        Kind::Function,
+        "parse".to_string(),
+        1,
+        3,
+        [7; 32],
+        vec![1, 2],
+        "pub fn $ ( input : & str ) -> usize".to_string(),
+    );
+    let extract = Extract {
+        language: "rust".to_string(),
+        symbols: vec![symbol.clone()],
+        links: Vec::new(),
+        imports: Vec::new(),
+        calls: Vec::new(),
+    };
+    let encoded = extract.encode().expect("encode");
+    let decoded = Extract::decode(&encoded).expect("decode");
+    assert_eq!(decoded.symbols[0].signature, symbol.signature);
+}
+
+#[test]
+fn a_version_3_extract_is_refused() {
+    let bytes = b"symbols\t3\nlanguage\trust\ncount\t0\nlinks\t0\nimports\t0\ncalls\t0\n\n";
+    assert!(Extract::decode(bytes).is_err());
 }

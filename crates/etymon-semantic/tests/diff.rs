@@ -62,6 +62,7 @@ fn a_body_is_taken_from_its_line_range() {
         end_line: 3,
         fingerprint: [0; 32],
         sketch: Vec::new(),
+        signature: String::new(),
     };
 
     assert_eq!(body_of(source, &symbol), "two\nthree");

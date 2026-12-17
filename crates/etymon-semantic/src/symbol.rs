@@ -91,9 +91,34 @@ pub struct Symbol {
     /// Smallest token hashes, for comparing a symbol with one that is not
     /// identical to it.
     pub sketch: Vec<u64>,
+    /// The declaration prefix before the body, with comments dropped, whitespace
+    /// normalized, and the symbol's own name replaced by `$`.
+    pub signature: String,
 }
 
 impl Symbol {
+    /// Builds a symbol from what an extractor found.
+    #[must_use]
+    pub fn new(
+        kind: Kind,
+        name: String,
+        start_line: usize,
+        end_line: usize,
+        fingerprint: [u8; 32],
+        sketch: Vec<u64>,
+        signature: String,
+    ) -> Self {
+        Self {
+            kind,
+            name,
+            start_line,
+            end_line,
+            fingerprint,
+            sketch,
+            signature,
+        }
+    }
+
     /// The fingerprint, as lowercase hex.
     #[must_use]
     pub fn fingerprint_hex(&self) -> String {
@@ -160,7 +185,7 @@ impl Extract {
     /// Encodes the extract.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut block = HeaderBlock::new();
-        block.push("symbols", "3")?;
+        block.push("symbols", "4")?;
         block.push("language", self.language.clone())?;
         block.push("count", self.symbols.len().to_string())?;
         block.push("links", self.links.len().to_string())?;
@@ -171,13 +196,14 @@ impl Extract {
         for symbol in &self.symbols {
             body.extend_from_slice(
                 format!(
-                    "symbol\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    "symbol\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                     symbol.kind.as_str(),
                     symbol.name,
                     symbol.start_line,
                     symbol.end_line,
                     symbol.fingerprint_hex(),
-                    sketch_hex(&symbol.sketch)
+                    sketch_hex(&symbol.sketch),
+                    hex_encode(symbol.signature.as_bytes())
                 )
                 .as_bytes(),
             );
@@ -207,7 +233,7 @@ impl Extract {
     /// Decodes an extract written by [`Extract::encode`].
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let (block, body) = HeaderBlock::parse(bytes)?;
-        if block.get("symbols") != Some("3") {
+        if block.get("symbols") != Some("4") {
             return Err(Error::Malformed("unknown extract version".to_string()));
         }
 
@@ -307,6 +333,11 @@ fn parse_symbol(line: &str) -> Result<Symbol, Error> {
         .and_then(fingerprint_from_hex)
         .ok_or_else(|| Error::Malformed(format!("bad fingerprint in {line:?}")))?;
     let sketch = parts.next().map(sketch_from_hex).unwrap_or_default();
+    let signature = parts
+        .next()
+        .and_then(hex_decode)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(|| Error::Malformed(format!("bad signature in {line:?}")))?;
 
     Ok(Symbol {
         kind,
@@ -315,6 +346,7 @@ fn parse_symbol(line: &str) -> Result<Symbol, Error> {
         end_line,
         fingerprint,
         sketch,
+        signature,
     })
 }
 
@@ -348,4 +380,20 @@ fn sketch_from_hex(raw: &str) -> Vec<u64> {
         .filter(|part| !part.is_empty())
         .filter_map(|part| u64::from_str_radix(part, 16).ok())
         .collect()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn hex_decode(raw: &str) -> Option<Vec<u8>> {
+    if raw.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(raw.len() / 2);
+    for chunk in raw.as_bytes().chunks(2) {
+        let text = std::str::from_utf8(chunk).ok()?;
+        out.push(u8::from_str_radix(text, 16).ok()?);
+    }
+    Some(out)
 }

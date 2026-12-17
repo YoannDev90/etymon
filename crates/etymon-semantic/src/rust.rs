@@ -180,14 +180,15 @@ fn push_named(
 
     let (fingerprint, sketch) = tokens::fingerprint(*node, source, skip);
 
-    out.push(Symbol {
+    out.push(Symbol::new(
         kind,
-        name: qualified.clone(),
-        start_line: node.start_position().row + 1,
-        end_line: node.end_position().row + 1,
+        qualified.clone(),
+        node.start_position().row + 1,
+        node.end_position().row + 1,
         fingerprint,
         sketch,
-    });
+        String::new(),
+    ));
 
     qualified
 }

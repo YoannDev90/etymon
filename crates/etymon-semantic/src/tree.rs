@@ -742,14 +742,15 @@ fn extract(language: &'static Language, source: &[u8]) -> Result<Extract, Error>
         let (fingerprint, sketch) =
             tokens::fingerprint(definition.node, source, Some(definition.name_node));
         by_node.insert(definition.node.id(), (name.clone(), kind));
-        symbols.push(Symbol {
+        symbols.push(Symbol::new(
             kind,
             name,
-            start_line: definition.node.start_position().row + 1,
-            end_line: definition.node.end_position().row + 1,
+            definition.node.start_position().row + 1,
+            definition.node.end_position().row + 1,
             fingerprint,
             sketch,
-        });
+            String::new(),
+        ));
     }
     symbols.sort_by(|a, b| (a.start_line, &a.name).cmp(&(b.start_line, &b.name)));
 

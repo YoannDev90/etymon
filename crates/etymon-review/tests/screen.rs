@@ -13,6 +13,7 @@ fn symbol(name: &str, start: usize) -> Symbol {
         end_line: start + 3,
         fingerprint: [0; 32],
         sketch: Vec::new(),
+        signature: String::new(),
     }
 }
 

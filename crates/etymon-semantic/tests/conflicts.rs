@@ -10,6 +10,7 @@ fn symbol(name: &str, body: u8) -> Symbol {
         end_line: 3,
         fingerprint: [body; 32],
         sketch: Vec::new(),
+        signature: String::new(),
     }
 }
 

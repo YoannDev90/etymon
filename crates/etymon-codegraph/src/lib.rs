@@ -554,6 +554,7 @@ mod tests {
             end_line: 2,
             fingerprint: [0; 32],
             sketch: vec![1, 2],
+            signature: String::new(),
         }
     }
 
