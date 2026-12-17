@@ -72,6 +72,31 @@ functions between files, which is the case where a matcher has two equally good
 candidates and must still pair each function with its own. Expand the corpus
 before quoting a precision or recall figure for a release.
 
+## Signature corpus
+
+```sh
+benches/signature-corpus.sh
+```
+
+Measured 2026-12-16 with the corpus in
+`crates/etymon-semantic/tests/signatures_corpus.rs`. The corpus has 19 cases
+across Rust, Python, Go, Java, C, Ruby, TypeScript, Scala, Kotlin and Haskell:
+parameters, return types, visibility, default values, receiver types, a body-only
+edit, a rename, a comment-only edit, a struct field, and expression bodies.
+
+| Metric | Value |
+|---|---|
+| Cases | 19 |
+| Correct | 19 |
+
+Each case is a hand-written source pair with one label: `signature` when the
+declaration prefix changes, `body` when only the body does, `renamed` for a
+rename and `unchanged` for a comment-only edit. The Haskell case is the
+documented fallback: without a body field the whole declaration is the
+signature, so a body edit is reported as a signature change. Scala and Kotlin
+give the body a field, so their expression bodies are body-only. A TypeScript
+arrow function is not a symbol today and is not a case.
+
 ### Call edges resolved
 
 Measured 2026-12-07 with `etymon map --json` on a repository holding the 96
