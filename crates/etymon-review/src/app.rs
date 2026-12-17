@@ -60,7 +60,7 @@ pub enum Row {
         /// File it belongs to.
         path: String,
         /// The change itself.
-        change: Change,
+        change: Box<Change>,
     },
 }
 
@@ -81,7 +81,7 @@ pub enum ImpactRow {
         /// The change it follows from.
         change: Change,
         /// The symbol reached.
-        reached: Reached,
+        reached: Box<Reached>,
     },
 }
 
@@ -352,7 +352,7 @@ impl App {
             for change in changes {
                 rows.push(Row::Change {
                     path: path.clone(),
-                    change,
+                    change: Box::new(change),
                 });
             }
         }
@@ -394,7 +394,7 @@ impl App {
                 self.impact.push(ImpactRow::Reached {
                     path: path.clone(),
                     change: change.clone(),
-                    reached,
+                    reached: Box::new(reached),
                 });
             }
         }
@@ -553,7 +553,7 @@ impl App {
     pub fn selected_change(&self) -> Option<(&str, &Change)> {
         match self.view {
             View::Changes => match self.rows.get(self.selected())? {
-                Row::Change { path, change } => Some((path, change)),
+                Row::Change { path, change } => Some((path, change.as_ref())),
                 Row::File { .. } => None,
             },
             View::Impact => match self.impact.get(self.selected())? {
@@ -570,7 +570,7 @@ impl App {
     pub fn selected_reached(&self) -> Option<&Reached> {
         match self.view {
             View::Impact => match self.impact.get(self.selected())? {
-                ImpactRow::Reached { reached, .. } => Some(reached),
+                ImpactRow::Reached { reached, .. } => Some(reached.as_ref()),
                 ImpactRow::Changed { .. } => None,
             },
             _ => None,
