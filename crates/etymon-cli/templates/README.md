@@ -8,8 +8,8 @@
 git submodule update --init --recursive
 ```
 
-The submodule pins a commit so a release is reproducible. The Release workflow
-calls the `Update gitignore submodule` workflow after publishing; that workflow
-advances the pin to upstream `main`. `workflow_dispatch` runs the same update
-by hand; run it before cutting a release when you want that release to carry
-the latest templates. The workflow verifies the files the CLI names before it commits.
+The submodule pins a commit so a release is reproducible. Run the
+`Update gitignore submodule` workflow before tagging; it advances the pin to
+upstream `main`. The Release `preflight` job fails when the tag does not carry
+the latest pin, so a release cannot silently ship stale templates. The update
+workflow verifies the files the CLI names before it commits.

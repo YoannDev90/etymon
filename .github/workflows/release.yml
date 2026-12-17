@@ -11,8 +11,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  preflight:
+    name: Check github/gitignore pin
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Require the latest github/gitignore
+        run: |
+          set -euo pipefail
+          git submodule update --remote crates/etymon-cli/templates/gitignore
+          if ! git diff --quiet HEAD -- crates/etymon-cli/templates/gitignore; then
+            echo "::error::github/gitignore has moved; run the 'Update gitignore submodule' workflow, then tag the resulting commit."
+            exit 1
+          fi
+
   build:
     name: Linux ${{ matrix.arch }}
+    needs: preflight
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -129,10 +148,3 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "etymon $GITHUB_REF_NAME" \
             --generate-notes $prerelease
-
-  update-gitignore:
-    name: Update gitignore submodule
-    needs: publish
-    permissions:
-      contents: write
-    uses: ./.github/workflows/update-gitignore.yml

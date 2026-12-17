@@ -116,10 +116,10 @@ authorization, and `etymon gc` roots.
 scan. `etymon ignore init` detects languages with the semantic extractor and
 common manifests, then writes patterns from the github/gitignore submodule
 (`crates/etymon-cli/templates/gitignore`, CC0-1.0); `ignore add`, `detect` and
-`list` complete the command. The Release workflow calls the `Update gitignore
-submodule` workflow after publishing, which advances the pin to upstream
-`main`; initialize the submodule with `git submodule update --init --recursive`
-before building.
+`list` complete the command. Run the `Update gitignore submodule` workflow
+before tagging; it advances the pin to upstream `main`, and the Release
+`preflight` job fails if the tag does not carry the latest pin. Initialize the
+submodule with `git submodule update --init --recursive` before building.
 
 `config` writes `.etymon/config`
 (local) or `~/.config/etymon/config`; identity, editor, aliases and color are

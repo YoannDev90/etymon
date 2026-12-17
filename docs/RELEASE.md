@@ -6,6 +6,14 @@ version number: the workspace version comes from `Cargo.toml`, while the
 repository header is the contract a tool must satisfy. A format change moves the
 header, not necessarily the package version.
 
+## Releasing
+
+Before pushing a `v*` tag, run the `Update gitignore submodule` workflow. It
+advances `crates/etymon-cli/templates/gitignore` to upstream `main` and commits
+the new pin. The Release workflow's `preflight` job checks the tag against
+upstream and fails when the pin is behind, so a release cannot ship stale
+templates.
+
 ## Compatibility
 
 | Reader / writer | Format 1 | Format 2 | Format 3 |

@@ -58,9 +58,10 @@ github/gitignore templates:
 
 The templates are a git submodule of github/gitignore (CC0-1.0) at
 `crates/etymon-cli/templates/gitignore`; initialize it with
-`git submodule update --init --recursive`. The Release workflow calls the
-`Update gitignore submodule` workflow after publishing; it advances the pin to
-upstream `main`. `workflow_dispatch` runs it before a release. Detection uses `etymon_semantic::for_path` for
+`git submodule update --init --recursive`. Run the
+`Update gitignore submodule` workflow before tagging; it advances the pin to
+upstream `main`, and the Release `preflight` job fails when the tag does not
+carry the latest pin. Detection uses `etymon_semantic::for_path` for
 source files and a small manifest table (`Cargo.toml`, `package.json`,
 `pyproject.toml`, `go.mod`, `pom.xml`, `build.gradle[.kts]`, `Gemfile`,
 `composer.json`, `mix.exs`, `pubspec.yaml`, `build.sbt`, `Package.swift`,
