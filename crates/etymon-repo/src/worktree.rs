@@ -159,7 +159,7 @@ pub fn diff(root: &Path, base: Option<Oid>, store: &dyn ObjectStore) -> Result<P
     diff_with(root, base, store, &Ignore::default())
 }
 
-/// Like [`diff`], with `.etymonignore` patterns.
+/// Like [`diff`], with `.etyignore` patterns.
 pub fn diff_with(
     root: &Path,
     base: Option<Oid>,
@@ -179,7 +179,7 @@ pub fn diff_reusing(
     diff_reusing_with(root, base, store, known, &Ignore::default())
 }
 
-/// Like [`diff_reusing`], with `.etymonignore` patterns.
+/// Like [`diff_reusing`], with `.etyignore` patterns.
 pub fn diff_reusing_with(
     root: &Path,
     base: Option<Oid>,
@@ -262,7 +262,7 @@ pub fn scan_files(root: &Path, store: &dyn ObjectStore) -> Result<Files, Error> 
     scan_files_with(root, store, &Ignore::default())
 }
 
-/// Like [`scan_files`], with `.etymonignore` patterns.
+/// Like [`scan_files`], with `.etyignore` patterns.
 pub fn scan_files_with(
     root: &Path,
     store: &dyn ObjectStore,
@@ -298,7 +298,7 @@ pub fn scan_files_reusing(
     scan_files_reusing_with(root, store, known, &Ignore::default())
 }
 
-/// Like [`scan_files_reusing`], with `.etymonignore` patterns.
+/// Like [`scan_files_reusing`], with `.etyignore` patterns.
 pub fn scan_files_reusing_with(
     root: &Path,
     store: &dyn ObjectStore,
@@ -395,7 +395,7 @@ pub fn diff_watching(
     diff_watching_with(root, base, store, known, dirty, &Ignore::default())
 }
 
-/// Like [`diff_watching`], with `.etymonignore` patterns.
+/// Like [`diff_watching`], with `.etyignore` patterns.
 pub fn diff_watching_with(
     root: &Path,
     base: Option<Oid>,
@@ -423,7 +423,7 @@ pub fn scan_files_watching(
     scan_files_watching_with(root, store, known, dirty, &Ignore::default())
 }
 
-/// Like [`scan_files_watching`], with `.etymonignore` patterns.
+/// Like [`scan_files_watching`], with `.etyignore` patterns.
 pub fn scan_files_watching_with(
     root: &Path,
     store: &dyn ObjectStore,

@@ -9,7 +9,9 @@ The implementation is split by concern:
 
 | file | commands |
 | --- | --- |
-| `crates/etymon-repo/src/ignore.rs` | `.etymonignore` parsing |
+| `crates/etymon-repo/src/ignore.rs` | `.etyignore` parsing and matching |
+| `crates/etymon-cli/src/ignore_cmd.rs` | `ignore init`, `add`, `detect`, `list` |
+| `crates/etymon-cli/templates/gitignore` | vendored github/gitignore templates (CC0-1.0) |
 | `crates/etymon-cli/src/config.rs` | `config`, identity, editor, aliases, color |
 | `crates/etymon-cli/src/plumbing.rs` | `rev-parse`, `ls-files`, `for-each-ref`, `update-ref`, `symbolic-ref`, `check-ignore` |
 | `crates/etymon-cli/src/stage.rs` | `add`, `add -p`, `rm`, `mv` |
@@ -23,9 +25,9 @@ The implementation is split by concern:
 
 The end-to-end tests are `crates/etymon-cli/tests/git_compat.rs`.
 
-## `.etymonignore`
+## `.etyignore`
 
-`Repo::ignore` reads `.etymonignore` at the repository root and every scan
+`Repo::ignore` reads `.etyignore` at the repository root and every scan
 (commit, status, add, diff, merge) filters through it. The syntax is Git-like:
 
 - blank lines and lines starting with `#` are ignored;
@@ -35,8 +37,33 @@ The end-to-end tests are `crates/etymon-cli/tests/git_compat.rs`.
 - `*`, `?`, `[...]` and `**` work as in Git;
 - a pattern without a slash matches at any depth.
 
-Nested `.etymonignore` files are not read. The ignore file itself is ordinary
+`.etymonignore` is still read as a legacy fallback when `.etyignore` is absent;
+`etymon ignore add` copies a legacy file into `.etyignore` before appending, so
+the old patterns are kept. Nested ignore files are not read. The ignore file itself is ordinary
 repository content and is committed.
+
+## Generating the ignore file
+
+`etymon ignore` uses the semantic extractor and common manifests to detect the
+languages in the worktree, then writes patterns from vendored
+github/gitignore templates:
+
+- `etymon ignore detect` prints the detected languages and file counts;
+- `etymon ignore list` lists template keys, titles and aliases;
+- `etymon ignore init` writes `.etyignore` for everything detected;
+  `--language rust,python` restricts it, `--print` prints without writing and
+  `--force` replaces an existing file;
+- `etymon ignore add [LANG...]` appends templates (detected when omitted) and
+  deduplicates patterns already present.
+
+The templates live in `crates/etymon-cli/templates/gitignore` and come from
+github/gitignore (CC0-1.0). Detection uses `etymon_semantic::for_path` for
+source files and a small manifest table (`Cargo.toml`, `package.json`,
+`pyproject.toml`, `go.mod`, `pom.xml`, `build.gradle[.kts]`, `Gemfile`,
+`composer.json`, `mix.exs`, `pubspec.yaml`, `build.sbt`, `Package.swift`,
+`stack.yaml`, `CMakeLists.txt`, `*.csproj`, `*.sln`, `*.cabal`). It skips
+`.etymon`, `.git`, `target`, `node_modules`, `dist`, `build`, `vendor`,
+`venv`, `.venv`, `__pycache__`, `.idea` and `.vscode`.
 
 ## Configuration
 
@@ -65,7 +92,7 @@ terminal; `--json` is the machine form.
 HEAD tree.
 
 - `etymon add <path>...` stages worktree changes under the paths; `add -A` or
-  `add .` stages everything, still respecting `.etymonignore`.
+  `add .` stages everything, still respecting `.etyignore`.
 - `etymon add -p <path>` walks the text hunks and asks `y`/`n` for each.
 - `etymon rm <path>` stages a deletion and removes the file; `rm --cached`
   only stages the deletion and keeps the file.
@@ -182,7 +209,9 @@ exits 0 when a path is ignored and 1 when it is not.
 
 ## Limits
 
-- `.etymonignore` is read at the root only.
+- `.etyignore` is read at the root only; `.etymonignore` is the legacy fallback.
+- Language detection is a heuristic: it skips the build directories above and
+  reads the vendored templates from github/gitignore `main` on 2026-12-16.
 - `stash apply` requires the original HEAD.
 - `cherry-pick`, `revert` and `rebase` stop on a conflict; use `merge` when a
   conflict needs to be recorded and resumed.

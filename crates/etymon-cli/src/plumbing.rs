@@ -266,7 +266,7 @@ pub fn symbolic_ref(
     Ok(())
 }
 
-/// Reports which paths `.etymonignore` matches.
+/// Reports which paths `.etyignore` matches.
 pub fn check_ignore(quiet: bool, paths: &[String], json_output: bool) -> Result<()> {
     let repo = discover()?;
     let ignore = repo.ignore()?;

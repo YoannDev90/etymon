@@ -1,4 +1,6 @@
-//! `.etymonignore` patterns.
+//! `.etyignore` patterns.
+//!
+//! `.etymonignore` is still read as a legacy name when `.etyignore` is absent.
 //!
 //! The syntax follows Git's ignore files closely enough for the common cases:
 //! comments, negation, a trailing slash for directories, a leading slash to
@@ -21,7 +23,7 @@ struct Pattern {
 }
 
 impl Ignore {
-    /// Parses the text of an `.etymonignore` file.
+    /// Parses the text of an ignore file.
     #[must_use]
     pub fn parse(text: &str) -> Self {
         let mut patterns = Vec::new();

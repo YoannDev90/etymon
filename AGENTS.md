@@ -110,8 +110,12 @@ authorization, and `etymon gc` roots.
 
 ## Git-compatible daily-driver commands
 
-`docs/CLI.md` is the reference. `.etymonignore` is read at the repository root
-(`Repo::ignore`) and filters every scan. `config` writes `.etymon/config`
+`docs/CLI.md` is the reference. `.etyignore` is read at the repository root
+(`Repo::ignore`, with `.etymonignore` as the legacy fallback) and filters every
+scan. `etymon ignore init` detects languages with the semantic extractor and
+common manifests, then writes patterns from the vendored github/gitignore
+templates (`crates/etymon-cli/templates/gitignore`, CC0-1.0); `ignore add`,
+`detect` and `list` complete the command. `config` writes `.etymon/config`
 (local) or `~/.config/etymon/config`; identity, editor, aliases and color are
 read from it. `stage` keeps `.etymon/stage`; a commit uses it when it is
 non-empty and commits the whole worktree otherwise, which keeps the existing

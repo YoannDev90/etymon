@@ -38,6 +38,11 @@ pub use tree_builder::{Change, PathChanges, TreeStore, fold};
 pub use tree_cache::TreeCache;
 pub use worktree::{ObjectStore, diff};
 
+/// Primary ignore file, read at the repository root.
+pub const IGNORE_FILE: &str = ".etyignore";
+/// Legacy ignore file, still read when the primary is absent.
+pub const LEGACY_IGNORE_FILE: &str = ".etymonignore";
+
 /// Current on-disk format version.
 pub const FORMAT_VERSION: u32 = 3;
 
@@ -475,14 +480,18 @@ impl Repo {
         GcLock::acquire(self.gc_lock_path(), false)
     }
 
-    /// Reads `.etymonignore` from the repository root.
+    /// Reads `.etyignore` from the repository root, or the legacy
+    /// `.etymonignore` when the primary is absent.
     pub fn ignore(&self) -> Result<Ignore, Error> {
-        let path = self.root.join(".etymonignore");
-        match fs::read(&path) {
-            Ok(bytes) => Ok(Ignore::parse(&String::from_utf8_lossy(&bytes))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ignore::default()),
-            Err(error) => Err(Error::Io(error)),
+        for name in [IGNORE_FILE, LEGACY_IGNORE_FILE] {
+            let path = self.root.join(name);
+            match fs::read(&path) {
+                Ok(bytes) => return Ok(Ignore::parse(&String::from_utf8_lossy(&bytes))),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(Error::Io(error)),
+            }
         }
+        Ok(Ignore::default())
     }
 
     /// Returns the object database.

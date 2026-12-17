@@ -11,6 +11,8 @@ mod gc;
 mod git;
 mod history;
 mod hooks;
+mod ignore_cmd;
+mod ignore_templates;
 mod index;
 mod json;
 mod lineage;
@@ -588,7 +590,12 @@ enum Command {
         #[arg(last = true)]
         paths: Vec<String>,
     },
-    /// Report paths matched by .etymonignore.
+    /// Report paths matched by .etyignore.
+    /// Write or inspect the ignore file.
+    Ignore {
+        #[command(subcommand)]
+        action: Option<IgnoreAction>,
+    },
     CheckIgnore {
         /// Print nothing.
         #[arg(short = 'q', long)]
@@ -1267,6 +1274,7 @@ fn run_json(command: Command) -> Result<()> {
             name,
             target,
         } => plumbing::symbolic_ref(short, name.as_deref(), target.as_deref(), true),
+        Command::Ignore { action } => ignore_cmd::run(action, true),
         Command::CheckIgnore { quiet, paths } => plumbing::check_ignore(quiet, &paths, true),
         Command::Diff {
             cached,
@@ -1625,6 +1633,7 @@ fn run_human(command: Command) -> Result<()> {
             name,
             target,
         } => plumbing::symbolic_ref(short, name.as_deref(), target.as_deref(), false),
+        Command::Ignore { action } => ignore_cmd::run(action, false),
         Command::CheckIgnore { quiet, paths } => plumbing::check_ignore(quiet, &paths, false),
         Command::Remote { action } => match action {
             RemoteAction::Add { name, address } => sync::remote_add(&name, &address),
@@ -2127,6 +2136,32 @@ enum RemoteAction {
         /// Remote name.
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+enum IgnoreAction {
+    /// Write a starter .etyignore for detected languages.
+    Init {
+        /// Languages to include; detected when omitted.
+        #[arg(long, value_delimiter = ',')]
+        language: Vec<String>,
+        /// Overwrite an existing ignore file.
+        #[arg(long)]
+        force: bool,
+        /// Print the file instead of writing it.
+        #[arg(long)]
+        print: bool,
+    },
+    /// Append language templates to .etyignore.
+    Add {
+        /// Languages to add; detected when omitted.
+        #[arg(value_delimiter = ',')]
+        languages: Vec<String>,
+    },
+    /// Show the languages detected in the worktree.
+    Detect,
+    /// List the available language templates.
+    List,
 }
 
 #[derive(Subcommand)]

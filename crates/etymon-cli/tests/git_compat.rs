@@ -88,7 +88,7 @@ fn ignore_config_editor_and_amend() {
     let temp = tempfile::tempdir().expect("tempdir");
     let dir = temp.path();
     init(dir);
-    write(dir, ".etymonignore", "target/\n*.log\n");
+    write(dir, ".etyignore", "target/\n*.log\n");
     write(dir, "target/out", "ignored");
     write(dir, "a.log", "ignored");
     write(dir, "keep.txt", "keep");
@@ -137,7 +137,7 @@ fn plumbing_commands() {
     let temp = tempfile::tempdir().expect("tempdir");
     let dir = temp.path();
     init(dir);
-    write(dir, ".etymonignore", "ignored/\n");
+    write(dir, ".etyignore", "ignored/\n");
     write(dir, "a.txt", "a");
     commit(dir, "base");
     let head = ok(run(dir, &["rev-parse", "HEAD"])).trim().to_string();
@@ -452,4 +452,82 @@ fn remote_fetch_push_upstream_delete_and_prune() {
     assert!(pruned.contains("pruned") || pruned.contains("already up to date"));
     assert!(!ok(run(dir2, &["for-each-ref"])).contains("refs/remotes/origin/main"));
     server.shutdown();
+}
+
+#[test]
+fn ignore_init_detects_languages_and_adds_templates() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path();
+    init(dir);
+    write(dir, "Cargo.toml", "[package]\nname = \"demo\"\n");
+    write(dir, "src/main.rs", "fn main() {}\n");
+    write(dir, "pyproject.toml", "[project]\nname = \"demo\"\n");
+    write(dir, "app.py", "print(1)\n");
+    write(dir, "target/out", "ignored\n");
+
+    let detected = ok(run(dir, &["ignore", "detect"]));
+    assert!(detected.contains("Rust"));
+    assert!(detected.contains("Python"));
+    assert!(detected.contains("Cargo.toml"));
+    let listed = ok(run(dir, &["ignore", "list"]));
+    assert!(listed.contains("rust"));
+    assert!(listed.contains("python"));
+    let json = ok(run(dir, &["--json", "ignore", "detect"]));
+    let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+    assert!(
+        value["languages"]
+            .as_array()
+            .expect("languages")
+            .iter()
+            .any(|entry| entry["language"] == "rust")
+    );
+
+    let printed = ok(run(dir, &["ignore", "init", "--print"]));
+    assert!(printed.contains("# Rust"));
+    assert!(printed.contains("# Python"));
+    assert!(!dir.join(".etyignore").exists());
+    ok(run(dir, &["ignore", "init"]));
+    let ignore = fs::read_to_string(dir.join(".etyignore")).expect("ignore");
+    assert!(ignore.contains("# Rust"));
+    assert!(ignore.contains("# Python"));
+    assert!(ignore.contains("target"));
+    assert!(ignore.contains("__pycache__/"));
+    let status = ok(run(dir, &["status"]));
+    assert!(status.contains("src/main.rs"));
+    assert!(!status.contains("target/out"));
+
+    ok(run(dir, &["ignore", "add", "go"]));
+    let ignore = fs::read_to_string(dir.join(".etyignore")).expect("ignore");
+    assert!(ignore.contains("# Go"));
+    assert!(run(dir, &["ignore", "init"]).status.code() == Some(1));
+    ok(run(
+        dir,
+        &["ignore", "init", "--force", "--language", "rust"],
+    ));
+    let ignore = fs::read_to_string(dir.join(".etyignore")).expect("ignore");
+    assert!(ignore.contains("# Rust"));
+    assert!(!ignore.contains("# Python"));
+}
+
+#[test]
+fn legacy_ignore_name_is_still_read() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path();
+    init(dir);
+    write(dir, ".etymonignore", "legacy/\n");
+    write(dir, "legacy/file.txt", "ignored\n");
+    write(dir, "keep.txt", "keep\n");
+    let status = ok(run(dir, &["status"]));
+    assert!(status.contains("keep.txt"));
+    assert!(!status.contains("legacy/file.txt"));
+    assert!(
+        run(dir, &["check-ignore", "legacy/file.txt"])
+            .status
+            .success()
+    );
+    assert!(!run(dir, &["ignore", "init"]).status.success());
+    ok(run(dir, &["ignore", "add", "go"]));
+    let migrated = fs::read_to_string(dir.join(".etyignore")).expect("migrated");
+    assert!(migrated.contains("legacy/"));
+    assert!(migrated.contains("# Go"));
 }
