@@ -24,7 +24,7 @@ impl SemanticExtractor for Rust {
     }
 
     fn version(&self) -> u32 {
-        3
+        4
     }
 
     fn extract(&self, source: &[u8]) -> Result<Extract, Error> {
@@ -187,7 +187,7 @@ fn push_named(
         node.end_position().row + 1,
         fingerprint,
         sketch,
-        String::new(),
+        tokens::signature(*node, source, skip),
     ));
 
     qualified

@@ -60,3 +60,67 @@ fn collect(
         collect(child, source, skip, out, hashes);
     }
 }
+
+/// The declaration prefix before the body, with the name replaced by `$`.
+///
+/// A rename does not change the signature and a body edit does not either: the
+/// name is a placeholder and the body is not read. Comments are dropped and the
+/// tokens are joined by one space, so layout is irrelevant.
+pub(crate) fn signature(node: Node<'_>, source: &[u8], name: Option<Node<'_>>) -> String {
+    let body = body_child(node);
+    let mut tokens = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if body.is_some_and(|body| body.id() == child.id()) {
+            break;
+        }
+        collect_signature(child, source, name.map(|name| name.id()), &mut tokens);
+    }
+    tokens.join(" ")
+}
+
+fn body_child(node: Node<'_>) -> Option<Node<'_>> {
+    if let Some(body) = node.child_by_field_name("body") {
+        return Some(body);
+    }
+    const BODY_KINDS: &[&str] = &[
+        "block",
+        "statement_block",
+        "compound_statement",
+        "declaration_list",
+        "field_declaration_list",
+        "enum_variant_list",
+        "class_body",
+        "interface_body",
+        "enum_body",
+        "object_body",
+        "template_body",
+        "function_body",
+        "body_statement",
+        "do_block",
+    ];
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .find(|child| BODY_KINDS.contains(&child.kind()))
+}
+
+fn collect_signature(node: Node<'_>, source: &[u8], name: Option<usize>, out: &mut Vec<String>) {
+    if name == Some(node.id()) {
+        out.push("$".to_string());
+        return;
+    }
+    if node.kind().contains("comment") {
+        return;
+    }
+    if node.child_count() == 0 {
+        let text = String::from_utf8_lossy(&source[node.byte_range()]).into_owned();
+        if !text.is_empty() {
+            out.push(text);
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_signature(child, source, name, out);
+    }
+}

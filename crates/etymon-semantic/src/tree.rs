@@ -513,8 +513,8 @@ impl SemanticExtractor for TreeSitter {
 
     fn version(&self) -> u32 {
         match self.language.name {
-            "python" | "go" | "java" => 2,
-            _ => 1,
+            "python" | "go" | "java" => 3,
+            _ => 2,
         }
     }
 
@@ -749,7 +749,7 @@ fn extract(language: &'static Language, source: &[u8]) -> Result<Extract, Error>
             definition.node.end_position().row + 1,
             fingerprint,
             sketch,
-            String::new(),
+            tokens::signature(definition.node, source, Some(definition.name_node)),
         ));
     }
     symbols.sort_by(|a, b| (a.start_line, &a.name).cmp(&(b.start_line, &b.name)));
