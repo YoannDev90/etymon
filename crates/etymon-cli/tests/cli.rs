@@ -5316,3 +5316,46 @@ fn affected_tests_breaking_follows_signature_changes_only() {
     ));
     assert_eq!(json["breaking"], true);
 }
+
+#[test]
+fn conflicts_reports_two_branches_that_changed_one_signature() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32) -> i32 {\n    x\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "ours"]).status.success());
+    assert!(run(root, &["branch", "theirs"]).status.success());
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32, y: i32) -> i32 {\n    x + y\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "ours", "-b", "ours"])
+            .status
+            .success()
+    );
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i64) -> i32 {\n    x as i32\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(root, &["commit", "-m", "theirs", "-b", "theirs"])
+            .status
+            .success()
+    );
+
+    let report = stdout(&run(root, &["conflicts", "ours", "theirs"]));
+    assert!(report.contains("conflict"), "{report}");
+    assert!(report.contains("signature"), "{report}");
+    assert!(report.contains("1 signature"), "{report}");
+}

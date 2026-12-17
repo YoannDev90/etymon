@@ -17,6 +17,9 @@ pub enum Verdict {
     Agreed,
     /// Both edited the symbol in place. A text merge can usually take it from here.
     BothEdited,
+    /// Both changed the declaration prefix to different shapes. A text merge can
+    /// combine the bodies but not the callers each side wrote for.
+    Signature,
     /// The branches disagree about the shape of the symbol: renamed here, edited
     /// there, removed here, added there. No line merge can settle that.
     Structural,
@@ -58,6 +61,10 @@ struct Touch {
     symbol: String,
     /// Fingerprint of the resulting body, or of the removed one.
     fingerprint: [u8; 32],
+    /// Whether this branch changed the declaration prefix.
+    signature_changed: bool,
+    /// The declaration prefix after this branch, or the removed one.
+    signature: String,
 }
 
 impl Touch {
@@ -68,6 +75,13 @@ impl Touch {
     fn verdict_against(&self, other: &Self) -> Verdict {
         if self.same_as(other) {
             Verdict::Agreed
+        } else if self.verb == "modified"
+            && other.verb == "modified"
+            && self.signature_changed
+            && other.signature_changed
+            && self.signature != other.signature
+        {
+            Verdict::Signature
         } else if self.verb == "modified" && other.verb == "modified" {
             Verdict::BothEdited
         } else {
@@ -155,6 +169,8 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 detail: format!("added in {path}"),
                 symbol: label(&symbol),
                 fingerprint: symbol.fingerprint,
+                signature_changed: false,
+                signature: symbol.signature.clone(),
             },
             Change::Removed { symbol, path } => Touch {
                 base: Some((path.clone(), symbol.name.clone())),
@@ -163,14 +179,27 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 detail: format!("removed from {path}"),
                 symbol: label(&symbol),
                 fingerprint: symbol.fingerprint,
+                signature_changed: false,
+                signature: symbol.signature.clone(),
             },
-            Change::Modified { symbol, path, .. } => Touch {
+            Change::Modified {
+                symbol,
+                path,
+                signature_changed,
+                ..
+            } => Touch {
                 base: Some((path.clone(), symbol.name.clone())),
                 new: Some((path.clone(), symbol.name.clone())),
                 verb: "modified",
-                detail: format!("modified in {path}"),
+                detail: if signature_changed {
+                    format!("modified in {path} (signature)")
+                } else {
+                    format!("modified in {path}")
+                },
                 symbol: label(&symbol),
                 fingerprint: symbol.fingerprint,
+                signature_changed,
+                signature: symbol.signature.clone(),
             },
             Change::Renamed {
                 symbol,
@@ -184,6 +213,8 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 detail: format!("renamed {from} → {to} in {path}"),
                 symbol: label(&symbol),
                 fingerprint: symbol.fingerprint,
+                signature_changed: false,
+                signature: symbol.signature.clone(),
             },
             Change::Moved { symbol, from, to } => Touch {
                 base: Some((from.clone(), symbol.name.clone())),
@@ -192,6 +223,8 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 detail: format!("moved {from} → {to}"),
                 symbol: label(&symbol),
                 fingerprint: symbol.fingerprint,
+                signature_changed: false,
+                signature: symbol.signature.clone(),
             },
             Change::Shifted {
                 symbol,
@@ -199,17 +232,21 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 from_name,
                 to_path,
                 similarity,
+                signature_changed,
                 ..
             } => Touch {
                 base: Some((from_path.clone(), from_name.clone())),
                 new: Some((to_path.clone(), symbol.name.clone())),
                 verb: "moved",
                 detail: format!(
-                    "moved {from_path} → {to_path} and rewrote it ({}% similar)",
-                    (similarity * 100.0).round() as u32
+                    "moved {from_path} → {to_path} and rewrote it ({}% similar){}",
+                    (similarity * 100.0).round() as u32,
+                    if signature_changed { ", signature" } else { "" }
                 ),
                 symbol: label(&symbol),
                 fingerprint: symbol.fingerprint,
+                signature_changed,
+                signature: symbol.signature.clone(),
             },
         })
         .collect()

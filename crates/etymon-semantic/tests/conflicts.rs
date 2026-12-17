@@ -134,3 +134,57 @@ fn both_editing_the_same_symbol_in_place_is_left_to_the_text_merge() {
     assert_eq!(found[0].verdict, Verdict::BothEdited);
     assert!(found[0].verdict.text_can_merge());
 }
+
+fn signed(name: &str, body: u8, signature: &str) -> Symbol {
+    let mut symbol = symbol(name, body);
+    symbol.signature = signature.to_string();
+    symbol
+}
+
+#[test]
+fn two_branches_that_changed_one_signature_conflict() {
+    let mut base = Symbols::new();
+    base.insert(
+        "src/lib.rs".to_string(),
+        vec![signed("parse", 1, "fn $ ( x : i32 ) -> i32")],
+    );
+    let mut ours = Symbols::new();
+    ours.insert(
+        "src/lib.rs".to_string(),
+        vec![signed("parse", 2, "fn $ ( x : i32 , y : i32 ) -> i32")],
+    );
+    let mut theirs = Symbols::new();
+    theirs.insert(
+        "src/lib.rs".to_string(),
+        vec![signed("parse", 3, "fn $ ( x : i64 ) -> i32")],
+    );
+
+    let found = conflicts(&base, &ours, &theirs);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].verdict, Verdict::Signature);
+    assert!(found[0].ours.contains("signature"), "{found:?}");
+    assert!(found[0].theirs.contains("signature"), "{found:?}");
+}
+
+#[test]
+fn the_same_signature_change_on_both_branches_is_not_a_signature_conflict() {
+    let mut base = Symbols::new();
+    base.insert(
+        "src/lib.rs".to_string(),
+        vec![signed("parse", 1, "fn $ ( x : i32 ) -> i32")],
+    );
+    let mut ours = Symbols::new();
+    ours.insert(
+        "src/lib.rs".to_string(),
+        vec![signed("parse", 2, "fn $ ( x : i64 ) -> i32")],
+    );
+    let mut theirs = Symbols::new();
+    theirs.insert(
+        "src/lib.rs".to_string(),
+        vec![signed("parse", 3, "fn $ ( x : i64 ) -> i32")],
+    );
+
+    let found = conflicts(&base, &ours, &theirs);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].verdict, Verdict::BothEdited);
+}

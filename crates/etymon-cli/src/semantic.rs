@@ -1921,6 +1921,10 @@ pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
     let (agreed, rest): (Vec<_>, Vec<_>) = found
         .iter()
         .partition(|found| found.verdict == Verdict::Agreed);
+    let signatures = found
+        .iter()
+        .filter(|found| found.verdict == Verdict::Signature)
+        .count();
     let (edited, structural): (Vec<_>, Vec<_>) = rest
         .into_iter()
         .partition(|found| found.verdict == Verdict::BothEdited);
@@ -1948,10 +1952,16 @@ pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
         println!();
     }
 
+    let signature_note = if signatures > 0 {
+        format!(" ({signatures} signature)")
+    } else {
+        String::new()
+    };
     println!(
-        "{} conflict{}, {} both edited, {} agreed",
+        "{} conflict{}{}, {} both edited, {} agreed",
         structural.len(),
         if structural.len() == 1 { "" } else { "s" },
+        signature_note,
         edited.len(),
         agreed.len()
     );
