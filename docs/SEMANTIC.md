@@ -184,6 +184,24 @@ name, and pairing them would report a declaration as a modification of a functio
 A modification whose declaration prefix moved is still a modification; the human
 output marks it `modified (signature)` and JSON sets `signature_changed`.
 
+## The working tree
+
+`etymon semantic-diff --worktree [--base REV]` compares a base revision with the
+working tree, without writing a commit or a log entry.
+
+- At the repository root, it scans the working tree against `--base` or `HEAD`,
+  reusing the index stamps when they are trusted, and builds the tree in memory.
+- Inside a workspace, it refreshes the overlay and compares it with the
+  workspace's own base. `--base` is refused there: the overlay is defined
+  relative to that base.
+
+The base commit is the `base` field of the JSON; the revision is `worktree`. The
+objects the scan writes are ordinary unreferenced objects; `gc` removes them.
+
+`etymon affected-tests --worktree [--base REV]` uses the same tree pair, so the
+test selection sees the edit before it is committed. The `--breaking` filter
+applies the same way.
+
 ## Noise
 
 `etymon semantic-diff --noise` also reports the changed files whose difference is

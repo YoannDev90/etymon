@@ -150,7 +150,8 @@ With `--noise`, the result also has a `noise` array:
 ```
 
 `kind` is `whitespace`, `comments` or `reordered`. `--limit` bounds `changes`
-only.
+only. With `--worktree`, the result also has `base` (the base commit),
+`revision` (`"worktree"`) and `worktree: true`.
 
 ### `callers`
 
@@ -168,13 +169,15 @@ only.
 
 ```json
 {"base": "...", "revision": "...", "changes": 3, "breaking": false,
+ "worktree": false,
  "tests": [{"path": "tests/check.rs", "symbols": ["checks"]}]}
 ```
 
 `tests` is sorted by path, and each `symbols` list is sorted. Only test files that
 exist in `revision` are reported. An empty `tests` array is a successful answer:
 no test file is reached. With `--breaking`, `changes` counts only the signature
-changes and removals that were followed, and `breaking` is true.
+changes and removals that were followed, and `breaking` is true. `worktree` is
+true when the comparison read the working tree; `revision` is then `"worktree"`.
 
 ### `history`
 

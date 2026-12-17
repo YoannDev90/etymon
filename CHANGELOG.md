@@ -17,6 +17,11 @@ header keeps its own major format version.
 - `etymon conflicts` reports a `signature` conflict when both branches changed
   one symbol's declaration prefix to different shapes, and `integrate` refuses
   it like a structural conflict.
+- `etymon semantic-diff --worktree` and `etymon affected-tests --worktree` read
+  the working tree, or a workspace overlay, against `--base` (HEAD by default)
+  without writing a commit or a log entry. JSON carries `base`, `revision` and
+  `worktree`; inside a workspace the overlay is refreshed first and `--base` is
+  refused.
 - `etymon history <symbol>` follows a symbol through commits, renames and moves,
   and `etymon blame <path>` attributes each symbol to the commit that last
   changed it. Both accept `--rev`, `--limit` and `--json`; `history` also accepts
