@@ -1197,11 +1197,18 @@ fn collect_files(
     module_of: fn(&str) -> Option<String>,
     only: Option<&BTreeSet<Vec<u8>>>,
 ) -> Result<Vec<(String, String, Extract)>> {
-    let tree = match repo.read_object(commit)? {
-        Object::Commit(commit) => commit.tree,
-        _ => bail!("{commit} is not a commit"),
-    };
+    let tree = tree_of(repo, commit)?;
+    collect_files_tree(repo, cache, tree, module_of, only)
+}
 
+/// The files of one tree, or only those named.
+fn collect_files_tree(
+    repo: &Repo,
+    cache: &Cache,
+    tree: Oid,
+    module_of: fn(&str) -> Option<String>,
+    only: Option<&BTreeSet<Vec<u8>>>,
+) -> Result<Vec<(String, String, Extract)>> {
     let mut files = Vec::new();
     let trees = tree_cache_for(repo)?;
 
@@ -1241,6 +1248,33 @@ fn collect_files(
 /// The symbols of a revision, through the cache.
 pub(crate) fn symbols_at(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Symbols> {
     Ok(symbols_of(&collect(repo, cache, commit)?))
+}
+
+/// The symbols of a tree, including test files.
+pub(crate) fn symbols_at_tree(repo: &Repo, cache: &Cache, tree: Oid) -> Result<Symbols> {
+    Ok(symbols_of(&collect_files_tree(
+        repo, cache, tree, any_module, None,
+    )?))
+}
+
+/// The symbols of the named files in one tree, including test files.
+pub(crate) fn extract_paths(
+    repo: &Repo,
+    cache: &Cache,
+    tree: Oid,
+    paths: &BTreeSet<Vec<u8>>,
+) -> Result<Symbols> {
+    Ok(symbols_of(&collect_files_tree(
+        repo,
+        cache,
+        tree,
+        any_module,
+        Some(paths),
+    )?))
+}
+
+fn any_module(path: &str) -> Option<String> {
+    Some(path.to_string())
 }
 
 fn symbols_of(files: &[(String, String, Extract)]) -> Symbols {
@@ -1383,7 +1417,7 @@ fn strip_source_root(path: &str) -> &str {
 }
 
 /// Resolves a branch, a tag or an object identifier.
-fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
+pub(crate) fn resolve(repo: &Repo, raw: &str) -> Result<Oid> {
     let log = Log::open(repo.log_dir())?;
     if raw == "HEAD" {
         return Head::read_or_default(&repo.head_path())?
@@ -1735,7 +1769,15 @@ fn changed_paths(
 ) -> Result<Vec<Vec<u8>>> {
     let before_tree = tree_of(repo, base)?;
     let after_tree = tree_of(repo, tip)?;
+    changed_paths_between(repo, before_tree, after_tree, memo)
+}
 
+pub(crate) fn changed_paths_between(
+    repo: &Repo,
+    before_tree: Oid,
+    after_tree: Oid,
+    memo: &mut HashMap<Oid, BTreeMap<Vec<u8>, Oid>>,
+) -> Result<Vec<Vec<u8>>> {
     for tree in [before_tree, after_tree] {
         if memo.contains_key(&tree) {
             continue;
@@ -1766,7 +1808,7 @@ fn changed_paths(
 }
 
 /// The tree of a commit.
-fn tree_of(repo: &Repo, commit: Oid) -> Result<Oid> {
+pub(crate) fn tree_of(repo: &Repo, commit: Oid) -> Result<Oid> {
     match repo.read_object(commit)? {
         Object::Commit(commit) => Ok(commit.tree),
         _ => bail!("{commit} is not a commit"),

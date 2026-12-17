@@ -5359,3 +5359,132 @@ fn conflicts_reports_two_branches_that_changed_one_signature() {
     assert!(report.contains("signature"), "{report}");
     assert!(report.contains("1 signature"), "{report}");
 }
+
+#[test]
+fn history_follows_a_rename_and_a_move() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse(x: i32) -> i32 {\n    x\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "add"]).status.success());
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(x: i32) -> i32 {\n    x\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "rename"]).status.success());
+    fs::create_dir(root.join("src/parse")).expect("mkdir");
+    fs::write(
+        root.join("src/parse/mod.rs"),
+        b"pub fn tokenize(x: i32) -> i32 {\n    x + 1\n}\n",
+    )
+    .expect("write");
+    fs::write(root.join("src/lib.rs"), b"pub mod parse;\n").expect("write");
+    assert!(run(root, &["commit", "-m", "move"]).status.success());
+
+    let report = stdout(&run(root, &["history", "tokenize"]));
+    assert!(report.contains("added"), "{report}");
+    assert!(report.contains("renamed parse → tokenize"), "{report}");
+    assert!(
+        report.contains("moved src/lib.rs → src/parse/mod.rs"),
+        "{report}"
+    );
+
+    let json = json_stdout(&run(root, &["history", "tokenize", "--json"]));
+    assert_eq!(json["command"], "history");
+    assert_eq!(
+        json["steps"].as_array().expect("steps").last().unwrap()["kind"],
+        "added"
+    );
+}
+
+#[test]
+fn blame_attributes_each_symbol_to_its_last_change() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn a() -> i32 {\n    1\n}\n\npub fn b() -> i32 {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let first = head_oid(root);
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn a() -> i32 {\n    3\n}\n\npub fn b() -> i32 {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let second = head_oid(root);
+
+    let json = json_stdout(&run(root, &["blame", "src/lib.rs", "--json"]));
+    assert_eq!(json["command"], "blame");
+    let symbols = json["symbols"].as_array().expect("symbols");
+    let a = symbols
+        .iter()
+        .find(|symbol| symbol["name"] == "a")
+        .expect("a");
+    let b = symbols
+        .iter()
+        .find(|symbol| symbol["name"] == "b")
+        .expect("b");
+    assert_eq!(a["commit"], second);
+    assert_eq!(b["commit"], first);
+}
+
+#[test]
+fn history_follows_a_symbol_introduced_on_a_side_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/lib.rs"), b"pub fn a() -> i32 {\n    1\n}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    let elsewhere = dir.path().join("feature-workspace");
+    let checkout = run(
+        root,
+        &["checkout", "feature", elsewhere.to_str().expect("utf8")],
+    );
+    assert!(
+        checkout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+    fs::write(
+        elsewhere.join("src/lib.rs"),
+        b"pub fn a() -> i32 {\n    1\n}\n\npub fn b() -> i32 {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(&elsewhere, &["commit", "-m", "add b"]).status.success());
+    let feature = head_oid(&elsewhere);
+
+    fs::write(root.join("src/lib.rs"), b"pub fn a() -> i32 {\n    3\n}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "edit a"]).status.success());
+
+    let integrate = run(root, &["integrate", "feature"]);
+    assert!(
+        integrate.status.success(),
+        "{}{}",
+        stdout(&integrate),
+        String::from_utf8_lossy(&integrate.stderr)
+    );
+    let merge = head_oid(root);
+    assert_ne!(merge, feature);
+
+    let json = json_stdout(&run(root, &["history", "b", "--json"]));
+    let steps = json["steps"].as_array().expect("steps");
+    let added = steps.last().expect("added");
+    assert_eq!(added["kind"], "added");
+    assert_eq!(added["commit"], feature);
+    assert_ne!(added["commit"], merge);
+}

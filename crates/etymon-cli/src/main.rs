@@ -10,6 +10,7 @@ mod history;
 mod hooks;
 mod index;
 mod json;
+mod lineage;
 mod objects;
 mod raft;
 mod remote;
@@ -710,6 +711,31 @@ enum Command {
         #[arg(long)]
         breaking: bool,
     },
+    /// List the commits that changed a symbol.
+    History {
+        /// Symbol name, bare or qualified (`Parser::parse`).
+        symbol: String,
+        /// Revision to start from.
+        #[arg(long, default_value = "HEAD")]
+        rev: String,
+        /// Disambiguate a name declared in more than one file.
+        #[arg(long)]
+        path: Option<String>,
+        /// Maximum number of commits to walk; zero means no limit.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
+    },
+    /// Attribute every symbol of a file to the commit that last changed it.
+    Blame {
+        /// File whose symbols are attributed.
+        path: String,
+        /// Revision to attribute.
+        #[arg(long, default_value = "HEAD")]
+        rev: String,
+        /// Maximum number of commits to walk per symbol; zero means no limit.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
+    },
     /// Sign a checkpoint, or verify the signed audit trail.
     Audit {
         /// Audit operation.
@@ -973,6 +999,13 @@ fn run_json(command: Command) -> Result<()> {
         Command::AffectedTests { old, new, breaking } => {
             semantic::affected_tests(&old, &new, breaking, true)
         }
+        Command::History {
+            symbol,
+            rev,
+            path,
+            limit,
+        } => lineage::history(&symbol, &rev, path.as_deref(), limit, true),
+        Command::Blame { path, rev, limit } => lineage::blame(&path, &rev, limit, true),
         Command::Audit { action } => audit::run(action, true),
         Command::Fsck { limit, audit_key } => fsck::run(limit, &audit_key, true),
         Command::Backup {
@@ -1269,6 +1302,13 @@ fn run_human(command: Command) -> Result<()> {
         Command::AffectedTests { old, new, breaking } => {
             semantic::affected_tests(&old, &new, breaking, false)
         }
+        Command::History {
+            symbol,
+            rev,
+            path,
+            limit,
+        } => lineage::history(&symbol, &rev, path.as_deref(), limit, false),
+        Command::Blame { path, rev, limit } => lineage::blame(&path, &rev, limit, false),
         Command::Audit { action } => audit::run(action, false),
         Command::Fsck { limit, audit_key } => fsck::run(limit, &audit_key, false),
         Command::Backup {
