@@ -706,6 +706,9 @@ enum Command {
         old: String,
         /// Newer revision.
         new: String,
+        /// Only follow signature changes and removals; a body-only edit breaks no caller.
+        #[arg(long)]
+        breaking: bool,
     },
     /// Sign a checkpoint, or verify the signed audit trail.
     Audit {
@@ -967,7 +970,9 @@ fn run_json(command: Command) -> Result<()> {
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), true),
         Command::Callers { name, rev } => semantic::callers(&name, &rev, true),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, true),
-        Command::AffectedTests { old, new } => semantic::affected_tests(&old, &new, true),
+        Command::AffectedTests { old, new, breaking } => {
+            semantic::affected_tests(&old, &new, breaking, true)
+        }
         Command::Audit { action } => audit::run(action, true),
         Command::Fsck { limit, audit_key } => fsck::run(limit, &audit_key, true),
         Command::Backup {
@@ -1261,7 +1266,9 @@ fn run_human(command: Command) -> Result<()> {
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), false),
         Command::Callers { name, rev } => semantic::callers(&name, &rev, false),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, false),
-        Command::AffectedTests { old, new } => semantic::affected_tests(&old, &new, false),
+        Command::AffectedTests { old, new, breaking } => {
+            semantic::affected_tests(&old, &new, breaking, false)
+        }
         Command::Audit { action } => audit::run(action, false),
         Command::Fsck { limit, audit_key } => fsck::run(limit, &audit_key, false),
         Command::Backup {

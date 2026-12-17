@@ -5264,3 +5264,55 @@ fn semantic_diff_marks_a_signature_change() {
             .contains("y : i32")
     );
 }
+
+#[test]
+fn affected_tests_breaking_follows_signature_changes_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::create_dir(root.join("tests")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("tests/check.rs"),
+        b"use crate::tokenize;\n\n#[test]\nfn checks() {\n    let _ = tokenize(\"ab\");\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let old = head_oid(root);
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.chars().count()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "body"]).status.success());
+    let body = head_oid(root);
+    let quiet = stdout(&run(root, &["affected-tests", &old, &body, "--breaking"]));
+    assert!(quiet.contains("0 breaking change(s)"), "{quiet}");
+    assert!(!quiet.contains("tests/check.rs"), "{quiet}");
+
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str, twice: bool) -> usize {\n    if twice { input.len() * 2 } else { input.len() }\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "signature"]).status.success());
+    let signature = head_oid(root);
+    let report = stdout(&run(
+        root,
+        &["affected-tests", &body, &signature, "--breaking"],
+    ));
+    assert!(report.contains("1 breaking change(s)"), "{report}");
+    assert!(report.contains("tests/check.rs"), "{report}");
+
+    let json = json_stdout(&run(
+        root,
+        &["affected-tests", &body, &signature, "--breaking", "--json"],
+    ));
+    assert_eq!(json["breaking"], true);
+}

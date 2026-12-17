@@ -466,6 +466,19 @@ fn symbol_index(graph: &Graph) -> HashMap<(String, String), NodeId> {
         .collect()
 }
 
+fn is_breaking(change: &Change) -> bool {
+    match change {
+        Change::Modified {
+            signature_changed, ..
+        }
+        | Change::Shifted {
+            signature_changed, ..
+        } => *signature_changed,
+        Change::Removed { .. } => true,
+        Change::Moved { .. } | Change::Renamed { .. } | Change::Added { .. } => false,
+    }
+}
+
 fn change_target(change: &Change) -> (&Symbol, String, &'static str, Option<f32>, bool) {
     match change {
         Change::Moved { symbol, to, .. } => (symbol, to.clone(), "moved", None, false),
@@ -990,7 +1003,7 @@ pub fn impact(name: &str, rev: &str, json_output: bool) -> Result<()> {
 /// reverse call graph, including `Test` edges. A test is reported once, with the
 /// symbols that made it relevant. Only test files that still exist in the newer
 /// revision are reported: a deleted test is not a test to run.
-pub fn affected_tests(old: &str, new: &str, json_output: bool) -> Result<()> {
+pub fn affected_tests(old: &str, new: &str, breaking: bool, json_output: bool) -> Result<()> {
     let repo = discover()?;
     let cache = cache_for(&repo)?;
     let old_commit = resolve(&repo, old)?;
@@ -1019,8 +1032,13 @@ pub fn affected_tests(old: &str, new: &str, json_output: bool) -> Result<()> {
     let existing_tests: BTreeSet<String> =
         new_tests.iter().map(|(path, _, _)| path.clone()).collect();
 
+    let considered: Vec<&Change> = changes
+        .iter()
+        .filter(|change| !breaking || is_breaking(change))
+        .collect();
+
     let mut selected: BTreeMap<(String, String), bool> = BTreeMap::new();
-    for change in &changes {
+    for change in &considered {
         let (symbol, path, _, _, removed) = change_target(change);
         selected.insert((path, symbol.name.clone()), removed);
     }
@@ -1084,7 +1102,8 @@ pub fn affected_tests(old: &str, new: &str, json_output: bool) -> Result<()> {
             json!({
                 "base": old_commit.to_hex(),
                 "revision": new_commit.to_hex(),
-                "changes": changes.len(),
+                "changes": considered.len(),
+                "breaking": breaking,
                 "tests": entries,
             }),
         ))?;
@@ -1093,11 +1112,12 @@ pub fn affected_tests(old: &str, new: &str, json_output: bool) -> Result<()> {
 
     println!("base {}", old_commit.to_hex());
     println!("revision {}", new_commit.to_hex());
-    println!(
-        "{} changed symbol(s), {} test file(s)",
-        changes.len(),
-        tests.len()
-    );
+    let label = if breaking {
+        "breaking change(s)"
+    } else {
+        "changed symbol(s)"
+    };
+    println!("{} {label}, {} test file(s)", considered.len(), tests.len());
     for (path, symbols) in &tests {
         println!(
             "{path}  {}",
