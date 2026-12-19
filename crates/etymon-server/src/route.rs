@@ -26,9 +26,11 @@ impl RepositoryName {
             || bytes.len() > 64
             || bytes[0] == b'.'
             || bytes[0] == b'-'
-            || !bytes
-                .iter()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-'))
+            || !bytes.iter().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'_' | b'-')
+            })
             || value.contains("..")
         {
             return Err(InvalidRepositoryName(value.to_string()));

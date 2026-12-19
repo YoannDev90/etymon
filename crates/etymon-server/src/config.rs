@@ -63,7 +63,7 @@ fn default_listen() -> String {
 }
 
 /// The `[quotas]` section.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct QuotaSection {
     /// Maximum stored bytes per repository; zero is unlimited.
     #[serde(default)]
@@ -80,18 +80,6 @@ pub struct QuotaSection {
     /// Maximum number of partial uploads per repository; zero is unlimited.
     #[serde(default)]
     pub partial_max_count: u64,
-}
-
-impl Default for QuotaSection {
-    fn default() -> Self {
-        Self {
-            max_repo_bytes: 0,
-            max_repo_objects: 0,
-            partial_max_age_seconds: 0,
-            partial_max_bytes: 0,
-            partial_max_count: 0,
-        }
-    }
 }
 
 /// The `[maintenance]` section.
@@ -170,9 +158,7 @@ impl Config {
         }
         for proxy in &self.server.trusted_proxies {
             valid_cidr(proxy).map_err(|()| {
-                ConfigError::Invalid(format!(
-                    "server.trusted_proxies {proxy:?} is not a CIDR"
-                ))
+                ConfigError::Invalid(format!("server.trusted_proxies {proxy:?} is not a CIDR"))
             })?;
         }
         if let Some(url) = &self.server.public_url
@@ -227,12 +213,14 @@ impl TokenEntry {
     pub fn parsed_scopes(&self) -> Result<Vec<Scope>, ConfigError> {
         self.scopes
             .iter()
-            .map(|scope| Scope::parse(scope).map_err(|_| {
-                ConfigError::Invalid(format!(
-                    "token {:?} has unknown scope {scope:?}",
-                    self.name
-                ))
-            }))
+            .map(|scope| {
+                Scope::parse(scope).map_err(|_| {
+                    ConfigError::Invalid(format!(
+                        "token {:?} has unknown scope {scope:?}",
+                        self.name
+                    ))
+                })
+            })
             .collect()
     }
 
@@ -330,7 +318,10 @@ mod tests {
         assert_eq!(config.server.listen, "127.0.0.1:8443");
         assert_eq!(config.quotas.max_repo_bytes, 0);
         assert!(!config.maintenance.enabled);
-        assert_eq!(config.tokens_path(), PathBuf::from("/srv/etymon/tokens.toml"));
+        assert_eq!(
+            config.tokens_path(),
+            PathBuf::from("/srv/etymon/tokens.toml")
+        );
     }
 
     #[test]
