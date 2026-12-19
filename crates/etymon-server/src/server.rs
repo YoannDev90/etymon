@@ -764,12 +764,12 @@ fn run_maintenance(runtime: &Runtime, task: Maintenance) {
         let Ok(name) = RepositoryName::parse(name) else {
             continue;
         };
-        let Ok(repo) = Repo::open(&entry.path()) else {
+        let Ok(mut repo) = Repo::open(&entry.path()) else {
             continue;
         };
         let result = match task {
             Maintenance::Gc => gc_repository(&repo),
-            Maintenance::Repack => repack_repository(&repo),
+            Maintenance::Repack => repack_repository(&mut repo),
             Maintenance::Backup => backup_repository(
                 &repo,
                 &runtime.repositories.root().join("backups"),
@@ -801,8 +801,11 @@ fn gc_repository(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-fn repack_repository(repo: &Repo) -> Result<()> {
+fn repack_repository(repo: &mut Repo) -> Result<()> {
     let _guard = repo.lock_gc_exclusive()?;
+    if repo.header().format < etymon_repo::FORMAT_VERSION {
+        repo.set_format(etymon_repo::FORMAT_VERSION)?;
+    }
     for oid in repo.objects().oids()? {
         repo.objects().repack(oid)?;
     }

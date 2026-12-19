@@ -44,7 +44,7 @@ pub fn render(format: LogFormat, event: &Event<'_>) -> String {
         .unwrap_or_default()
         .as_millis() as u64;
     let duration_ms = event.duration.as_millis() as u64;
-    let line = match format {
+    match format {
         LogFormat::Text => format!(
             "time={time} request_id={} remote={} method={} route={} repo={} principal={} status={} bytes={} duration_ms={duration_ms}",
             event.request_id,
@@ -69,8 +69,7 @@ pub fn render(format: LogFormat, event: &Event<'_>) -> String {
             "duration_ms": duration_ms,
         })
         .to_string(),
-    };
-    line
+    }
 }
 
 /// Writes one event in the configured format.
