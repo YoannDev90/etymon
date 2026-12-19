@@ -8,6 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use etymon_core::error::Error as CoreError;
 use etymon_core::hash::{decode_object, encode_object, hash_payload};
@@ -75,6 +76,17 @@ pub enum Upload {
     },
     /// The object was verified and committed.
     Complete,
+}
+
+/// One interrupted upload on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Partial {
+    /// Object the upload will become.
+    pub oid: Oid,
+    /// Bytes received so far.
+    pub bytes: u64,
+    /// Last modification time.
+    pub modified: SystemTime,
 }
 
 /// A content-addressed store rooted at a directory.
@@ -302,6 +314,85 @@ impl Store {
         }
     }
 
+    /// Lists interrupted uploads.
+    pub fn partials(&self) -> Result<Vec<Partial>, Error> {
+        let root = self.root.join("partials");
+        let entries = match fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(Error::Io(error)),
+        };
+        let mut partials = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(entry.path())? {
+                let file = file?;
+                let metadata = file.metadata()?;
+                if !metadata.is_file() {
+                    continue;
+                }
+                let name = file.file_name().to_string_lossy().into_owned();
+                let fanout = entry.file_name().to_string_lossy().into_owned();
+                let hex = format!("{fanout}{name}");
+                let Ok(oid) = Oid::from_hex(&hex) else {
+                    continue;
+                };
+                partials.push(Partial {
+                    oid,
+                    bytes: metadata.len(),
+                    modified: metadata.modified()?,
+                });
+            }
+        }
+        partials.sort_by_key(|partial| partial.modified);
+        Ok(partials)
+    }
+
+    /// Removes abandoned uploads by age and keeps the rest under the byte and
+    /// count limits. Returns the number removed.
+    pub fn prune_partials(
+        &self,
+        max_age: Duration,
+        max_bytes: u64,
+        max_count: u64,
+    ) -> Result<usize, Error> {
+        let _guard = self.lock.lock().map_err(|_| Error::Poisoned)?;
+        let now = SystemTime::now();
+        let mut partials = self.partials()?;
+        let mut removed = 0;
+        let mut bytes = partials.iter().map(|partial| partial.bytes).sum::<u64>();
+        let mut remaining = Vec::new();
+        for partial in partials.drain(..) {
+            let expired = !max_age.is_zero()
+                && now
+                    .duration_since(partial.modified)
+                    .is_ok_and(|age| age > max_age);
+            if expired {
+                fs::remove_file(self.partial_path(partial.oid))?;
+                bytes = bytes.saturating_sub(partial.bytes);
+                removed += 1;
+            } else {
+                remaining.push(partial);
+            }
+        }
+        let index = 0;
+        while index < remaining.len() {
+            let over_bytes = max_bytes > 0 && bytes > max_bytes;
+            let over_count = max_count > 0 && remaining.len() as u64 > max_count;
+            if !over_bytes && !over_count {
+                break;
+            }
+            let partial = remaining.remove(index);
+            fs::remove_file(self.partial_path(partial.oid))?;
+            bytes = bytes.saturating_sub(partial.bytes);
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
     fn partial_path(&self, oid: Oid) -> PathBuf {
         let hex = oid.to_hex();
         self.root.join("partials").join(&hex[..2]).join(&hex[2..])
@@ -408,6 +499,37 @@ mod tests {
         ));
         assert_eq!(store.partial_offset(oid).expect("offset"), 0);
         assert!(!store.has(oid));
+    }
+
+    #[test]
+    fn partial_pruning_removes_expired_and_excess_uploads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path());
+        let (first, first_bytes) = blob(b"first partial\n");
+        let (second, second_bytes) = blob(b"second partial\n");
+        store
+            .append(first, 0, first_bytes.len() as u64, &first_bytes[..2])
+            .expect("first");
+        store
+            .append(second, 0, second_bytes.len() as u64, &second_bytes[..2])
+            .expect("second");
+        assert_eq!(store.partials().expect("partials").len(), 2);
+
+        assert_eq!(
+            store
+                .prune_partials(Duration::ZERO, 0, 1)
+                .expect("prune count"),
+            1
+        );
+        assert_eq!(store.partials().expect("partials").len(), 1);
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(
+            store
+                .prune_partials(Duration::from_nanos(1), 0, 0)
+                .expect("prune age"),
+            1
+        );
+        assert!(store.partials().expect("partials").is_empty());
     }
 
     #[test]

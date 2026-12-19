@@ -13,12 +13,12 @@ lease or integration semantics.
 Implemented: multiple repositories under one data root, static per-repository
 tokens, TLS and trusted-proxy transport, health and readiness, structured
 request logs, graceful shutdown, URL remotes, token discovery, Docker and
-systemd packaging, and end-to-end push/clone/pull tests.
+systemd packaging, end-to-end push/clone/pull tests, per-repository quotas and
+partial-upload sweeping (#59).
 
-Planned and not yet enforced: per-repository quotas and partial-upload sweeping
-(#59), scheduled GC/repack/backup (#60), Prometheus metrics (#61), and the full
-threat-model review (#62). Sections below marked *planned* describe the intended
-contract, not current behaviour.
+Planned and not yet enforced: scheduled GC/repack/backup (#60), Prometheus
+metrics (#61), and the full threat-model review (#62). Sections below marked
+*planned* describe the intended contract, not current behaviour.
 
 ## Data layout
 
@@ -61,8 +61,8 @@ public_url = "https://etymon.example.com"
 trusted_proxies = ["127.0.0.1/32", "10.0.0.0/8"]
 log_format = "json" # or "text"
 
-[quotas]                 # reserved for #59; currently not enforced
-max_repo_bytes = 0
+[quotas]
+max_repo_bytes = 0          # 0 is unlimited
 max_repo_objects = 0
 partial_max_age_seconds = 3600
 partial_max_bytes = 0
@@ -120,7 +120,7 @@ The object and refs routes keep the exact CAS semantics in `docs/CAS.md`:
 | `422` | object bytes are not canonical |
 | `429` | rate limit exceeded (planned, #59) |
 | `503` | readiness check failed |
-| `507` | repository quota exceeded (planned, #59) |
+| `507` | repository or partial-upload quota exceeded |
 
 Errors have a short plain-text body and `Cache-Control: no-store`. They never
 include a token or a token hash.
@@ -149,6 +149,20 @@ file is read at startup; restart the server after changing it.
 
 `etymon-server token create --repo demo --name agent-a --scope read` prints a
 new token once and appends its hash to the file.
+
+## Quotas and partial uploads
+
+A write that would exceed `max_repo_bytes` or `max_repo_objects` is refused with
+`507` before the object is stored. The byte check uses the declared object size
+and the store's durable counter; the object check reads the current object
+count. A chunked upload is checked against the final total in `Content-Range` or
+`X-Total`.
+
+`partial_max_bytes` and `partial_max_count` bound interrupted uploads per
+repository. The server prunes abandoned partials every 60 seconds: it removes
+anything older than `partial_max_age_seconds`, then the oldest uploads until the
+byte and count limits hold. `0` disables that limit. Pruning runs only for
+repositories the process has opened.
 
 ## Health, readiness and metrics
 

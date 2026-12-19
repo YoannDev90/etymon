@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 use etymon_auth::Principal;
 use etymon_cas::Store;
-use etymon_cas::http::{self, RequestHead};
+use etymon_cas::http::{self, Method, RequestHead};
 use etymon_repo::Repo;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::auth::{AuthError, StaticTokens};
-use crate::config::LogFormat;
+use crate::config::{LogFormat, QuotaSection};
 use crate::logging::{self, Event};
 use crate::route::{self, RepositoryName, Route, RouteError};
 
@@ -65,6 +65,8 @@ pub struct Options {
     pub trusted_proxies: Vec<String>,
     /// Request-log rendering.
     pub log_format: LogFormat,
+    /// Per-repository and partial-upload quotas.
+    pub quotas: QuotaSection,
 }
 
 /// The open stores under one data root.
@@ -139,6 +141,31 @@ impl Repositories {
         let probe = self.root.join(".ready");
         std::fs::write(&probe, b"ok").is_ok() && std::fs::remove_file(&probe).is_ok()
     }
+
+    /// Prunes abandoned partial uploads in every open store.
+    pub fn prune_partials(&self, quotas: &QuotaSection) -> usize {
+        if quotas.partial_max_age_seconds == 0
+            && quotas.partial_max_bytes == 0
+            && quotas.partial_max_count == 0
+        {
+            return 0;
+        }
+        let Ok(stores) = self.stores.read() else {
+            return 0;
+        };
+        stores
+            .values()
+            .map(|store| {
+                store
+                    .prune_partials(
+                        Duration::from_secs(quotas.partial_max_age_seconds),
+                        quotas.partial_max_bytes,
+                        quotas.partial_max_count,
+                    )
+                    .unwrap_or(0)
+            })
+            .sum()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -194,6 +221,7 @@ struct Runtime {
     trusted: Vec<Cidr>,
     tls: Option<Arc<ServerConfig>>,
     log_format: LogFormat,
+    quotas: QuotaSection,
 }
 
 /// An HTTP server for several repositories.
@@ -294,9 +322,15 @@ impl Server {
             trusted,
             tls,
             log_format: options.log_format,
+            quotas: options.quotas,
         });
         let handle = thread::spawn(move || {
+            let mut last_sweep = Instant::now();
             while !flag.load(Ordering::Relaxed) {
+                if last_sweep.elapsed() >= Duration::from_secs(60) {
+                    let _ = runtime.repositories.prune_partials(&runtime.quotas);
+                    last_sweep = Instant::now();
+                }
                 match listener.accept() {
                     Ok((stream, peer)) => {
                         if flag.load(Ordering::Relaxed) {
@@ -435,13 +469,18 @@ fn handle_connection<S: Read + Write>(
                     principal_label = principal.map(|principal| principal.id().to_string());
                     match runtime.repositories.get(&repo) {
                         Ok(store) => {
-                            let inner = RequestHead {
-                                target: format!("/objects/{oid}"),
-                                ..head.clone()
-                            };
-                            match http::route_request(&store, &inner, &mut reader) {
-                                Ok(reply) => reply,
-                                Err(error) => http::error_reply_for(&error),
+                            if let Some(reply) = enforce_quota(&store, &head, &oid, &runtime.quotas)
+                            {
+                                reply
+                            } else {
+                                let inner = RequestHead {
+                                    target: format!("/objects/{oid}"),
+                                    ..head.clone()
+                                };
+                                match http::route_request(&store, &inner, &mut reader) {
+                                    Ok(reply) => reply,
+                                    Err(error) => http::error_reply_for(&error),
+                                }
                             }
                         }
                         Err(Error::UnknownRepository) => error_reply(404, "unknown repository"),
@@ -473,6 +512,80 @@ fn handle_connection<S: Read + Write>(
         },
     );
     Ok(result?)
+}
+
+fn enforce_quota(
+    store: &Store,
+    head: &RequestHead,
+    oid: &str,
+    quotas: &QuotaSection,
+) -> Option<http::Reply> {
+    if !matches!(head.method, Method::Put | Method::Patch | Method::Post) {
+        return None;
+    }
+    let Ok(oid) = etymon_core::oid::Oid::from_hex(oid) else {
+        return None;
+    };
+    let exists = store.has(oid);
+    let declared = declared_size(head);
+    if quotas.max_repo_bytes > 0 && !exists {
+        let stored = match store.objects().stored_bytes() {
+            Ok(stored) => stored,
+            Err(error) => return Some(error_reply(500, &error.to_string())),
+        };
+        if stored.saturating_add(declared.unwrap_or(0)) > quotas.max_repo_bytes {
+            return Some(error_reply(507, "repository byte quota exceeded"));
+        }
+    }
+    if quotas.max_repo_objects > 0 && !exists && matches!(head.method, Method::Put | Method::Post) {
+        let count = match store.objects().oids() {
+            Ok(oids) => oids.len() as u64,
+            Err(error) => return Some(error_reply(500, &error.to_string())),
+        };
+        if count >= quotas.max_repo_objects {
+            return Some(error_reply(507, "repository object quota exceeded"));
+        }
+    }
+    if quotas.partial_max_bytes > 0 || quotas.partial_max_count > 0 {
+        let partials = match store.partials() {
+            Ok(partials) => partials,
+            Err(error) => return Some(error_reply(500, &error.to_string())),
+        };
+        let current = partials
+            .iter()
+            .find(|partial| partial.oid == oid)
+            .map_or(0, |partial| partial.bytes);
+        let chunk = head.content_length.unwrap_or(0);
+        let count = partials.len() as u64 + if current == 0 && chunk > 0 { 1 } else { 0 };
+        let bytes = partials
+            .iter()
+            .map(|partial| partial.bytes)
+            .sum::<u64>()
+            .saturating_sub(current)
+            .saturating_add(current)
+            .saturating_add(chunk);
+        if quotas.partial_max_count > 0 && count > quotas.partial_max_count {
+            return Some(error_reply(507, "partial upload count quota exceeded"));
+        }
+        if quotas.partial_max_bytes > 0 && bytes > quotas.partial_max_bytes {
+            return Some(error_reply(507, "partial upload byte quota exceeded"));
+        }
+    }
+    None
+}
+
+fn declared_size(head: &RequestHead) -> Option<u64> {
+    if let Some(total) = head.header("x-total").and_then(|value| value.parse().ok()) {
+        return Some(total);
+    }
+    if let Some(total) = head
+        .header("content-range")
+        .and_then(|value| value.rsplit_once('/'))
+        .and_then(|(_, total)| total.parse().ok())
+    {
+        return Some(total);
+    }
+    head.content_length
 }
 
 fn route_labels(route: &Result<Route, RouteError>) -> (Option<String>, &'static str) {
@@ -727,6 +840,48 @@ mod tests {
         let server = Server::bind(repos, "127.0.0.1:0").expect("server");
         assert_eq!(request(server.addr(), "GET", "/healthz", &[]).0, 200);
         assert_eq!(request(server.addr(), "GET", "/readyz", &[]).0, 200);
+    }
+
+    #[test]
+    fn object_quotas_are_enforced_before_the_write() {
+        let data = tempfile::tempdir().expect("data");
+        let repos = Repositories::new(data.path());
+        let one = RepositoryName::parse("one").expect("one");
+        repos.create(&one).expect("one");
+        let server = Server::bind_with_options(
+            repos,
+            "127.0.0.1:0",
+            Options {
+                quotas: crate::config::QuotaSection {
+                    max_repo_objects: 1,
+                    ..crate::config::QuotaSection::default()
+                },
+                ..Options::default()
+            },
+        )
+        .expect("server");
+        let first = etymon_core::hash::hash_payload(ObjectType::Blob, b"first");
+        let second = etymon_core::hash::hash_payload(ObjectType::Blob, b"second");
+        assert_eq!(
+            request(
+                server.addr(),
+                "PUT",
+                &format!("/v1/repos/one/objects/{first}"),
+                &encode_object(ObjectType::Blob, b"first")
+            )
+            .0,
+            201
+        );
+        assert_eq!(
+            request(
+                server.addr(),
+                "PUT",
+                &format!("/v1/repos/one/objects/{second}"),
+                &encode_object(ObjectType::Blob, b"second")
+            )
+            .0,
+            507
+        );
     }
 
     #[test]

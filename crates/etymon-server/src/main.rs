@@ -93,6 +93,7 @@ fn main() -> Result<()> {
                     tls_key: config.server.tls_key.clone(),
                     trusted_proxies: config.server.trusted_proxies.clone(),
                     log_format: config.server.log_format,
+                    quotas: config.quotas.clone(),
                 },
             )
             .with_context(|| format!("listen on {}", config.server.listen))?;
