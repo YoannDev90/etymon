@@ -20,7 +20,8 @@ use etymon_refs::Head;
 use etymon_repo::{Repo, materialize_fresh};
 use etymon_storage::atomic_write;
 
-use crate::{actor, cas, discover, now_seconds, remote};
+use crate::remote_url::RemoteAddress;
+use crate::{actor, cas, credentials, discover, now_seconds, remote};
 
 const REMOTES_HEADER: &str = "etymon-remotes 1";
 
@@ -625,6 +626,35 @@ pub fn remote_add(name: &str, address: &str) -> Result<()> {
     }
     write_remote(&repo, name, address)?;
     println!("added {name} {address}");
+    Ok(())
+}
+
+/// Stores a token for a configured remote.
+pub fn remote_login(name: &str, token_file: Option<&Path>) -> Result<()> {
+    let repo = discover()?;
+    let address = read_remote(&repo, name)?.ok_or_else(|| anyhow!("no remote {name}"))?;
+    let remote = RemoteAddress::parse(&address)?;
+    let token = match token_file {
+        Some(path) => credentials::read_token_file(path)?,
+        None => match std::env::var("ETYMON_TOKEN") {
+            Ok(token) if !token.trim().is_empty() => token.trim().to_string(),
+            _ => credentials::token_from_stdin()?,
+        },
+    };
+    credentials::set(&repo, &remote.to_string(), &token)?;
+    println!("stored a token for {name}");
+    Ok(())
+}
+
+/// Removes a stored token for a configured remote.
+pub fn remote_logout(name: &str) -> Result<()> {
+    let repo = discover()?;
+    let address = read_remote(&repo, name)?.ok_or_else(|| anyhow!("no remote {name}"))?;
+    let remote = RemoteAddress::parse(&address)?;
+    if !credentials::remove(&repo, &remote.to_string())? {
+        bail!("no stored token for {name}");
+    }
+    println!("removed the token for {name}");
     Ok(())
 }
 

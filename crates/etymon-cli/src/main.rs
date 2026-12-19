@@ -5,6 +5,7 @@ mod backup;
 mod bisect;
 mod cas;
 mod config;
+mod credentials;
 mod diff;
 mod fsck;
 mod gc;
@@ -676,7 +677,7 @@ enum Command {
     },
     /// Clone a remote repository into an empty directory.
     Clone {
-        /// Remote object-plane address, as host:port.
+        /// Remote address, as host:port or https://host/path.
         server: String,
         /// Directory to create.
         directory: PathBuf,
@@ -1325,6 +1326,10 @@ fn run_json(command: Command) -> Result<()> {
         ),
         Command::Remote { action } => match action {
             RemoteAction::Add { name, address } => sync::remote_add(&name, &address),
+            RemoteAction::Login { name, token_file } => {
+                sync::remote_login(&name, token_file.as_deref())
+            }
+            RemoteAction::Logout { name } => sync::remote_logout(&name),
             RemoteAction::List => sync::remote_list(true),
             RemoteAction::SetUrl { name, address } => sync::remote_set_url(&name, &address),
             RemoteAction::Remove { name } => sync::remote_remove(&name),
@@ -1652,6 +1657,10 @@ fn run_human(command: Command) -> Result<()> {
         Command::CheckIgnore { quiet, paths } => plumbing::check_ignore(quiet, &paths, false),
         Command::Remote { action } => match action {
             RemoteAction::Add { name, address } => sync::remote_add(&name, &address),
+            RemoteAction::Login { name, token_file } => {
+                sync::remote_login(&name, token_file.as_deref())
+            }
+            RemoteAction::Logout { name } => sync::remote_logout(&name),
             RemoteAction::List => sync::remote_list(false),
             RemoteAction::SetUrl { name, address } => sync::remote_set_url(&name, &address),
             RemoteAction::Remove { name } => sync::remote_remove(&name),
@@ -2139,8 +2148,21 @@ enum RemoteAction {
     Add {
         /// Remote name.
         name: String,
-        /// Remote address, as host:port.
+        /// Remote address, as host:port or https://host/path.
         address: String,
+    },
+    /// Store a token for a remote.
+    Login {
+        /// Remote name.
+        name: String,
+        /// Read the token from a private file instead of stdin.
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+    },
+    /// Remove a stored token.
+    Logout {
+        /// Remote name.
+        name: String,
     },
     /// List remotes.
     List,

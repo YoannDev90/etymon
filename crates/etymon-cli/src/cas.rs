@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use etymon_auth::Authority;
 use etymon_cas::{Client, Server, Store};
 
+use crate::credentials;
 use crate::remote_url::{RemoteAddress, Scheme};
 use crate::{CasAction, discover, parse_oid};
 
@@ -120,9 +121,9 @@ pub(crate) fn remote_client(
             }
         },
     };
-    if let Ok(token) = std::env::var("ETYMON_TOKEN") {
+    if let Some(token) = credentials::resolve(&remote)? {
         if !client.uses_tls() {
-            anyhow::bail!("ETYMON_TOKEN requires TLS; tokens are never sent in plaintext");
+            anyhow::bail!("a token requires TLS; tokens are never sent in plaintext");
         }
         client = client.with_token(token);
     }
