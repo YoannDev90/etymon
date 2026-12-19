@@ -113,9 +113,10 @@ should not discover their collision after the fact.
 
 ### Partition, clock skew and leader change
 
-The single-daemon v1 has no quorum, so a partition is simply a client that cannot
-reach the daemon. The rules below are the contract the replicated log (#6) must
-preserve; they are not a second implementation.
+A single-node deployment has no quorum, so a partition is simply a client that
+cannot reach the daemon. With `ETYMON_RAFT_PEERS`, the cluster has a quorum and
+the leader epoch follows the term. The rules below hold in both cases and are
+the contract the replicated log preserves.
 
 - A client that loses the connection treats the lease as unproven. It retries
   with exponential backoff from 50 ms to 5 s, re-acquires instead of renewing

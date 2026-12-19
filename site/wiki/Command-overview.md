@@ -31,6 +31,37 @@ some commands implement it; those emit the versioned envelope described in
 | `reflog` | Show how a ref moved |
 | `integrate` | Merge another branch into the current one |
 | `approve` | Mark a branch ready, or take the mark back |
+| `config` | Read or write configuration |
+| `rev-parse` | Resolve a revision to an object id |
+| `ls-files` | List the paths in a tree |
+| `for-each-ref` | List refs |
+| `update-ref` | Move a ref |
+| `symbolic-ref` | Read or write HEAD |
+| `add` | Stage paths |
+| `rm` | Remove tracked paths |
+| `mv` | Rename a file and stage both sides |
+| `remote` | Manage remotes |
+| `stash` | Save and restore worktree changes |
+| `switch` | Switch to a branch in place |
+| `bisect` | Find the first bad commit by bisection |
+| `merge` | Merge a branch into the current one |
+| `cherry-pick` | Apply one commit on top of HEAD |
+| `revert` | Create a commit that undoes one commit |
+| `rebase` | Replay the current branch onto another revision |
+| `reset` | Move HEAD or the current branch |
+| `restore` | Restore paths from the stage or a revision |
+| `diff` | Show changes between revisions or against the worktree |
+| `show` | Show a commit and its patch |
+| `grep` | Search the worktree or a revision |
+| `ignore` | Inspect or write the ignore file |
+| `check-ignore` | Report paths matched by `.etyignore` |
+| `hook` | List or run repository hooks |
+| `raft` | Inspect or change the Raft cluster |
+| `index` | Inspect, verify, publish or fetch portable artifacts |
+| `audit` | Sign a checkpoint, or verify the signed audit trail |
+| `history` | List the commits that changed a symbol |
+| `blame` | Attribute every symbol of a file to its last change |
+| `affected-tests` | List the test files a change reaches |
 | `status` | Show what changed in this workspace |
 | `symbols` | List the symbols a source file declares |
 | `map` | Export modules, files, symbols and calls |
@@ -41,7 +72,7 @@ some commands implement it; those emit the versioned envelope described in
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
 | `backup` | Back up durable state into a verified directory |
-| `restore` | Restore a verified backup |
+| `restore-backup` | Restore a verified backup |
 | `gc` | Remove unreachable objects |
 | `dictionary` | Inspect, train, apply or prune the zstd dictionary |
 | `repack` | Recompress every object |
@@ -411,13 +442,13 @@ etymon commit-tree <tree> -p <parent> -m "Message"
 
 Creates a commit from a tree. `-p` may repeat.
 
-### `etymon backup` and `etymon restore`
+### `etymon backup` and `etymon restore-backup`
 
 ```sh
 etymon backup /backups/repo
 etymon backup --stop-daemon /backups/repo
-etymon restore /backups/repo /restored
-etymon restore /backups/repo /restored --no-verify
+etymon restore-backup /backups/repo /restored
+etymon restore-backup /backups/repo /restored --no-verify
 ```
 
 See [Backup, restore and verify](Backup-restore-and-verify).
@@ -464,6 +495,7 @@ Trains, applies or prunes the zstd dictionary used for compression.
 etymon git import ../source
 etymon git import ../source --lfs
 etymon git import ../source --lfs --strict
+etymon git import ../source --fetch-submodules
 etymon git export ../exported
 etymon git export ../exported --pack
 etymon git import ../source --json

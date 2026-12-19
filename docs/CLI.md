@@ -10,7 +10,7 @@ The implementation is split by concern:
 | file | commands |
 | --- | --- |
 | `crates/etymon-repo/src/ignore.rs` | `.etyignore` parsing and matching |
-| `crates/etymon-cli/src/ignore_cmd.rs` | `ignore init`, `add`, `detect`, `list` |
+| `crates/etymon-cli/src/ignore_cmd.rs` | `ignore init`, `add`, `detect`, `list`, `import` |
 | `crates/etymon-cli/templates/gitignore` | github/gitignore submodule (CC0-1.0) |
 | `crates/etymon-cli/src/config.rs` | `config`, identity, editor, aliases, color |
 | `crates/etymon-cli/src/plumbing.rs` | `rev-parse`, `ls-files`, `for-each-ref`, `update-ref`, `symbolic-ref`, `check-ignore` |

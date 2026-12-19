@@ -58,10 +58,10 @@ etymon status
 etymon commit -m "Add login entry point"
 ```
 
-If the branch moved while you were editing, the workspace refuses to commit. The
-base it recorded is no longer the tip, and folding onto the new tip would
-overwrite someone else's work. The fix is to read the new tip and rebase your
-change, not to force the commit.
+If the branch moved while you were editing, the workspace rebases its overlay
+onto the current tip through a tree merge. Disjoint changes settle and the
+worktree is synced to the merged tree; a real conflict writes nothing and names
+the paths.
 
 ## Review before integrating
 

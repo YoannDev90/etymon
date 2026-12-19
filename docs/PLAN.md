@@ -138,7 +138,7 @@ The foundation: deterministic, memory-safe, and boring.
   it is the only undo you will have.
 - **Stat cache.** A per-workspace record of size, mtime and inode for every
   materialised file, including the "racily clean" case where a file's mtime
-  matches the snapshot's. There is no staging area; without the stat cache,
+  matches the snapshot's. The stage is a separate file; without the stat cache,
   `status` would rehash the whole worktree on every run.
 - **Atomic writes.** Temp file, `fsync`, atomic `rename`, directory `fsync`, and a
   lockfile with stale-lock recovery. On Windows, an equivalent replace primitive.
@@ -200,10 +200,11 @@ the consensus path:
   locally, and it makes partitions uneventful.
 - **Epoch-based collection.** An object is deleted only when it is unreachable
   from every active epoch.
-- **Two planes.** gRPC carries control: sessions, leases, appends, watches and
-  queries. Plain HTTP carries objects: `GET`, `HEAD` and `PUT` on `/objects/{oid}`,
-  with `Range` for resumption and an `ETag` that is the object ID. The wire is never
-  the log: entries are decoded and re-encoded canonically before appending.
+- **Two planes.** A length-prefixed framed protocol carries control: sessions,
+  leases, appends, watches and queries. Plain HTTP carries objects: `GET`, `HEAD`,
+  `PUT`, `PATCH` and `POST` on `/objects/{oid}`, with `Range` for resumption and
+  an `ETag` that is the object ID. The wire is never the log: entries are decoded
+  and re-encoded canonically before appending.
 - **Authentication.** Local agents are identified by the Unix socket peer
   credentials: the kernel already authenticated the process, so no secret is
   involved. Remote agents use a short-lived bearer token over TLS. Every log
@@ -214,9 +215,9 @@ the consensus path:
   clients; they can never install code that runs on behalf of another agent.
 - **Failure model, written and tested.** Agent death, node death, partition, clock
   skew.
-- **Deployment.** The log is replicated from day one but runs as a single-node
-  cluster first: same code path, cost of one local binary. Three or five nodes is
-  configuration, not a rewrite.
+- **Deployment.** The log is replicated from day one; a single node is the
+  default and costs one local binary. Three or five nodes, TCP peers and dynamic
+  membership are configuration, not a rewrite.
 
 *Exit criteria:* zero stale writes under a chaos test that pauses a node,
 partitions the cluster and kills agents mid-lease; leader failover under two
@@ -247,9 +248,10 @@ wraps the launch with
 `timeout` and `prlimit` when asked. Sandbox availability is a deployment property,
 not a silent fallback.
 
-- **No staging area.** The overlay is what will be committed. What Git's index did
-  splits three ways: the overlay says what is staged, a per-workspace stat cache
-  keeps `status` cheap, and conflicts become objects attached to the change.
+- **No Git index.** A workspace overlay is what will be committed; the CLI stage
+  is a separate local file for checkout commits. What Git's index did splits
+  three ways: the overlay says what changed, a per-workspace stat cache keeps
+  `status` cheap, and conflicts become objects attached to the change.
 - **Stat cache.** Each workspace keeps a `stats` file next to its overlay, and the
   repository keeps `.etymon/index` for its own working directory: path, blob, mode,
   size, mtime in seconds and nanoseconds, inode. A scan stats every file and reads
@@ -369,8 +371,8 @@ large real repository, and anything that does not pay for itself is removed.
 
 ### Phase 5 — Semantic layer, structural tracking, and diff/merge
 
-This is the part that makes Etymon different, and the part most likely to consume
-the project. It is deliberately late.
+This is the part that makes Etymon different. It is implemented; the bullets
+below describe the design that landed.
 
 - **`SemanticExtractor` trait.** `extract(path, content) -> Result<Document, Error>`,
   registered by file type or content sniffing. Results are cached under
@@ -421,7 +423,7 @@ migration path, and the way a human can review work with existing tools.
 
 - **Import.** Implemented for loose objects, pack index v1/v2, PACK v2/v3 with
   `ofs` and `ref` deltas, `packed-refs` and symbolic refs, translated into Etymon
-  objects. The Git index is not imported: Etymon has no staging area.
+  objects. The Git index is not imported; Etymon's stage is its own file.
 - **Export.** Implemented into a new or empty Git repository, as loose objects by
   default or as a PACK v2 file and its index with `--pack`; Etymon history is
   rebuilt with the repository's recorded SHA-1 or SHA-256 object identifiers and
@@ -483,17 +485,17 @@ property tests over the decoders and a `cargo-fuzz` target. The exit criteria ar
 covered by a deep-history `fsck` test and by `benches/status.sh`: on 5000 files
 over 100 directories, warm `status` is 46.7 ms and a cold scan is 125.0 ms.
 
-Phase 2 is partly present in the local daemon: one writer, watches, the index
-hand-off, fenced leases and advisory path claims in `etymon-lease`, the framed
-request/response protocol in `etymon-transport`, and mark-and-sweep collection in
-`etymon-gc` are implemented. `etymon gc` exposes collection with the root policy
+Phase 2 is implemented in the local daemon and its Raft cluster: one writer,
+watches, the index hand-off, fenced leases and advisory path claims in
+`etymon-lease`, the framed request/response protocol in `etymon-transport`, and
+mark-and-sweep collection in `etymon-gc`. `etymon gc` exposes collection with the root policy
 in `docs/GC.md`. Leases and claims are reachable from the CLI, and
 `etymon-client` backs `etymon commit --offline` and `etymon sync`: the queue is
 durable, replay is idempotent, and a stale ref precondition leaves the entry in
 the queue. `etymon-cas` serves the object plane over HTTP with verified,
 resumable puts and range fetches. Daemon authorization is implemented. The log
-now runs through an embedded OpenRaft single-node cluster, and an in-memory
-three-node test covers election, replication, follower forwarding and restart.
+now runs through an embedded OpenRaft cluster (single-node by default), and
+tests cover election, replication, follower forwarding and restart.
 Snapshots and compaction are implemented: the log writes a durable snapshot,
 retains the tail and truncates only after the snapshot is durable; the daemon
 builds the same snapshot through Raft and `etymon snapshot` triggers it.
@@ -515,9 +517,11 @@ the build and the cached query against a fresh object walk; the crossover is the
 second query. Format 3 stores large objects in a zstd envelope, may chunk blobs of 1 MiB or
 more, and may use a versioned dictionary; `benches/compress.sh`,
 `benches/chunk.sh` and `benches/repack.sh` measure the representation, the chunk
-reuse and the recompression. Phase 5 remains as described below; a small
-hand-labelled move/rename corpus now reports precision, recall and exact
-classification, with the method and limits in `docs/BENCHMARKS.md`. Phase 6 has its first slice implemented:
+reuse and the recompression. Phase 5 is implemented: the semantic extractor,
+the per-blob cache, symbol and signature fingerprints, call and test graphs,
+noise detection, structural conflicts and the review screen are all in use; a
+small hand-labelled move/rename corpus reports precision, recall and exact
+classification, with the method and limits in `docs/BENCHMARKS.md`. Phase 6 is implemented for local repositories:
 `etymon git import` and `etymon git export` handle loose and packed SHA-1 and SHA-256
 objects, pack index v1/v2, `OFS_DELTA`/`REF_DELTA` chains, refs, `HEAD`,
 annotated tags, merge commits and gitlinks, with an explicit fidelity report.
@@ -569,7 +573,8 @@ Phase 1 exit criteria.
   `304` without a body. Writes, missing objects and authorization failures are
   `no-store`. Certificates are loaded at startup; replace the files and restart
   to reload them in v1.
-- **Wire protocol.** gRPC for control; plain HTTP, content-addressed, for objects.
+- **Wire protocol.** Length-prefixed frames for control; plain HTTP,
+  content-addressed, for objects.
 - **Change identity.** A 128-bit UUIDv7 generated client-side and stored in the
   log, never inside commit bytes, so a commit stays a pure function of its content
   and re-importing a repository deduplicates.
@@ -579,20 +584,23 @@ Phase 1 exit criteria.
   per scope. A fetched artifact is untrusted input: decoders are fuzzed and an
   artifact is verified against the object ID it declares. Portable index
   manifests can be signed with Ed25519 (`index keygen`, `publish --sign-key`,
-  `fetch --verify-key`); release archives and packages are Sigstore-signed. The
-  operation log is still not signed.
+  `fetch --verify-key`); release archives and packages are Sigstore-signed. Log
+  entries are chained, and signed audit checkpoints bind the state hash to an
+  operator key; per-entry signatures remain a future option.
 
-The full backlog of undecided questions, including the ones blocking the first
-commit, lives in [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
+The full backlog of undecided questions lives in
+[OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 
 ## Backup
 
-`etymon backup` and `etymon restore-backup` cover one repository's durable state, not a
-collection: the header, `HEAD`, the ready list, the Git sidecar, objects,
-dictionaries, the log and the offline outbox. A BLAKE3 manifest names every file
-with its length and digest; restore verifies the manifest and every file before
-it creates `.etymon`, and `etymon fsck` is the post-restore check. Workspaces,
-caches, sockets and locks are excluded. See `docs/BACKUP.md`.
+`etymon backup` and `etymon restore-backup` cover one repository's durable state,
+including checked-out submodule child repositories: the header, `HEAD`, the ready
+list, the Git sidecar, objects, dictionaries, the log, the offline outbox and
+`.etymon/submodules`. A BLAKE3 manifest names every file with its length and
+digest; restore verifies the manifest and every file before it creates `.etymon`,
+and runs `etymon fsck` on the restored parent. Run `etymon fsck --recursive`
+there when child repositories need the same check. Workspaces, caches, sockets
+and locks are excluded. See `docs/BACKUP.md`.
 
 ## Control-plane decisions
 - One operation log per repository: a branch is a ref, not a shard, so every
@@ -605,8 +613,9 @@ caches, sockets and locks are excluded. See `docs/BACKUP.md`.
   explicit subset; local uid holds all. There is no wildcard or per-path scope.
 - Audit is the operation log: every durable mutation records id, actor, time,
   sequence and operations. Reads and leases are not recorded, retention is
-  unbounded until snapshot compaction, and tamper evidence is `fsck` plus content
-  hashes, not signatures.
+  unbounded until snapshot compaction, and `fsck` verifies the entry chain.
+  Signed audit checkpoints add tamper evidence that a writer cannot rebuild
+  without the operator key; per-entry signatures remain open.
 
 ## P1 decisions
 - A workspace pins its base commit; a branch may move, and a commit rebases the
@@ -636,8 +645,8 @@ caches, sockets and locks are excluded. See `docs/BACKUP.md`.
 
 - Git wire-protocol compatibility. Object-level import and export are supported
   through a dedicated bridge, but Etymon does not speak Git's protocol.
-- A graphical interface. The project ships a command-line tool and a daemon; the
-  review TUI comes later.
+- A general-purpose graphical interface. The project ships a command-line tool,
+  a daemon and the terminal review screen; a full GUI is not planned.
 - Semantic three-way merge.
 - Compiler-grade resolution for every language. The tree-sitter layer is
   syntactic; certain edges come from same-file symbols, imports and repository
@@ -645,4 +654,4 @@ caches, sockets and locks are excluded. See `docs/BACKUP.md`.
 
 ## License
 
-Released into the public domain under the [Unlicense](LICENSE).
+Released into the public domain under the [Unlicense](../LICENSE).

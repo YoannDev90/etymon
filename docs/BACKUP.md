@@ -20,9 +20,9 @@ etymon restore-backup [--no-verify] <directory> <target>
 `backup` refuses a non-empty target and takes the collection guard shared, so a
 concurrent `etymon gc` cannot remove an object while it is copied. It copies each
 file through a BLAKE3 hasher and writes `manifest` last. The order is references,
-outbox, log, objects, dictionaries, so a live writer can add entries the backup
-does not see but cannot make a copied entry name a missing object. A live backup
-is a valid prefix, not a snapshot of one instant; `--stop-daemon` stops the local
+outbox, log, objects, dictionaries, then child repositories, so a live writer can
+add entries the backup does not see but cannot make a copied entry name a missing
+object. A live backup is a valid prefix, not a snapshot of one instant; `--stop-daemon` stops the local
 daemon first, which gives a strict point-in-time backup. The daemon stays stopped;
 start it again when the backup is done.
 
@@ -37,14 +37,16 @@ digest: <BLAKE3 of the body>
 ...
 ```
 
-`restore` verifies the manifest digest, every file digest and length, the entry
-count and the byte count before it creates `.etymon`; a tampered backup fails
+`restore-backup` verifies the manifest digest, every file digest and length, the
+entry count and the byte count before it creates `.etymon`; a tampered backup fails
 without leaving a restored repository. Restore into an existing directory only
 when its `.etymon` is absent or empty.
 
-`restore` runs `fsck` after the files are in place and reports `fsck clean`. Use
-`--no-verify` only when the caller will verify later; a failed fsck is reported as
-a failed restore, though the restored `.etymon` is kept for inspection.
+`restore-backup` runs `fsck` on the restored parent after the files are in place
+and reports `fsck clean`. Run `etymon fsck --recursive` in the restored repository
+when the child repositories need the same check. Use `--no-verify` only when the
+caller will verify later; a failed fsck is reported as a failed restore, though
+the restored `.etymon` is kept for inspection.
 
 The `store-bytes` counter and its lock are caches, not durable state: they are
 not in the backup and are rebuilt on the next write when absent.

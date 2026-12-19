@@ -2,13 +2,16 @@
 
 > Generated from the [etymon documentation](https://YoannDev90.github.io/etymon/). Edit the source page, not this copy.
 
-A backup is a verified copy of the durable state of one repository:
+A backup is a verified copy of the durable state of one repository, including
+its checked-out submodule child repositories:
 
 - `repo`, `HEAD`, `ready` and the Git bridge sidecar;
-- `objects/`, `dicts/`, `log/` and `outbox/`.
+- `objects/`, `dicts/`, `log/` and `outbox/`;
+- `.etymon/submodules`, one child repository per checked-out submodule.
 
 Workspaces, caches, sockets and lock files are excluded: they are rebuildable,
-process-local or transient. The backup holds one repository, not a collection.
+process-local or transient. The backup holds one repository tree, not a
+collection of unrelated repositories.
 
 ## Back up
 
@@ -21,9 +24,9 @@ etymon backup --stop-daemon /backups/etymon-point-in-time
 concurrent `etymon gc` cannot remove an object while it is copied. Each file goes
 through a BLAKE3 hasher and the `manifest` is written last.
 
-The order is references, outbox, log, objects, dictionaries. A live writer can add
-entries the backup does not see, but cannot make a copied entry name a missing
-object. A live backup is therefore a valid prefix, not a snapshot of one instant.
+The order is references, outbox, log, objects, dictionaries, then child
+repositories. A live writer can add entries the backup does not see, but cannot
+make a copied entry name a missing object. A live backup is therefore a valid prefix, not a snapshot of one instant.
 
 `--stop-daemon` stops the local daemon first, which gives a strict point-in-time
 backup. The daemon stays stopped; start it again when the backup is done.
@@ -48,16 +51,18 @@ every file digest and length, the entry count and the byte count.
 
 ```sh
 mkdir /restored
-etymon restore /backups/etymon-2026-12-05 /restored
+etymon restore-backup /backups/etymon-2026-12-05 /restored
 ```
 
 The target's `.etymon` must be absent or empty. Restore verifies everything before
 it creates `.etymon`; a tampered backup fails without leaving a restored
 repository.
 
-After the files are in place, restore runs `fsck` and reports `fsck clean`. Use
-`--no-verify` only when the caller will verify later; a failed fsck is reported as
-a failed restore, though the restored `.etymon` is kept for inspection.
+After the files are in place, restore runs `fsck` on the restored parent and
+reports `fsck clean`. Run `etymon fsck --recursive` when child repositories need
+the same check. Use `--no-verify` only when the caller will verify later; a failed
+fsck is reported as a failed restore, though the restored `.etymon` is kept for
+inspection.
 
 ## What is not in the backup
 
@@ -78,7 +83,7 @@ etymon backup --stop-daemon /backups/etymon-$(date +%F)
 
 # Verify the copy in a scratch directory
 rm -rf /tmp/etymon-restore
-etymon restore /backups/etymon-$(date +%F) /tmp/etymon-restore
+etymon restore-backup /backups/etymon-$(date +%F) /tmp/etymon-restore
 cd /tmp/etymon-restore
 etymon fsck
 ```
@@ -96,7 +101,7 @@ where "the state at this instant" is the requirement.
 
 ## Failure modes
 
-**The target is not empty.** `backup` and `restore` refuse rather than merge.
+**The target is not empty.** `backup` and `restore-backup` refuse rather than merge.
 
 **The manifest does not verify.** The backup is corrupt or was modified. Restore
 creates nothing.

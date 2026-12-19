@@ -451,8 +451,9 @@ The format makes these v3 scope choices:
 - Tree entries sort by unsigned byte order, not by Git's trailing-slash rule.
 - Tree entry names are raw bytes; header text is UTF-8.
 - Regular files, executables, symlinks, gitlinks and subtrees are encoded.
-  Gitlinks are preserved but not materialised. Empty directories are not
-  represented. Submodules are not supported.
+  Gitlinks are preserved but not materialised as a worktree. Empty directories
+  are not represented. Etymon's own tree has no submodule object; the Git bridge
+  imports a checked-out submodule into a child Etymon repository.
 - One logical object holds one whole payload, up to 1 GiB. Format 3 chunks large
   blobs for storage, but the object identity and the tree entry still name the
   whole payload; no object is offloaded to external storage. The object plane
@@ -471,8 +472,7 @@ The format makes these v3 scope choices:
 - The FastCDC window is part of the format: 64 KiB minimum, 256 KiB target and
   1 MiB maximum. A different window moves chunk boundaries and therefore needs a
   new major format version.
-- The snapshot format is not part of the object format; it is defined by the
-  snapshot work tracked separately.
+- The snapshot format is not part of the object format; section 13 defines it.
 
 ## 13. State snapshots
 

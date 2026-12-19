@@ -72,8 +72,9 @@ Most commands accept:
 - a tag name, resolved as `refs/tags/<name>`;
 - a full 64-character object identifier.
 
-Ancestry syntax such as `HEAD~1` is not implemented. Use `etymon log` to find the
-parent identifier, then pass it explicitly.
+Ancestry syntax is supported: `HEAD~N` follows first parents, `HEAD^N` follows
+the Nth parent, and chains such as `HEAD~2^2` work. The same syntax is accepted
+wherever a revision is.
 
 ---
 

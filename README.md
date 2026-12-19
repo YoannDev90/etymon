@@ -68,13 +68,23 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 
 - [Documentation site](https://YoannDev90.github.io/etymon/) — install, guides,
   command reference and examples.
-- [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases, benchmarks.
+- [docs/PLAN.md](docs/PLAN.md) — design, crate layout, phases and benchmarks.
+- [docs/CLI.md](docs/CLI.md) — the Git-compatible command surface.
+- [docs/FORMAT.md](docs/FORMAT.md) — the normative on-disk format.
 - [docs/UPDATE.md](docs/UPDATE.md) — Linux installer, `etymon update` and the
   optional systemd timer.
 - [docs/SEMANTIC.md](docs/SEMANTIC.md) — extraction, symbols, call graph and cache.
+- [docs/CODE-MAP.md](docs/CODE-MAP.md) — the `etymon map` graph.
+- [docs/LINEAGE.md](docs/LINEAGE.md) — symbol history and blame.
+- [docs/REVIEW.md](docs/REVIEW.md) — the terminal review screen.
 - [docs/INDEX.md](docs/INDEX.md) — portable, shareable derived artifacts.
 - [docs/LANGUAGES.md](docs/LANGUAGES.md) — the tree-sitter language audit.
 - [docs/GIT.md](docs/GIT.md) — Git import/export bridge, fidelity report and limits.
+- [docs/BACKUP.md](docs/BACKUP.md) — backup and restore.
+- [docs/GC.md](docs/GC.md) — collection roots, epochs and the writer guard.
+- [docs/CAS.md](docs/CAS.md) — the HTTP object plane.
+- [docs/DAEMON.md](docs/DAEMON.md) — the daemon, leases, authorization and Raft.
+- [docs/AUDIT.md](docs/AUDIT.md) — signed audit checkpoints.
 - [docs/HOOKS.md](docs/HOOKS.md) — repository hooks: which ones run, and how to
   skip them.
 - [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.
@@ -82,11 +92,12 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 
 ## Status
 
-Early, and working: object store, atomic log, daemon, workspaces, semantic diff and
-call graph across 31 tree-sitter grammars, affected-test selection, a portable
-derived-artifact index, a review screen, repository hooks, and a first Git
-import/export bridge for loose and packed SHA-1 and SHA-256 objects, with
-incremental and resumable import.
+Early, and working: object store, atomic log, daemon and Raft cluster, workspaces,
+semantic diff and call graph across 31 tree-sitter grammars, affected-test
+selection, lineage, a portable derived-artifact index, signed audit checkpoints,
+a review screen, repository hooks, and a Git import/export bridge for loose and
+packed SHA-1 and SHA-256 objects, with incremental and resumable import and
+checked-out submodules as child repositories.
 
 ## License
 

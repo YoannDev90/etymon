@@ -38,8 +38,9 @@ etymon commit -m "Add the feature"
 
 `commit` records the overlay, folds it onto the base, seals the commit and
 advances the branch. The workspace is clean afterwards. If the branch moved
-while you were editing, the commit is refused: the base is no longer the tip, and
-folding onto the new tip would overwrite someone else's work.
+while you were editing, the overlay is rebased onto the current tip through a
+tree merge: disjoint changes settle and the worktree is synced to the merged
+tree, while a real conflict writes nothing and names the paths.
 
 ## Overlay and tombstones
 

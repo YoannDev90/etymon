@@ -35,10 +35,10 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] **Lease scope.** A path prefix, advisory: it never blocks a write, it is
       checked when a change is integrated, and an overlap becomes a conflict
       object. Prefixes only, so overlap detection stays exact and O(1).
-- [x] **Wire protocol.** gRPC for control (sessions, leases, appends, watches,
-      queries); plain content-addressed HTTP for objects, with `Range` resumption
-      and the object ID as `ETag`. The wire is never the log: entries are re-encoded
-      canonically before appending.
+- [x] **Wire protocol.** Length-prefixed frames for control (sessions, leases,
+      appends, watches, queries); plain content-addressed HTTP for objects, with
+      `Range` resumption and the object ID as `ETag`. The wire is never the log:
+      entries are re-encoded canonically before appending.
 - [x] **Log scope.** Only durable, agreed state goes in the log: changes, refs, GC
       epochs and policy. Leases, workspaces, object writes and reads stay out.
       Leases are ephemeral and fenced by the leader epoch.
@@ -49,18 +49,19 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Own on-disk format from day one, with a **supported** Git import/export
       bridge (`etymon-git`) rather than a throwaway importer.
 - [x] References are a projection of the operation log, not a separate store.
-- [x] No staging area. The overlay is the change, the stat cache is per workspace,
-      and conflicts are objects.
-- [x] Git-style plumbing commands are deferred to the last phase.
-- [x] Embedded replicated log (`openraft`), single-node cluster first.
-- [x] Scope is the CLI and the daemon; the review TUI comes later.
+- [x] Staging is a local file, separate from the overlay and the stat cache.
+      `etymon add`, `rm` and `mv` write it; a commit uses it when it is non-empty.
+- [x] Git-style plumbing commands are implemented: `rev-parse`, `ls-files`,
+      `for-each-ref`, `update-ref`, `symbolic-ref` and `check-ignore`.
+- [x] Embedded replicated log (`openraft`), with TCP peers and dynamic membership.
+- [x] Scope is the CLI and the daemon; the terminal review screen is implemented.
 
 ## 1. Identity and format
 
 - [x] Tree ordering: plain unsigned byte order, not Git's trailing-slash rule.
       The rule is documented in `docs/FORMAT.md` and tested.
-- [x] Format versioning: `etymon: 2` is the current major version (`etymon: 1`
-      remains readable). Unknown header keys are preserved; unknown object types,
+- [x] Format versioning: `etymon: 3` is the current major version (`etymon: 1`
+      and `etymon: 2` remain readable). Unknown header keys are preserved; unknown object types,
       tree modes and log operations are rejected. There are no feature-flag bits;
       a newer major is refused rather than guessed. A future feature flag needs a
       format version change.
@@ -71,9 +72,11 @@ are all closed; what remains is design detail to settle as the code lands.
       Gitlinks are preserved but not materialised; empty directories are not
       represented. The Git bridge imports a checked-out submodule into a child
       Etymon repository, but Etymon's own tree still has no submodule object.
-- [x] Large files: one object holds the whole payload, capped at 1 GiB. v1 does
-      not chunk or offload to external storage; the object plane accepts 64 MiB
-      per request and uses `PATCH` for larger uploads.
+- [x] Large files: one logical object holds the whole payload, capped at 1 GiB.
+      Format 3 stores a blob of 1 MiB or more as a FastCDC chunk manifest, but the
+      object identity still names the whole payload; no object is offloaded to
+      external storage. The object plane accepts 64 MiB per request and uses
+      `PATCH` for larger uploads.
 
 ## 2. Storage
 
@@ -135,6 +138,9 @@ are all closed; what remains is design detail to settle as the code lands.
       `Cache-Control: public, max-age=31536000, immutable`; `If-None-Match`
       returns `304` without the body. `PUT`, `PATCH`, `POST`, `404` and every
       authorization failure answer `Cache-Control: no-store`.
+- [ ] Partial upload lifecycle: `partials/` keeps an interrupted upload so a
+      client can resume it, but nothing expires or collects a partial that no
+      client will finish. A quota and an expiry policy are still open.
 - [x] GC roots and concurrent writers. `docs/GC.md` lists the roots, and
       `.etymon/gc.lock` plus the log writer guard keep collection away from a
       writer. A missing root is an error.
@@ -148,18 +154,21 @@ are all closed; what remains is design detail to settle as the code lands.
       (`ETYMON_MAX_LOG_ENTRY_BYTES`). Per-agent object/read quotas stay with the
       rate-limit question.
 - [x] Backup and restore: the unit is one repository's durable `.etymon` state
-      (`repo`, `HEAD`, `ready`, the Git sidecar, objects, dictionaries, log and
-      outbox). `etymon backup` writes a BLAKE3 manifest and data copy;
+      (`repo`, `HEAD`, `ready`, the Git sidecar, objects, dictionaries, log,
+      outbox and `.etymon/submodules`). `etymon backup` writes a BLAKE3 manifest
+      and data copy;
       `etymon restore-backup` verifies manifest, per-file digests, lengths, counts and
-      bytes before creating `.etymon`, then `etymon fsck` checks the result. See
-      `docs/BACKUP.md`.
+      bytes before creating `.etymon`, then `etymon fsck` checks the restored
+      parent; run `etymon fsck --recursive` when child repositories need the same
+      check. See `docs/BACKUP.md`.
 
 ## 3. Operation log and control plane
 
 - [x] Log granularity: one log per repository. Every branch shares its total
-      order; a branch is a ref projection, not a shard. Per-branch shards are
-      deferred to a multi-repository daemon, because a global order is what makes
-      leases, GC epochs and integration decisions comparable.
+      order; a branch is a ref projection, not a shard. Per-branch shards remain
+      out of scope, because a global order is what makes leases, GC epochs and
+      integration decisions comparable. `etyemond --repos` serves several
+      repositories without sharing their logs.
 - [x] Determinism proof: `State::hash` hashes sequence, epoch, refs (including GC
       epoch refs), changes, change attribution and policy canonically. Tests compare
       a full replay, a second replay and a snapshot plus its tail.
@@ -182,11 +191,12 @@ are all closed; what remains is design detail to settle as the code lands.
       heartbeat to miss and no session to migrate.
 - [x] Clock: lease TTLs use the daemon's monotonic clock; wall-clock time is only
       the log timestamp. Followers do not expire tokens, so cross-node skew cannot
-      change a lease. The replicated log inherits these rules in #6.
-- [x] Membership is static: `ETYMON_RAFT_PEERS` lists every voter, and
-      `ETYMON_RAFT_NODE_ID`/`ETYMON_RAFT_LISTEN` name this node. There is no
-      dynamic join. Quorum is the majority of configured voters, so run 1, 3 or
-      5 nodes; a 2-node cluster has no failure tolerance.
+      change a lease. The replicated log preserves these rules.
+- [x] Membership is dynamic after bootstrap: `ETYMON_RAFT_PEERS` seeds the
+      voters, and `etymon raft add-node`/`remove-node` change the committed
+      membership through the leader. `ETYMON_RAFT_NODE_ID`/`ETYMON_RAFT_LISTEN`
+      name this node. Quorum is the majority of voters, so run 1, 3 or 5 nodes;
+      a 2-node cluster has no failure tolerance.
 - [x] Authorization uses three scopes: `read` (log, watches, epoch), `append`
       (log entries, leases, claims, object publication) and `admin` (epoch
       advance, index record, snapshot, shutdown). A local uid holds all three; a
@@ -200,10 +210,10 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Audit: every durable mutation is an operation-log entry carrying its id,
       actor, time, sequence and operations. Reads, leases and rejected requests
       are not logged. Retention is unbounded until snapshot compaction, which
-      keeps the state hash but not the removed entry bytes. Tamper evidence is
-      `fsck` and content hashes, not signatures: an operator who can rewrite the
-      log can rewrite the audit. A signed audit trail remains a future security
-      feature; section 10 is the design.
+      keeps the state hash but not the removed entry bytes. `fsck` verifies the
+      entry chain, and signed audit checkpoints bind the state hash to an operator
+      key; a writer who rebuilds the chain still fails the next checkpoint.
+      Per-entry signatures remain open; section 10 is the design.
 - [x] Leader discovery: a client may append through any node. `RaftLog::append`
       retries and forwards to the known leader over the configured peer transport,
       and `Request::Leader` exposes the current leader. Deployment uses stable
@@ -211,7 +221,8 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Version negotiation and mixed-version clusters: peers exchange
       `protocol: 1` and refuse another version. A follower refuses an operation it
       does not understand, so a rolling upgrade upgrades readers before the writer.
-      Snapshot cutover is still #7.
+      Snapshot cutover is implemented: the snapshot is written and synced before
+      the prefix is truncated, and the tail is retained.
 
 ## 4. Workspaces
 
@@ -220,8 +231,9 @@ are all closed; what remains is design detail to settle as the code lands.
       `lower_base`) so a commit can detect the movement and rebase or refuse.
 - [x] Rebasing is automatic at commit time. A clean merge onto the branch tip
       is written and the worktree is resynchronised; a conflicting path stops the
-      commit, prints the blocks, and writes nothing. There is no separate rebase
-      command in v1.
+      commit, prints the blocks, and writes nothing. `etymon rebase` is the
+      explicit checkout command; it replays the first-parent commits and refuses
+      a conflict.
 - [x] Materialization backend: v1 tries `FICLONERANGE` on the object payload,
       then `copy_file_range`, then a plain write. The choice is made per file at
       runtime and needs no mount. `FICLONERANGE` needs a sector-aligned range,
@@ -269,8 +281,8 @@ are all closed; what remains is design detail to settle as the code lands.
       the daemon should own the sandbox launch.
 - [x] Build caches are not shared by v1. Each workspace owns its caches; a user
       may point `CARGO_TARGET_DIR` or a package manager cache at a host directory,
-      but Etymon does not coordinate their locks. A content-addressed shared cache
-      is deferred to the portable index work.
+      but Etymon does not coordinate their locks. The portable artifact store
+      shares derived extracts and trees, not build outputs.
 - [x] Cleanup: TTL, maximum workspaces per agent, orphan detection.
       `workspace list` marks a workspace stale when its marker or root is gone or
       its last write is older than `ETYMON_WORKSPACE_TTL`; an initial state file
@@ -316,8 +328,8 @@ are all closed; what remains is design detail to settle as the code lands.
 - [x] Certainty is the extract split, not a numeric score. Same-file calls are
       `links` (certain); names that need an import are `calls` (probable) and are
       joined to `links` only when an import resolves. Unresolved calls are dropped
-      rather than guessed. Queries currently consume the joined graph and do not
-      label each edge.
+      rather than guessed. `etymon map` labels each edge `resolved` or `candidate`;
+      the other queries consume the joined graph.
 - [x] Both. The qualified name and kind are the identity; the token fingerprint
       (name omitted) and the sketch carry identity across a move or rename. The
       comparison tries unique fingerprints first (using path and name to break
@@ -331,8 +343,8 @@ are all closed; what remains is design detail to settle as the code lands.
       extractor or grammar query changes its answer.
 - [x] The extract index lives in the repository's
       `.etymon/semantic/<language>-v<version>/<oid>` cache, not in the CAS. It is
-      derived, rebuildable and removed without touching source history. A portable,
-      shareable artifact store is Phase 4 work.
+      derived, rebuildable and removed without touching source history. It also
+      mirrors into the portable artifact store described in `docs/INDEX.md`.
 - [x] Subcommands (`symbols`, `callers`, `impact`, `semantic-diff`) with
       versioned `--json` and `--limit`. There is no DSL or SQL surface in v1.
 - [x] Output schema: versioned JSON behind `--json`, documented in
@@ -405,7 +417,8 @@ are all closed; what remains is design detail to settle as the code lands.
       the raw Git SHA-1 or SHA-256 and is not fetched; LFS pointers stay blobs unless
       `--lfs` expands them; notes, replace
       refs and remote refs are ordinary refs when their names pass Etymon's grammar.
-      Submodule content, grafts and worktree-specific state are not migrated.
+      A checked-out submodule is imported into a child Etymon repository; grafts
+      and worktree-specific state are not migrated.
 - [x] Incremental synchronisation: a second import updates moved refs, adds new
       objects and deletes refs recorded in `.etymon/git` that disappeared from
       the source. An unchanged repository appends no log entry.
@@ -427,11 +440,12 @@ are all closed; what remains is design detail to settle as the code lands.
 
 ## 10. Signed audit trail
 
-The log is canonical and hashed, but nothing binds an entry to who wrote it: a
+The log is canonical and chained, but individual entries are not signed: a
 process with write access to `.etymon/log` can drop an entry, reorder two, or
-rewrite an actor, and `fsck` still passes because every object and every entry
-re-encodes canonically. This is acceptable for a single-user repository and is
-not acceptable once a team relies on the log to say who merged what.
+rewrite an actor and then rebuild every later hash. Signed checkpoints make that
+expensive and detectable, but they do not bind each entry to its author. This is
+acceptable for a single-user repository and is not acceptable once a team relies
+on the log to say who merged what.
 
 Three options, from cheapest to strongest:
 
@@ -498,8 +512,8 @@ Open sub-questions:
 ## Submodules
 
 - [x] **Backup covers child repositories.** `etymon backup` copies
-      `.etymon/submodules` as nested repositories, and restore verifies them
-      with `fsck --recursive`.
+      `.etymon/submodules` as nested repositories, and restore puts them back;
+      `etymon fsck --recursive` verifies them.
 - [x] **Recursive integrity and collection.** `etymon fsck --recursive` and
       `etymon gc --recursive` visit every child repository; `--json` returns one
       `repositories` array.

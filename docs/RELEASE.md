@@ -190,7 +190,7 @@ one item is unchecked.
    etymon log --limit 1
    ```
 
-   `restore` must print `fsck clean`, `fsck` must succeed in the restored
+   `restore-backup` must print `fsck clean`, `fsck` must succeed in the restored
    repository, and its single log entry must be the original commit. The backup
    target must be outside the repository.
 5. **Format upgrade.** On a format-1 or format-2 fixture, `etymon repack
@@ -212,5 +212,5 @@ one item is unchecked.
    `./etymon --version`. The version must match the tag. The Debian package
    installs both binaries and the Bash, Zsh and Fish completion scripts.
 
-Publish the tag only after items 1–7 pass. A tag containing `-rc.`, `-beta.` or
+Publish the tag only after items 1–8 pass. A tag containing `-rc.`, `-beta.` or
 `-alpha.` is a prerelease; a stable tag such as `v0.1.0` is the public release.

@@ -15,6 +15,7 @@ deliberate, because a typo in a limit should not silently remove the limit.
 | `ETYMON_EMAIL` | `<name>@localhost` | author and committer email |
 | `ETYMON_AGENT` | `ETYMON_HOLDER`, then `local` | agent name for workspaces and stamps |
 | `ETYMON_HOLDER` | `pid-<pid>` | fallback holder name for leases and workspaces |
+| `ETYMON_EDITOR` | `VISUAL`, `EDITOR`, then `vi` | editor for commit messages |
 
 ```sh
 export ETYMON_NAME="Ada Lovelace"
@@ -109,10 +110,41 @@ The daemon can run as a Raft node. These variables configure it:
 | `ETYMON_RAFT_TLS_CERT` | Raft TLS certificate |
 | `ETYMON_RAFT_TLS_KEY` | Raft TLS key |
 | `ETYMON_RAFT_TLS_CA` | Raft TLS CA |
+| `ETYMON_RAFT_MTLS` | require a peer certificate signed by that CA |
 | `ETYMON_RAFT_SNAPSHOT_ENTRIES` | entries between snapshots |
 
 Cluster configuration is for a deployment that needs replication; a single
 daemon does not need any of these.
+
+## Audit checkpoints
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ETYMON_AUDIT_CHECKPOINT_ENTRIES` | unset (off) | append a signed checkpoint every N log entries |
+| `ETYMON_AUDIT_KEY` | required with the cadence | operator secret key for automatic checkpoints; `audit` commands default to `.etymon/audit.key` |
+
+Both are needed for automatic checkpoints; the daemon and the offline append path
+read them. `etymon audit keygen` writes the key pair.
+
+## Hooks and push
+
+| Variable | Meaning |
+| --- | --- |
+| `ETYMON_NO_HOOKS` | skip every repository hook |
+| `ETYMON_HOOK` | set by the runner to the hook name |
+| `ETYMON_ROOT` | set by the runner to the repository root |
+| `ETYMON_PUSH_OLD` | set for `pre-push`: the old remote tip |
+| `ETYMON_PUSH_NEW` | set for `pre-push`: the new local tip |
+| `ETYMON_PUSH_TAGS` | set for `pre-push`: moved tags, comma-separated |
+
+`ETYMON_NO_HOOKS` accepts the same false-like values as the other switches; an
+empty value leaves hooks on.
+
+## Update
+
+| Variable | Meaning |
+| --- | --- |
+| `ETYMON_GITHUB_TOKEN` | token for the GitHub release API; `GITHUB_TOKEN` is the fallback |
 
 ## Testing and tuning
 

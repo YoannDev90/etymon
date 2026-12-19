@@ -5,7 +5,7 @@ and calls. The same graph feeds two clients:
 
 - agents, through a versioned JSON document that they can query without reading
   every file;
-- humans, later, through a rendered map.
+- humans, through a rendered map.
 
 The repository never needs this graph. Extraction is already syntactic and
 per-blob; this document only says how those extracts are joined.

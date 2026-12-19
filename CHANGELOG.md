@@ -35,6 +35,17 @@ header keeps its own major format version.
   the paths that changed between two trees and follows the merge parent that
   still has the symbol. See `docs/LINEAGE.md`.
 
+- Git submodules are handled end to end: `etymon backup` includes child
+  repositories, `fsck --recursive` and `gc --recursive` traverse them, a
+  checked-out submodule is imported into a child Etymon repository even when its
+  gitlink target is not named by a child ref, and export uses Git's
+  `.git/modules/<path>` layout. The `.gitmodules` parser handles quoted values,
+  comments and remote URL cycles.
+- Ignore handling reads Git's global `core.excludesFile`, resolves `.git` files
+  for `info/exclude`, and supports escaped trailing spaces and literal `\#`/`\!`.
+  `etymon ignore import` converts a nested `.gitignore` to a sibling
+  `.etyignore`; `--recursive` converts every `.gitignore` in the repository.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

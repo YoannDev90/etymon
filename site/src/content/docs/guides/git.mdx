@@ -50,25 +50,38 @@ bridge refused. `--json` returns the same counts in the versioned envelope.
   for loose objects and packs;
 - LFS pointers, expanded from the local `.git/lfs/objects` cache with `--lfs`;
   `--strict` fails the import instead of keeping a pointer it cannot expand;
+- checked-out submodules as child Etymon repositories; `.gitmodules` stays
+  ordinary content;
 - a fidelity report naming every ref or object the bridge refused.
 
 Export writes loose objects by default, or a PACK v2 file and its index under
 `--pack`; the pack is written and renamed before any ref names it.
 
-Gitlinks are preserved without fetching the submodule: the raw Git identifier is
-stored at the start of the Etymon tree entry's identifier, with the rest zero.
-Export reads it back with the repository's width.
+A gitlink stays in the parent tree: the raw Git identifier is stored at the start
+of the Etymon tree entry's identifier, with the rest zero. Export reads it back
+with the repository's width.
+
+A checked-out submodule is imported into a child Etymon repository under
+`.etymon/submodules/<sha256(path)>`, recursively. `--fetch-submodules` delegates
+a remote fetch, credentials and LFS smudge to
+`git submodule update --init --recursive`; a path that escapes the repository
+and a remote cycle are refused. Export writes each child repository into
+`.git/modules/<path>` with a `.git` file, so a later `git submodule` command can
+read it; a bare export reports submodules as skipped.
 
 ## What is refused
 
-- fetching submodule repositories, grafts and replace semantics;
+- fetching a submodule that is not checked out without `--fetch-submodules`;
+- grafts and replace semantics;
 - fetching LFS objects from a remote LFS server: only the local cache is read;
 - an unsupported mode or ref, which is listed in the report and skipped;
 - a ref whose object cannot be resolved from a loose object, a local pack or an
   alternate.
 
 Objects written before a later failure stay in the store as unreachable objects.
-`etymon fsck` lists them and `etymon gc` can remove them.
+`etymon fsck` lists them and `etymon gc` can remove them. `fsck --recursive` and
+`gc --recursive` traverse child repositories, and `etymon backup` includes their
+durable state.
 
 ## Incremental import
 

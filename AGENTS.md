@@ -43,8 +43,8 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 
 ## Open work
 
-Issues #1 to #4 are implemented: offline commit semantics, remote CAS, daemon
-authorization, and `etymon gc` roots.
+The open design questions are in `docs/OPEN-QUESTIONS.md`; the release history
+is in `CHANGELOG.md`.
 
 ## Where the truth lives
 
@@ -112,15 +112,17 @@ authorization, and `etymon gc` roots.
 ## Git-compatible daily-driver commands
 
 `docs/CLI.md` is the reference. `Repo::ignore` reads `.etyignore` at the root
-and in every directory, falls back to `.gitignore`, and reads
-`.git/info/exclude` as the lowest-priority root source; `.etymonignore` remains
+and in every directory, falls back to `.gitignore`, and reads Git's global
+`core.excludesFile` and `.git/info/exclude` as lower-priority root sources;
+`.etymonignore` remains
 the legacy root fallback. A root `.etyignore` wins over a root `.gitignore`, and
 a nested `.etyignore` wins over a nested `.gitignore`. `etymon ignore init`
 detects languages with the semantic extractor and common manifests, then writes
 patterns from the github/gitignore submodule
 (`crates/etymon-cli/templates/gitignore`, CC0-1.0); `ignore add`, `detect`,
 `list` and `import` complete the command. `ignore import` converts a root
-`.gitignore` into `.etyignore`; nested `.gitignore` files are read directly. Run
+`.gitignore` into `.etyignore`, a nested file into a sibling `.etyignore`, and
+`--recursive` converts every `.gitignore` in the repository. Run
 the `Update gitignore submodule` workflow
 before tagging; it advances the pin to upstream `main`, and the Release
 `preflight` job fails if the tag does not carry the latest pin. Initialize the
@@ -457,10 +459,12 @@ replays onto the fetched branch. The tests are `tests/git_compat.rs`.
   running with the caller's permissions, not a boundary. `docs/HOOKS.md` is the
   reference.
 - `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
-  Git sidecar, objects, dictionaries, log, outbox) with a BLAKE3 manifest;
+  Git sidecar, objects, dictionaries, log, outbox) and `.etymon/submodules` as
+  nested child repositories, with a BLAKE3 manifest;
   `etymon restore-backup <dir> <target>` verifies every digest and length before it
-  creates `.etymon`, then `etymon fsck` checks the result. The unit is one
-  repository and workspaces/caches/locks are excluded. See `docs/BACKUP.md`.
+  creates `.etymon`, then `etymon fsck` checks the restored parent; run
+  `etymon fsck --recursive` for the children. The unit is one repository tree,
+  and workspaces/caches/locks are excluded. See `docs/BACKUP.md`.
 - The daemon enforces `ETYMON_RATE_LIMIT` requests per second per principal (0,
   the default, is unlimited). It is a fixed one-second window, not a billing
   meter; an invalid value stops the daemon. A connection reads one frame capped
@@ -584,7 +588,8 @@ replays onto the fetched branch. The tests are `tests/git_compat.rs`.
 - `etymon-git` imports loose and packed SHA-1 and SHA-256 Git objects, follows
   `objects/info/alternates` recursively, expands LFS pointers from the local
   `.git/lfs/objects` cache with `--lfs`, and exports loose or packed objects and
-  refs (`--pack`). Submodule repositories are not fetched; gitlinks are preserved.
+  refs (`--pack`). Gitlinks are preserved, and a checked-out submodule is
+  imported as a child repository; `--fetch-submodules` delegates a remote fetch.
   The first import requires an empty Etymon repository;
   later imports update moved refs and delete refs recorded in `.etymon/git` that
   disappeared. Export requires a target that is absent or an empty Git repository.

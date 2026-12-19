@@ -20,9 +20,11 @@ The collector keeps everything reachable from:
 - every object named by an entry still queued in the offline outbox;
 - every root recorded in an active GC epoch.
 
-A commit reaches its tree and parents, a tree reaches its entries, and a tag
-reaches its target. A missing root or child is an error. Collection never treats
-an unreadable root as a reason to drop more objects.
+A commit reaches its tree and parents, a tree reaches its entries except
+gitlinks, and a tag reaches its target. A gitlink target lives in the child
+repository under `.etymon/submodules`, not in the parent store. A missing root
+or child is an error. Collection never treats an unreadable root as a reason to
+drop more objects.
 
 ## Plan first
 
@@ -43,7 +45,11 @@ etymon daemon --stop       # collection refuses while a daemon serves the reposi
 etymon gc
 etymon gc --limit 100
 etymon gc --json
+etymon gc --recursive
 ```
+
+`--recursive` collects each child repository under `.etymon/submodules` after
+the parent; `--json` adds a `repositories` array with one summary per repository.
 
 Collection takes the collection guard (`.etymon/gc.lock`) exclusively and the log
 writer lock. Writers hold the collection guard shared while they build objects and

@@ -134,11 +134,15 @@ writes the matching Git config. An unknown format is refused, and a ref or tree
 entry whose identifier length disagrees with the configured format is malformed,
 not guessed.
 
-Gitlinks are preserved without fetching the submodule: the raw Git identifier is
-stored at the start of the Etymon tree entry's identifier (20 bytes for SHA-1,
-32 for SHA-256), with the rest zero. Export reads it back with the repository's
-width. A gitlink created by Etymon itself has no raw Git identifier, so exporting
-it is refused rather than invented.
+A gitlink stays in the parent tree: the raw Git identifier is stored at the start
+of the Etymon tree entry's identifier (20 bytes for SHA-1, 32 for SHA-256), with
+the rest zero. The target is not a parent object; a checked-out submodule is
+imported into a child Etymon repository under `.etymon/submodules/<sha256(path)>`.
+`--fetch-submodules` delegates a remote fetch to Git. Export reads the raw
+identifier back with the repository's width and writes each child into
+`.git/modules/<path>`; a bare export reports submodules as skipped. A gitlink
+created by Etymon itself has no raw Git identifier, so exporting it is refused
+rather than invented.
 
 An unsupported mode or ref is listed in the report and skipped. Objects already
 written before a later failure stay in the store as unreachable objects; `fsck`

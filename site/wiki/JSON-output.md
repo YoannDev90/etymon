@@ -61,7 +61,14 @@ status still reports failure, even when a JSON error object was printed.
 | `impact` | yes | |
 | `review --once` | yes | `--json` requires `--once` |
 | `backup` | yes | |
-| `restore` | yes | |
+| `restore-backup` | yes | |
+| `audit` | yes | |
+| `history` | yes | |
+| `blame` | yes | |
+| `affected-tests` | yes | |
+| `index` | yes | |
+| `raft` | yes | |
+| `update` | yes | |
 | `gc` | yes | including `gc epoch` |
 | `repack` | yes | |
 | `dictionary` | yes | |
@@ -303,7 +310,7 @@ separate test flag.
 `digest` covers the manifest and every copied file. `--stop-daemon` sets
 `daemon_stopped`.
 
-### `restore`
+### `restore-backup`
 
 ```json
 {"bytes": 4338, "entries": 11, "digest": "...", "verified": true}

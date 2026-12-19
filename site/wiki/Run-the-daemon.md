@@ -45,7 +45,8 @@ etymon daemon --listen 0.0.0.0:7443 \
 The same protocol is served over TLS. There are no Unix peer credentials on that
 transport, so every request must carry a bearer token and `ETYMON_AUTH_SECRET` is
 required. The daemon never trusts a client-supplied actor: it records the
-principal the kernel or the token names.
+principal the kernel or the token names. For Raft peer TLS, `ETYMON_RAFT_MTLS`
+also requires a peer certificate signed by `ETYMON_RAFT_TLS_CA`.
 
 ## Tokens
 

@@ -18,9 +18,11 @@ The collector keeps everything reachable from:
 - every root recorded in an active GC epoch. The leader epoch in the log is not
   a GC root; a collection epoch is a separate, durable root snapshot.
 
-A commit reaches its tree and parents, a tree reaches its entries, and a tag
-reaches its target. A missing root or a missing child is an error. Collection
-never treats an unreadable root as a reason to drop more objects.
+A commit reaches its tree and parents, a tree reaches its entries except
+gitlinks, and a tag reaches its target. A gitlink target lives in the child
+repository under `.etymon/submodules`, not in the parent object store. A missing
+root or a missing child is an error. Collection never treats an unreadable root
+as a reason to drop more objects.
 
 ## Epochs
 
@@ -70,5 +72,11 @@ A dry run prints one `would remove <oid>` line per unreachable object and a
 summary. A real collection prints `removed <oid>` for each object it removed.
 The reachable count is the same in both cases for the same repository state.
 
+`--recursive` collects each child repository under `.etymon/submodules` in turn,
+after the parent, and prints one summary per repository. With `--json`, the
+envelope carries a `repositories` array with one entry per repository and sums
+the counters at the top level.
+
 `etymon fsck` uses the same root set for its dangling-object report, so an object
-that survives collection is not reported as dangling.
+that survives collection is not reported as dangling. It also ignores gitlink
+entries when it walks trees, because their targets are not parent objects.
