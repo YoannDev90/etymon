@@ -14,12 +14,11 @@ Implemented: multiple repositories under one data root, static per-repository
 tokens, TLS and trusted-proxy transport, health and readiness, structured
 request logs, graceful shutdown, URL remotes, token discovery, Docker and
 systemd packaging, end-to-end push/clone/pull tests, per-repository quotas,
-partial-upload sweeping (#59), and scheduled GC, repack and verified snapshots
-(#60).
+partial-upload sweeping (#59), scheduled GC, repack and verified snapshots
+(#60), and Prometheus metrics (#61).
 
-Planned and not yet enforced: Prometheus metrics (#61) and the full threat-model
-review (#62). Sections below marked *planned* describe the intended contract,
-not current behaviour.
+Planned and not yet enforced: the full threat-model review (#62). Sections below
+marked *planned* describe the intended contract, not current behaviour.
 
 ## Data layout
 
@@ -186,11 +185,15 @@ stop the server, copy `data/` back into a fresh `repos/<repo>/.etymon`, and run
 
 ## Health, readiness and metrics
 
+Metrics are `etymon_server_requests_total`, `etymon_server_response_bytes_total`
+and `etymon_server_request_duration_seconds_{sum,count}`.
+
 - `GET /healthz` answers `200` while the process is alive. It requires no token.
 - `GET /readyz` answers `200` when the data root is writable; otherwise `503`.
-- `GET /metrics` answers a placeholder Prometheus document. Real counters and
-  bounded labels are planned in #61; an object id or a token will never be a
-  label.
+- `GET /metrics` exposes Prometheus counters and duration summaries. Labels are
+  method, route, repository, principal and status class (`2xx`, `4xx`, ...); an
+  object id, request id or token is never a label. Requests to `/metrics` itself
+  are counted after the response is rendered.
 
 ## Logs
 

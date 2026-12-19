@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -228,6 +228,103 @@ struct Runtime {
     log_format: LogFormat,
     quotas: QuotaSection,
     maintenance: MaintenanceSection,
+    metrics: Metrics,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct Labels {
+    method: String,
+    route: String,
+    repo: String,
+    principal: String,
+    status: String,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    requests: u64,
+    bytes: u64,
+    duration_micros: u64,
+}
+
+#[derive(Default)]
+struct Metrics {
+    samples: Mutex<HashMap<Labels, Sample>>,
+}
+
+impl Metrics {
+    fn record(&self, event: &Event<'_>) {
+        let labels = Labels {
+            method: event.method.to_string(),
+            route: event.route.to_string(),
+            repo: event.repo.unwrap_or("-").to_string(),
+            principal: event.principal.unwrap_or("-").to_string(),
+            status: format!("{}xx", event.status / 100),
+        };
+        let Ok(mut samples) = self.samples.lock() else {
+            return;
+        };
+        let sample = samples.entry(labels).or_default();
+        sample.requests = sample.requests.saturating_add(1);
+        sample.bytes = sample.bytes.saturating_add(event.bytes as u64);
+        sample.duration_micros = sample
+            .duration_micros
+            .saturating_add(event.duration.as_micros().min(u128::from(u64::MAX)) as u64);
+    }
+
+    fn render(&self) -> String {
+        let Ok(samples) = self.samples.lock() else {
+            return String::new();
+        };
+        let mut keys: Vec<_> = samples.keys().cloned().collect();
+        keys.sort_by(|left, right| {
+            (
+                &left.method,
+                &left.route,
+                &left.repo,
+                &left.principal,
+                &left.status,
+            )
+                .cmp(&(
+                    &right.method,
+                    &right.route,
+                    &right.repo,
+                    &right.principal,
+                    &right.status,
+                ))
+        });
+        let mut output = String::from(
+            "# HELP etymon_server_requests_total Requests served.\n             # TYPE etymon_server_requests_total counter\n             # HELP etymon_server_response_bytes_total Response body bytes.\n             # TYPE etymon_server_response_bytes_total counter\n             # HELP etymon_server_request_duration_seconds Request duration.\n             # TYPE etymon_server_request_duration_seconds summary\n",
+        );
+        for key in keys {
+            let Some(sample) = samples.get(&key) else {
+                continue;
+            };
+            let labels = format!(
+                "method=\"{}\",route=\"{}\",repo=\"{}\",principal=\"{}\",status=\"{}\"",
+                escape(&key.method),
+                escape(&key.route),
+                escape(&key.repo),
+                escape(&key.principal),
+                escape(&key.status)
+            );
+            output.push_str(&format!(
+                "etymon_server_requests_total{{{labels}}} {}\n                 etymon_server_response_bytes_total{{{labels}}} {}\n                 etymon_server_request_duration_seconds_sum{{{labels}}} {:.6}\n                 etymon_server_request_duration_seconds_count{{{labels}}} {}\n",
+                sample.requests,
+                sample.bytes,
+                sample.duration_micros as f64 / 1_000_000.0,
+                sample.requests
+            ));
+        }
+        output
+    }
+}
+
+fn escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }
 
 /// An HTTP server for several repositories.
@@ -331,6 +428,7 @@ impl Server {
             log_format: options.log_format,
             quotas: options.quotas,
             maintenance: options.maintenance.clone(),
+            metrics: Metrics::default(),
         });
         let maintenance = if options.maintenance.enabled {
             let runtime = Arc::clone(&runtime);
@@ -470,7 +568,7 @@ fn handle_connection<S: Read + Write>(
     let reply = match route {
         Ok(Route::Health) => health_reply(),
         Ok(Route::Ready) => ready_reply(&runtime.repositories),
-        Ok(Route::Metrics) => metrics_reply(),
+        Ok(Route::Metrics) => metrics_reply(&runtime.metrics),
         Ok(Route::Refs(repo)) => match authorize(runtime.tokens.as_deref(), &head, &repo, secure) {
             Ok(principal) => {
                 principal_label = principal.map(|principal| principal.id().to_string());
@@ -524,21 +622,21 @@ fn handle_connection<S: Read + Write>(
     drop(reader);
     let status = reply.status();
     let bytes = reply.body_len();
+    let duration = started.elapsed();
+    let event = Event {
+        request_id,
+        remote: &remote,
+        method: head.method.as_str(),
+        route: route_label,
+        repo: repo_label.as_deref(),
+        principal: principal_label.as_deref(),
+        status,
+        bytes,
+        duration,
+    };
+    runtime.metrics.record(&event);
     let result = http::write_reply(&mut stream, reply);
-    logging::emit(
-        runtime.log_format,
-        &Event {
-            request_id,
-            remote: &remote,
-            method: head.method.as_str(),
-            route: route_label,
-            repo: repo_label.as_deref(),
-            principal: principal_label.as_deref(),
-            status,
-            bytes,
-            duration: started.elapsed(),
-        },
-    );
+    logging::emit(runtime.log_format, &event);
     Ok(result?)
 }
 
@@ -911,8 +1009,8 @@ fn ready_reply(repositories: &Repositories) -> http::Reply {
     }
 }
 
-fn metrics_reply() -> http::Reply {
-    http::Reply::new(200, b"# etymon server metrics\n".to_vec())
+fn metrics_reply(metrics: &Metrics) -> http::Reply {
+    http::Reply::new(200, metrics.render().into_bytes())
         .header("content-type", "text/plain; version=0.0.4")
         .header("cache-control", "no-store")
 }
@@ -1110,6 +1208,27 @@ mod tests {
         let server = Server::bind(repos, "127.0.0.1:0").expect("server");
         assert_eq!(request(server.addr(), "GET", "/healthz", &[]).0, 200);
         assert_eq!(request(server.addr(), "GET", "/readyz", &[]).0, 200);
+    }
+
+    #[test]
+    fn metrics_count_requests_without_object_ids() {
+        let data = tempfile::tempdir().expect("data");
+        let repos = Repositories::new(data.path());
+        let one = RepositoryName::parse("one").expect("one");
+        repos.create(&one).expect("one");
+        let server = Server::bind(repos, "127.0.0.1:0").expect("server");
+        let addr = server.addr();
+        let oid = etymon_core::hash::hash_payload(ObjectType::Blob, b"metric");
+        let bytes = encode_object(ObjectType::Blob, b"metric");
+        let (status, _) = request(addr, "PUT", &format!("/v1/repos/one/objects/{oid}"), &bytes);
+        assert_eq!(status, 201);
+        let (status, body) = request(addr, "GET", "/metrics", &[]);
+        assert_eq!(status, 200);
+        let text = String::from_utf8(body).expect("utf8");
+        assert!(text.contains("etymon_server_requests_total"));
+        assert!(text.contains("route=\"object\""));
+        assert!(text.contains("repo=\"one\""));
+        assert!(!text.contains(&oid.to_hex()));
     }
 
     #[test]
