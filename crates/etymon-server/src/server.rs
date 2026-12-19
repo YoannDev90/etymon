@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -814,6 +815,7 @@ fn backup_repository(repo: &Repo, backups: &Path, keep: u32) -> Result<()> {
     };
     let root = backups.join(name);
     fs::create_dir_all(&root)?;
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
     let stamp = now_millis();
     let mut destination = root.join(format!("{stamp:020}"));
     let mut suffix = 0;
@@ -883,7 +885,9 @@ fn copy_durable(repo: &Repo, destination: &Path) -> Result<()> {
         now_millis(),
         entries.len()
     );
-    fs::write(destination.join("manifest"), manifest)?;
+    let manifest_path = destination.join("manifest");
+    fs::write(&manifest_path, manifest)?;
+    fs::set_permissions(manifest_path, fs::Permissions::from_mode(0o600))?;
     Ok(())
 }
 
@@ -918,6 +922,8 @@ fn copy_hashed(source: &Path, destination: &Path) -> Result<(u64, String)> {
         hasher.update(&buffer[..read]);
         length += read as u64;
     }
+    drop(output);
+    fs::set_permissions(destination, fs::Permissions::from_mode(0o600))?;
     Ok((length, hasher.finalize().to_hex().to_string()))
 }
 
@@ -1211,6 +1217,45 @@ mod tests {
     }
 
     #[test]
+    fn oversized_headers_and_bodies_are_refused() {
+        let data = tempfile::tempdir().expect("data");
+        let repos = Repositories::new(data.path());
+        let one = RepositoryName::parse("one").expect("one");
+        repos.create(&one).expect("one");
+        let server = Server::bind(repos, "127.0.0.1:0").expect("server");
+        let addr = server.addr();
+
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        write!(
+            stream,
+            "PUT /v1/repos/one/objects/{} HTTP/1.1\r\nHost: test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "a".repeat(64),
+            64 * 1024 * 1024 + 1
+        )
+        .expect("write");
+        assert_eq!(read_response(&mut stream).expect("response").0, 413);
+
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        write!(stream, "GET /healthz HTTP/1.1\r\nHost: test\r\nX-Fill: ").expect("write");
+        stream.write_all(&vec![b'a'; 64 * 1024 + 1]).expect("fill");
+        stream.write_all(b"\r\n\r\n").expect("end");
+        assert_eq!(read_response(&mut stream).expect("response").0, 400);
+    }
+
+    #[test]
+    fn a_repository_symlink_outside_the_data_root_is_refused() {
+        let data = tempfile::tempdir().expect("data");
+        let outside = tempfile::tempdir().expect("outside");
+        Repo::init(outside.path()).expect("outside repo");
+        let repos_dir = data.path().join("repos");
+        std::fs::create_dir_all(&repos_dir).expect("repos");
+        std::os::unix::fs::symlink(outside.path(), repos_dir.join("evil")).expect("symlink");
+        let repos = Repositories::new(data.path());
+        let evil = RepositoryName::parse("evil").expect("name");
+        assert!(matches!(repos.get(&evil), Err(Error::EscapingRepository)));
+    }
+
+    #[test]
     fn metrics_count_requests_without_object_ids() {
         let data = tempfile::tempdir().expect("data");
         let repos = Repositories::new(data.path());
@@ -1255,6 +1300,18 @@ mod tests {
             .expect("digest");
         assert_eq!(digest, blake3::hash(body.as_bytes()).to_hex().to_string());
         assert!(entry.path().join("data/repo").is_file());
+        assert_eq!(
+            std::fs::metadata(&root).expect("root").permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(entry.path().join("manifest"))
+                .expect("manifest")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 
     #[test]

@@ -37,8 +37,8 @@ pub struct Event<'a> {
     pub duration: Duration,
 }
 
-/// Writes one event in the configured format.
-pub fn emit(format: LogFormat, event: &Event<'_>) {
+/// Renders one event in the configured format.
+pub fn render(format: LogFormat, event: &Event<'_>) -> String {
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -70,6 +70,39 @@ pub fn emit(format: LogFormat, event: &Event<'_>) {
         })
         .to_string(),
     };
+    line
+}
+
+/// Writes one event in the configured format.
+pub fn emit(format: LogFormat, event: &Event<'_>) {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{line}");
+    let _ = writeln!(out, "{}", render(format, event));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_line_has_no_authorization_or_payload_field() {
+        let event = Event {
+            request_id: 7,
+            remote: "127.0.0.1:1",
+            method: "GET",
+            route: "object",
+            repo: Some("demo"),
+            principal: Some("agent"),
+            status: 200,
+            bytes: 3,
+            duration: Duration::from_millis(1),
+        };
+        for format in [LogFormat::Text, LogFormat::Json] {
+            let line = render(format, &event);
+            assert!(!line.contains("authorization"));
+            assert!(!line.contains("Bearer"));
+            assert!(!line.contains("secret"));
+            assert!(line.contains("agent"));
+            assert!(line.contains("demo"));
+        }
+    }
 }

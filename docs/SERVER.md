@@ -15,10 +15,9 @@ tokens, TLS and trusted-proxy transport, health and readiness, structured
 request logs, graceful shutdown, URL remotes, token discovery, Docker and
 systemd packaging, end-to-end push/clone/pull tests, per-repository quotas,
 partial-upload sweeping (#59), scheduled GC, repack and verified snapshots
-(#60), and Prometheus metrics (#61).
+(#60), Prometheus metrics (#61), and the security review (#62).
 
-Planned and not yet enforced: the full threat-model review (#62). Sections below
-marked *planned* describe the intended contract, not current behaviour.
+Rate limiting is the one advertised status code still not enforced; see Limits.
 
 ## Data layout
 
@@ -176,7 +175,8 @@ tried.
   format and dictionary.
 - **Backup** takes the shared collection guard and copies the durable state into
   `backups/<repo>/<timestamp>/data`, then writes a
-  `etymon-server-backup: 1` manifest with one BLAKE3 digest per file.
+  `etymon-server-backup: 1` manifest with one BLAKE3 digest per file. The
+  snapshot directory is mode `0700` and its files are `0600`.
   `backup_keep` keeps the newest snapshots; `0` keeps all.
 
 A backup is a valid prefix of a live repository, not an instant. To restore,
@@ -287,13 +287,16 @@ described under Maintenance, then run `etymon fsck` on each repository.
 
 ## Threat model
 
-*Planned review (#62).* The current tests cover cross-repository isolation,
-repository-name traversal, token scopes and plaintext refusal. The full review
-will also cover symlinks inside the data root, token timing and file permissions,
-request/header/body limits, slow clients, reverse-proxy trust, rate limits,
-error messages that leak repository existence, log secrets and backup
-permissions. The MVP does not provide multi-tenant isolation, OIDC, SSH or a web
-UI.
+The server is an exposed service. Tests cover cross-repository isolation,
+repository-name traversal and encoded separators, a symlinked repository that
+points outside the data root, token scopes, plaintext token refusal,
+trusted-proxy spoofing, header size, object body size, log fields that exclude
+tokens, and private backup permissions.
+
+The MVP still has no rate limiter (`429` is reserved), no multi-tenant
+isolation, no OIDC, no SSH and no web UI. A slow client is bounded by a 30-second
+read and write timeout. Run it behind a proxy that enforces request limits and
+TLS if it is exposed beyond a trusted network.
 
 ## Limits
 
