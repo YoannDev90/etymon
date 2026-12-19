@@ -5,7 +5,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use etymon_auth::Scope;
-use serde::Deserialize;
+use etymon_storage::atomic_write;
+use serde::{Deserialize, Serialize};
 
 use crate::route::RepositoryName;
 
@@ -21,6 +22,9 @@ pub enum ConfigError {
     /// A field has an invalid value.
     #[error("invalid configuration: {0}")]
     Invalid(String),
+    /// A configuration value could not be serialized.
+    #[error("invalid configuration: {0}")]
+    Serialize(#[from] toml::ser::Error),
 }
 
 /// Log rendering.
@@ -196,7 +200,7 @@ fn valid_cidr(value: &str) -> Result<(), ()> {
 }
 
 /// One static token.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TokenEntry {
     /// Human-readable name, used in logs.
     pub name: String,
@@ -241,7 +245,7 @@ impl TokenEntry {
 }
 
 /// The `tokens.toml` document.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TokenFile {
     /// All configured tokens.
     #[serde(default)]
@@ -296,6 +300,35 @@ impl TokenFile {
         }
         Ok(())
     }
+
+    /// Writes this token file, restricting it to the owner.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        self.validate()?;
+        let text = toml::to_string(self)?;
+        atomic_write(path, text.as_bytes())?;
+        set_owner_only(path)?;
+        Ok(())
+    }
+
+    /// Appends one token to a file, creating it when absent.
+    pub fn append(path: &Path, entry: TokenEntry) -> Result<(), ConfigError> {
+        let mut file = if path.exists() {
+            Self::load(path)?
+        } else {
+            Self { token: Vec::new() }
+        };
+        file.token.push(entry);
+        file.save(path)
+    }
+}
+
+fn set_owner_only(path: &Path) -> Result<(), ConfigError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

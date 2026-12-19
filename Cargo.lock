@@ -903,6 +903,7 @@ dependencies = [
  "etymon-core",
  "etymon-repo",
  "etymon-storage",
+ "getrandom 0.2.17",
  "serde",
  "serde_json",
  "tempfile",

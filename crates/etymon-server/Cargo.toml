@@ -21,6 +21,7 @@ etymon-cas = { path = "../etymon-cas", version = "0.5.0" }
 etymon-core = { path = "../etymon-core", version = "0.5.0" }
 etymon-repo = { path = "../etymon-repo", version = "0.5.0" }
 etymon-storage = { path = "../etymon-storage", version = "0.5.0" }
+getrandom = "0.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

@@ -13,6 +13,7 @@ use etymon_cas::Store;
 use etymon_cas::http::{self, RequestHead};
 use etymon_repo::Repo;
 
+use crate::auth::{AuthError, StaticTokens};
 use crate::route::{self, RepositoryName, Route, RouteError};
 
 /// Largest request head accepted.
@@ -125,12 +126,30 @@ pub struct Server {
 impl Server {
     /// Binds a listener and starts serving `repositories`.
     pub fn bind(repositories: Repositories, addr: impl ToSocketAddrs) -> Result<Self, Error> {
+        Self::bind_with_auth(repositories, addr, None)
+    }
+
+    /// Binds a listener and requires a static token for every repository route.
+    pub fn bind_authorized(
+        repositories: Repositories,
+        addr: impl ToSocketAddrs,
+        tokens: StaticTokens,
+    ) -> Result<Self, Error> {
+        Self::bind_with_auth(repositories, addr, Some(Arc::new(tokens)))
+    }
+
+    fn bind_with_auth(
+        repositories: Repositories,
+        addr: impl ToSocketAddrs,
+        tokens: Option<Arc<StaticTokens>>,
+    ) -> Result<Self, Error> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let repositories = Arc::new(repositories);
+        let tokens_for_thread = tokens;
         let handle = thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -140,7 +159,8 @@ impl Server {
                         }
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-                        let _ = handle_connection(&repositories, stream);
+                        let _ =
+                            handle_connection(&repositories, tokens_for_thread.as_deref(), stream);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -186,7 +206,11 @@ impl Drop for Server {
     }
 }
 
-fn handle_connection(repositories: &Repositories, mut stream: TcpStream) -> Result<(), Error> {
+fn handle_connection(
+    repositories: &Repositories,
+    tokens: Option<&StaticTokens>,
+    mut stream: TcpStream,
+) -> Result<(), Error> {
     let mut reader = BufReader::new(&mut stream);
     let head_bytes = match read_head(&mut reader) {
         Ok(bytes) => bytes,
@@ -214,6 +238,10 @@ fn handle_connection(repositories: &Repositories, mut stream: TcpStream) -> Resu
         Ok(Route::Ready) => ready_reply(repositories),
         Ok(Route::Metrics) => metrics_reply(),
         Ok(Route::Refs(repo)) => {
+            if let Err(error) = authorize(tokens, &head, &repo) {
+                drop(reader);
+                return Ok(http::write_reply(&mut stream, auth_error_reply(&error))?);
+            }
             let store = match repositories.get(&repo) {
                 Ok(store) => store,
                 Err(Error::UnknownRepository) => {
@@ -241,6 +269,10 @@ fn handle_connection(repositories: &Repositories, mut stream: TcpStream) -> Resu
             }
         }
         Ok(Route::Object { repo, oid }) => {
+            if let Err(error) = authorize(tokens, &head, &repo) {
+                drop(reader);
+                return Ok(http::write_reply(&mut stream, auth_error_reply(&error))?);
+            }
             let store = match repositories.get(&repo) {
                 Ok(store) => store,
                 Err(Error::UnknownRepository) => {
@@ -272,6 +304,28 @@ fn handle_connection(repositories: &Repositories, mut stream: TcpStream) -> Resu
     };
     drop(reader);
     Ok(http::write_reply(&mut stream, reply)?)
+}
+
+fn authorize(
+    tokens: Option<&StaticTokens>,
+    head: &RequestHead,
+    repo: &RepositoryName,
+) -> Result<(), AuthError> {
+    let Some(tokens) = tokens else {
+        return Ok(());
+    };
+    let token = head
+        .header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or(AuthError::Missing)?;
+    tokens.verify(token, repo, head.method).map(|_| ())
+}
+
+fn auth_error_reply(error: &AuthError) -> http::Reply {
+    match error {
+        AuthError::Missing | AuthError::Invalid => error_reply(401, "not authorized"),
+        AuthError::Forbidden => error_reply(403, "forbidden"),
+    }
 }
 
 fn health_reply() -> http::Reply {
@@ -362,10 +416,23 @@ mod tests {
     use std::io::Write;
 
     fn request(addr: SocketAddr, method: &str, target: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        request_with_token(addr, method, target, body, None)
+    }
+
+    fn request_with_token(
+        addr: SocketAddr,
+        method: &str,
+        target: &str,
+        body: &[u8],
+        token: Option<&str>,
+    ) -> (u16, Vec<u8>) {
         let mut stream = TcpStream::connect(addr).expect("connect");
+        let auth = token
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
         write!(
             stream,
-            "{method} {target} HTTP/1.1\r\nHost: test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "{method} {target} HTTP/1.1\r\nHost: test\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         )
         .expect("write");
@@ -403,6 +470,61 @@ mod tests {
         assert_eq!(status, 404);
         let (status, _) = request(server.addr(), "GET", "/v1/repos/../refs", &[]);
         assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn tokens_are_bound_to_repository_and_scope() {
+        let data = tempfile::tempdir().expect("data");
+        let repos = Repositories::new(data.path());
+        let one = RepositoryName::parse("one").expect("one");
+        repos.create(&one).expect("one");
+        let tokens = StaticTokens::from_file_value(crate::config::TokenFile {
+            token: vec![crate::auth::token_entry(
+                "reader",
+                "secret",
+                vec![one],
+                vec![etymon_auth::Scope::Read],
+            )],
+        })
+        .expect("tokens");
+        let server = Server::bind_authorized(repos, "127.0.0.1:0", tokens).expect("server");
+        assert_eq!(
+            request(server.addr(), "GET", "/v1/repos/one/refs", &[]).0,
+            401
+        );
+        assert_eq!(
+            request_with_token(
+                server.addr(),
+                "GET",
+                "/v1/repos/one/refs",
+                &[],
+                Some("secret")
+            )
+            .0,
+            200
+        );
+        assert_eq!(
+            request_with_token(
+                server.addr(),
+                "GET",
+                "/v1/repos/other/refs",
+                &[],
+                Some("secret")
+            )
+            .0,
+            403
+        );
+        assert_eq!(
+            request_with_token(
+                server.addr(),
+                "PUT",
+                "/v1/repos/one/refs",
+                b"etymon-refs 1\n",
+                Some("secret")
+            )
+            .0,
+            403
+        );
     }
 
     #[test]
