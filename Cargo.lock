@@ -647,10 +647,12 @@ dependencies = [
  "etymon-repo",
  "etymon-review",
  "etymon-semantic",
+ "etymon-server",
  "etymon-storage",
  "etymon-update",
  "etymon-workspace",
  "libc",
+ "rcgen",
  "serde_json",
  "tempfile",
 ]

@@ -48,6 +48,9 @@ chunk-params = ["etymon-odb/chunk-params"]
 
 [dev-dependencies]
 blake3 = { workspace = true }
+etymon-auth = { path = "../etymon-auth", version = "0.5.0" }
+etymon-server = { path = "../etymon-server", version = "0.5.0" }
+rcgen = "0.13"
 serde_json = { workspace = true }
 tempfile = "3"
 
