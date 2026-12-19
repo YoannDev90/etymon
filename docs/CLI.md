@@ -197,8 +197,10 @@ unsupported. `bisect reset` returns to the branch or commit recorded at
 
 ## Remotes
 
-`etymon remote add|list|set-url|remove` manages `.etymon/remotes` (one
-`<name> <address>` line, plus the `etymon-remotes 1` header).
+`etymon remote add|login|logout|list|set-url|remove` manages `.etymon/remotes`
+(one `<name> <address>` line, plus the `etymon-remotes 1` header). An address is
+a bare `host:port` or an HTTP(S) URL whose path is the repository base, such as
+`https://etymon.example.com/v1/repos/demo`.
 
 - `etymon fetch --remote <name> [--prune]` updates `refs/remotes/<name>/*`;
   `--prune` removes tracking refs the remote no longer has.
@@ -207,6 +209,13 @@ unsupported. `bisect reset` returns to the branch or commit recorded at
   `branch.<branch>.remote` and `branch.<branch>.merge` in the local config.
 - `etymon pull --remote <name> [--rebase]` fetches and then merges (or
   rebases onto) the tracking branch.
+- `etymon remote login <name>` reads a token on stdin and stores it under the
+  remote's canonical address in `.etymon/credentials` (mode `0600`);
+  `remote login --token-file <path>` reads a private file instead, and
+  `remote logout <name>` removes it.
+- A token is discovered from `ETYMON_TOKEN`, then `ETYMON_TOKEN_FILE`, then the
+  credentials store. Tokens are only sent over TLS; a token file or credentials
+  file readable by group or others is refused.
 
 The remote advertises refs in `<store>/refs` (`etymon-refs 1`, one
 `<oid> <name>` line, sorted); the ETag is the BLAKE3 of that document. A push

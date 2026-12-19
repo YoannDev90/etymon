@@ -8,6 +8,18 @@ The server is single-node in this MVP. `etyemond` remains the local
 per-repository control daemon; the server does not expose its operation-log,
 lease or integration semantics.
 
+## Status
+
+Implemented: multiple repositories under one data root, static per-repository
+tokens, TLS and trusted-proxy transport, health and readiness, structured
+request logs, graceful shutdown, URL remotes, token discovery, Docker and
+systemd packaging, and end-to-end push/clone/pull tests.
+
+Planned and not yet enforced: per-repository quotas and partial-upload sweeping
+(#59), scheduled GC/repack/backup (#60), Prometheus metrics (#61), and the full
+threat-model review (#62). Sections below marked *planned* describe the intended
+contract, not current behaviour.
+
 ## Data layout
 
 ```text
@@ -19,7 +31,7 @@ lease or integration semantics.
         objects/        # the CAS object database
         refs            # the canonical refs document
         repo            # repository header
-  backups/              # verified server backups
+  backups/              # planned: verified server backups (#60)
 ```
 
 A repository is a directory directly under `repos/`. The name is one path
@@ -35,8 +47,8 @@ path outside `repos/`.
 
 ## Configuration
 
-The server reads TOML. Command-line flags override environment variables, which
-override the file, which overrides the defaults.
+The server reads one TOML file passed with `--config`; environment variables are
+not used for server settings.
 
 ```toml
 [server]
@@ -49,14 +61,14 @@ public_url = "https://etymon.example.com"
 trusted_proxies = ["127.0.0.1/32", "10.0.0.0/8"]
 log_format = "json" # or "text"
 
-[quotas]
-max_repo_bytes = 0          # 0 is unlimited
+[quotas]                 # reserved for #59; currently not enforced
+max_repo_bytes = 0
 max_repo_objects = 0
 partial_max_age_seconds = 3600
 partial_max_bytes = 0
 partial_max_count = 0
 
-[maintenance]
+[maintenance]            # reserved for #60; currently not run
 enabled = false
 gc_interval_seconds = 0
 repack_interval_seconds = 0
@@ -106,9 +118,9 @@ The object and refs routes keep the exact CAS semantics in `docs/CAS.md`:
 | `413` | object or request body too large |
 | `416` | range not satisfiable |
 | `422` | object bytes are not canonical |
-| `429` | rate limit exceeded |
+| `429` | rate limit exceeded (planned, #59) |
 | `503` | readiness check failed |
-| `507` | repository quota exceeded |
+| `507` | repository quota exceeded (planned, #59) |
 
 Errors have a short plain-text body and `Cache-Control: no-store`. They never
 include a token or a token hash.
@@ -133,8 +145,7 @@ scopes = ["read", "append"]
 
 `Authorization: Bearer <token>` is the only accepted form. The server hashes the
 presented token with BLAKE3 and compares the hash in constant time. The token
-file is read at startup and on `SIGHUP`; a malformed reload keeps the previous
-table and logs an error.
+file is read at startup; restart the server after changing it.
 
 `etymon-server token create --repo demo --name agent-a --scope read` prints a
 new token once and appends its hash to the file.
@@ -142,11 +153,9 @@ new token once and appends its hash to the file.
 ## Health, readiness and metrics
 
 - `GET /healthz` answers `200` while the process is alive. It requires no token.
-- `GET /readyz` answers `200` when the data root is writable, the token file is
-  loaded and the configured repositories are inspectable; otherwise `503` with
-  the failing component.
-- `GET /metrics` exposes Prometheus text. Labels are bounded to repository,
-  method, status class and principal name; an object id or a token is never a
+- `GET /readyz` answers `200` when the data root is writable; otherwise `503`.
+- `GET /metrics` answers a placeholder Prometheus document. Real counters and
+  bounded labels are planned in #61; an object id or a token will never be a
   label.
 
 ## Logs
@@ -211,7 +220,7 @@ commands are in `packaging/systemd/README.md`. The data directory is
 An operator creates an empty repository before the first push:
 
 ```sh
-etymon-server repo create --data /srv/etymon demo
+etymon-server --config /etc/etymon/server.toml repo create demo
 ```
 
 The command creates `repos/demo/.etymon` with the repository header and an empty
@@ -222,49 +231,39 @@ empty refs document.
 
 ```sh
 etymon remote add origin https://etymon.example.com/v1/repos/demo
+etymon remote login origin            # reads the token on stdin
 etymon clone https://etymon.example.com/v1/repos/demo demo
 etymon push origin main
 ```
 
-A token is supplied through `ETYMON_TOKEN`, `--token-file` or
-`etymon remote login origin`. It is never part of the URL and never appears in
-`ps` output.
+A token is discovered in this order: `ETYMON_TOKEN`, `ETYMON_TOKEN_FILE`, then
+the repository credentials written by `etymon remote login` (or `--token-file`
+on that command). A token file and the credentials file must be mode `0600`.
+The token is never part of the URL and never appears in `ps` output.
 
 ## Backup and restore
 
-A server backup copies every repository, including `.etymon/refs`, plus the
-token file. It verifies a BLAKE3 manifest before it is considered complete.
-Restore into a fresh data root and run:
-
-```sh
-etymon fsck --recursive
-```
-
-on each restored repository, then start the server and check `/readyz`.
+*Planned (#60).* The intended server backup copies every repository, including
+`.etymon/refs`, plus the token file, verifies a BLAKE3 manifest before it is
+considered complete, and restores into a fresh data root. Until it exists, stop
+the server and copy the data root with the token file, then run `etymon fsck` on
+each restored repository before restarting.
 
 ## Threat model
 
-The server is an exposed service. The current review covers:
-
-- cross-repository object and refs access;
-- path traversal through repository names, object ids and encoded separators;
-- symlinks inside the data root;
-- token timing, hashing and file permissions;
-- request, header and body size limits;
-- slow clients;
-- reverse-proxy trust and `X-Forwarded-Proto` spoofing;
-- rate limits;
-- error messages that leak repository existence;
-- logs that leak secrets;
-- backup and restore permissions.
-
-Each risk has a test in `crates/etymon-server/tests/`. The MVP does not provide
-multi-tenant isolation, OIDC, SSH or a web UI.
+*Planned review (#62).* The current tests cover cross-repository isolation,
+repository-name traversal, token scopes and plaintext refusal. The full review
+will also cover symlinks inside the data root, token timing and file permissions,
+request/header/body limits, slow clients, reverse-proxy trust, rate limits,
+error messages that leak repository existence, log secrets and backup
+permissions. The MVP does not provide multi-tenant isolation, OIDC, SSH or a web
+UI.
 
 ## Limits
 
 - One object is at most 1 GiB.
-- One request body is at most 64 MiB; larger objects use `PATCH`.
 - One refs document is at most 1 MiB.
 - Repository names are at most 64 bytes.
 - The server is Linux-only, like the rest of Etymon.
+- Request body and partial-upload limits are part of #59; until then use `PATCH`
+  for large objects.
