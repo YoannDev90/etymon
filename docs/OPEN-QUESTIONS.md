@@ -494,3 +494,29 @@ Open sub-questions:
       they are properties of a workspace; `etymon-repo` keeps only the shared tree
       cache. The layering follows the lifetime, not the old crate boundary.
       `etymon-index` used to hold. Watch for it growing into three crates.
+
+## Submodules
+
+- [x] **Backup covers child repositories.** `etymon backup` copies
+      `.etymon/submodules` as nested repositories, and restore verifies them
+      with `fsck --recursive`.
+- [x] **Recursive integrity and collection.** `etymon fsck --recursive` and
+      `etymon gc --recursive` visit every child repository; `--json` returns one
+      `repositories` array.
+- [x] **Unreferenced gitlink targets.** A gitlink whose commit is not named by
+      a child ref is imported through `refs/etymon/gitlink/<oid>`, and export
+      writes that ref so the object is reachable.
+- [x] **Git submodule layout on export.** A child exported into a non-bare
+      target uses `.git/modules/<path>` and a `.git` file, as Git does.
+- [ ] **Commit-msg hooks during import/export.** The bridge writes Git bytes
+      directly; it does not run repository hooks for each imported or exported
+      commit. A hook runner would need a per-commit policy and is not part of the
+      object-level bridge yet.
+- [ ] **Root `.gitmodules` fallback.** The bridge reads `.gitmodules` from the
+      worktree it imports. A source without that file but with a parent
+      `.gitmodules` is reported as a submodule without an entry, not guessed.
+- [ ] **`submodule.<name>.url` overrides.** Local Git config can override a
+      submodule URL; the bridge currently uses the `.gitmodules` URL.
+- [ ] **Gitdirs outside the parent repository.** A submodule whose `.git` file
+      points outside the source worktree is read through that path; the
+      canonical-path cycle guard follows the worktree, not the gitdir.

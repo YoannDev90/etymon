@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use etymon_repo::{IGNORE_FILE, Repo};
@@ -265,29 +265,95 @@ fn add(languages: &[String], json_output: bool) -> Result<()> {
     Ok(())
 }
 
-fn import(file: Option<&Path>, force: bool, json_output: bool) -> Result<()> {
+fn import(file: Option<&Path>, force: bool, recursive: bool, json_output: bool) -> Result<()> {
     let repo = discover()?;
-    let source = match file {
-        Some(path) if path.is_absolute() => path.to_path_buf(),
-        Some(path) => std::env::current_dir()?.join(path),
-        None => repo.root().join(".gitignore"),
+    let sources = if recursive {
+        collect_gitignores(repo.root())?
+    } else {
+        let source = match file {
+            Some(path) if path.is_absolute() => path.to_path_buf(),
+            Some(path) => std::env::current_dir()?.join(path),
+            None => repo.root().join(".gitignore"),
+        };
+        vec![source]
     };
-    let bytes = fs::read(&source).with_context(|| format!("read {}", source.display()))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let path = ignore_path(&repo);
-    if path.exists() && !force {
+    if sources.is_empty() {
+        bail!("no .gitignore files found");
+    }
+    let repo_root = fs::canonicalize(repo.root())?;
+    for source in &sources {
+        let canonical =
+            fs::canonicalize(source).with_context(|| format!("read {}", source.display()))?;
+        if !canonical.starts_with(&repo_root) {
+            bail!("{} is outside the repository", source.display());
+        }
+    }
+    let mut converted = Vec::new();
+    let mut skipped = Vec::new();
+    for source in sources {
+        match convert(&source, force) {
+            Ok(Some((path, patterns))) => converted.push((source, path, patterns)),
+            Ok(None) => skipped.push(source),
+            Err(error) => return Err(error),
+        }
+    }
+    if !recursive && converted.is_empty() && !skipped.is_empty() {
         bail!(
             "{} already exists; use --force or `etymon ignore add`",
-            path.display()
+            skipped[0].with_file_name(IGNORE_FILE).display()
         );
     }
-    let source_root = source.parent().and_then(|path| fs::canonicalize(path).ok());
-    let repo_root = fs::canonicalize(repo.root()).ok();
-    if source_root != repo_root {
-        bail!(
-            "{} is not at the repository root; nested .gitignore files are read directly",
-            source.display()
-        );
+    if json_output {
+        if !recursive && converted.len() == 1 && skipped.is_empty() {
+            let (source, path, patterns) = &converted[0];
+            output_json::emit(&output_json::value(
+                "ignore",
+                json!({
+                    "path": path.display().to_string(),
+                    "source": source.display().to_string(),
+                    "patterns": patterns,
+                }),
+            ))?;
+        } else {
+            let entries: Vec<Value> = converted
+                .iter()
+                .map(|(source, path, patterns)| {
+                    json!({
+                        "source": source.display().to_string(),
+                        "path": path.display().to_string(),
+                        "patterns": patterns,
+                    })
+                })
+                .collect();
+            output_json::emit(&output_json::value(
+                "ignore",
+                json!({
+                    "converted": entries,
+                    "skipped": skipped.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+                }),
+            ))?;
+        }
+    } else {
+        for (source, path, patterns) in &converted {
+            println!(
+                "imported {patterns} pattern(s) from {} into {}",
+                source.display(),
+                path.display()
+            );
+        }
+        for source in &skipped {
+            println!("skipped {}: .etyignore already exists", source.display());
+        }
+    }
+    Ok(())
+}
+
+fn convert(source: &Path, force: bool) -> Result<Option<(PathBuf, usize)>> {
+    let bytes = fs::read(source).with_context(|| format!("read {}", source.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let path = source.with_file_name(IGNORE_FILE);
+    if path.exists() && !force {
+        return Ok(None);
     }
     let mut content = format!(
         "# Imported from {} by `etymon ignore import`.\n# Edit freely; this file is committed.\n\n",
@@ -305,21 +371,32 @@ fn import(file: Option<&Path>, force: bool, json_output: bool) -> Result<()> {
             !line.is_empty() && !line.starts_with('#')
         })
         .count();
-    if json_output {
-        output_json::emit(&output_json::value(
-            "ignore",
-            json!({
-                "path": path.display().to_string(),
-                "source": source.display().to_string(),
-                "patterns": patterns,
-            }),
-        ))?;
-    } else {
-        println!(
-            "imported {patterns} pattern(s) from {} into {}",
-            source.display(),
-            path.display()
-        );
+    Ok(Some((path, patterns)))
+}
+
+fn collect_gitignores(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    collect_gitignores_in(root, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+fn collect_gitignores_in(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(directory).with_context(|| format!("read {}", directory.display()))? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            let name = entry.file_name();
+            if SKIP_DIRS.iter().any(|skip| name == *skip) {
+                continue;
+            }
+            collect_gitignores_in(&entry.path(), files)?;
+        } else if file_type.is_file() && entry.file_name() == ".gitignore" {
+            files.push(entry.path());
+        }
     }
     Ok(())
 }
@@ -398,6 +475,10 @@ pub fn run(action: Option<IgnoreAction>, json_output: bool) -> Result<()> {
             show_detected(&found, json_output)
         }
         IgnoreAction::List => list(json_output),
-        IgnoreAction::Import { file, force } => import(file.as_deref(), force, json_output),
+        IgnoreAction::Import {
+            file,
+            force,
+            recursive,
+        } => import(file.as_deref(), force, recursive, json_output),
     }
 }

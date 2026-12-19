@@ -28,7 +28,7 @@ const MANIFEST_VERSION: &str = "etymon-backup: 1";
 const MANIFEST: &str = "manifest";
 const DATA: &str = "data";
 const TOP_LEVEL_FILES: [&str; 4] = ["repo", "HEAD", "ready", "git"];
-const TOP_LEVEL_DIRS: [&str; 4] = ["outbox", "log", "objects", "dicts"];
+const TOP_LEVEL_DIRS: [&str; 5] = ["outbox", "log", "objects", "dicts", "submodules"];
 
 /// Writes a verified backup of the current repository into `target`.
 pub fn backup(target: &Path, stop_daemon: bool, json_output: bool) -> Result<()> {

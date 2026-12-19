@@ -61,7 +61,9 @@ repository under the child's `.etymon/submodules`, and the report's
 `submodules` count includes every level. A canonical-path stack stops a direct
 loop, and a 32-level depth guard stops a longer cycle; either is reported as a
 skipped submodule, never followed forever. A path in `.gitmodules` that escapes
-the source worktree is refused.
+the source worktree is refused. The parser accepts quoted paths and URLs,
+comments and escaped characters, and the URL stack stops a remote cycle that a
+canonical path cannot see.
 
 Local submodules are imported when they are checked out. Remote submodules are
 not fetched implicitly: run `git submodule update --init --recursive` in the
@@ -71,15 +73,22 @@ Git's local `file` transport for local submodules. It executes Git on the source
 repository, so it is never implicit.
 
 Export writes each imported child repository into its path under the target
-worktree, then leaves the parent gitlink and `.gitmodules` in place. A parent
-exported to a bare repository reports its submodules as skipped, because there
-is no worktree path to hold them. A gitlink with no imported child repository is
+worktree, then leaves the parent gitlink and `.gitmodules` in place. The child
+uses Git's submodule layout: its gitdir lives in the parent
+`.git/modules/<path>`, and `sub/.git` is a file naming that gitdir, so
+`git -C sub` works after export. A parent exported to
+a bare repository reports its submodules as skipped, because there is no
+worktree path to hold them. A gitlink with no imported child repository is
 reported, not guessed. The parent `.gitmodules` blob is written into a
 non-bare target so a later `git submodule` command can read it.
 
-The child repositories are not part of the parent object store. Parent `fsck`
-and `gc` do not traverse them; run those commands inside each child when
-needed. A parent backup currently covers the parent repository only.
+The child repositories are not part of the parent object store. `etymon fsck
+--recursive` and `etymon gc --recursive` traverse them; `etymon backup` includes
+their durable `.etymon` state as nested repositories. A gitlink whose target
+commit is not named by any child ref is imported from the gitlink itself: the
+child keeps an internal `refs/etymon/gitlink/<oid>` ref, which export includes
+so the target object is written. Run a child command directly when it needs
+child-only output.
 
 ## Import
 

@@ -3,7 +3,8 @@
 //! `.etyignore` is the primary name; `.etymonignore` remains a legacy fallback.
 //! A root `.etyignore`/legacy file wins over a root `.gitignore`, and a nested
 //! `.etyignore` wins over a nested `.gitignore` in the same directory.
-//! `.git/info/exclude` is read as the lowest-priority root source.
+//! Git's global excludes file, `.git/info/exclude` and the root `.gitignore`
+//! are read as fallback root sources, lowest priority first.
 //!
 //! The syntax follows Git's ignore files closely enough for the common cases:
 //! comments, negation, a trailing slash for directories, a leading slash to
@@ -67,7 +68,16 @@ impl Ignore {
     /// Nested directories use the same Etymon-first order.
     pub fn load(root: &Path) -> io::Result<Self> {
         let mut root_files = Vec::new();
-        if let Some(file) = read_first(root, b"", &[".git/info/exclude"])? {
+        let git_dir = resolve_git_dir(root);
+        if git_dir.is_some()
+            && let Some(path) = global_excludes_file(git_dir.as_deref())
+            && let Some(file) = read_ignore_file(&path, b"")?
+        {
+            root_files.push(file);
+        }
+        if let Some(git_dir) = &git_dir
+            && let Some(file) = read_ignore_file(&git_dir.join("info").join("exclude"), b"")?
+        {
             root_files.push(file);
         }
         if let Some(file) = read_first(root, b"", &[IGNORE_FILE, LEGACY_IGNORE_FILE, ".gitignore"])?
@@ -158,11 +168,100 @@ impl Ignore {
     }
 }
 
+fn resolve_git_dir(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let text = fs::read_to_string(&dot_git).ok()?;
+    let path = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:").map(str::trim))?;
+    let path = Path::new(path);
+    Some(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    })
+}
+
+fn global_excludes_file(git_dir: Option<&Path>) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut files = Vec::new();
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        files.push(PathBuf::from(xdg).join("git").join("config"));
+    } else if let Some(home) = &home {
+        files.push(home.join(".config").join("git").join("config"));
+    }
+    if let Some(home) = &home {
+        files.push(home.join(".gitconfig"));
+    }
+    if let Some(git_dir) = git_dir {
+        files.push(git_dir.join("config"));
+    }
+    let mut result = None;
+    for path in files {
+        if let Some(value) = core_excludes_file(&path) {
+            result = Some(expand_tilde(&value, home.as_deref()));
+        }
+    }
+    result
+}
+
+fn core_excludes_file(path: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut in_core = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(section) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            in_core = section.trim().eq_ignore_ascii_case("core");
+            continue;
+        }
+        if !in_core {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("excludesfile") {
+            return Some(PathBuf::from(value.trim().trim_matches('"')));
+        }
+    }
+    None
+}
+
+fn expand_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
+    let Some(home) = home else {
+        return path.to_path_buf();
+    };
+    match path.strip_prefix("~") {
+        Ok(rest) => home.join(rest),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+fn read_ignore_file(path: &Path, base: &[u8]) -> io::Result<Option<IgnoreFile>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(IgnoreFile::parse(
+            base,
+            &String::from_utf8_lossy(&bytes),
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl IgnoreFile {
     fn parse(base: &[u8], text: &str) -> Self {
         let mut patterns = Vec::new();
         for line in text.lines() {
-            let line = line.trim_end_matches('\r');
+            let line = trim_trailing_spaces(line.trim_end_matches('\r'));
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -212,6 +311,24 @@ impl IgnoreFile {
             }
         }
     }
+}
+
+fn trim_trailing_spaces(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == b' ' {
+        let mut backslashes = 0;
+        let mut index = end - 1;
+        while index > 0 && bytes[index - 1] == b'\\' {
+            backslashes += 1;
+            index -= 1;
+        }
+        if backslashes % 2 == 1 {
+            break;
+        }
+        end -= 1;
+    }
+    &line[..end]
 }
 
 fn relative<'a>(path: &'a [u8], base: &[u8]) -> Option<&'a [u8]> {
@@ -366,7 +483,7 @@ fn class(pattern: &[u8], start: usize, ch: u8) -> Option<(bool, usize)> {
 mod tests {
     use std::fs;
 
-    use super::Ignore;
+    use super::{Ignore, core_excludes_file, global_excludes_file};
 
     #[test]
     fn a_directory_pattern_ignores_its_children() {
@@ -446,6 +563,52 @@ mod tests {
     }
 
     #[test]
+    fn a_gitfile_resolves_the_info_exclude_directory() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let git_dir = temp.path().join("worktrees/one");
+        fs::create_dir_all(git_dir.join("info")).expect("mkdir");
+        fs::write(git_dir.join("info/exclude"), "secret/\n").expect("exclude");
+        fs::write(
+            temp.path().join(".git"),
+            format!("gitdir: {}\n", git_dir.display()),
+        )
+        .expect("gitfile");
+        let ignore = Ignore::load(temp.path()).expect("load");
+        assert!(ignore.ignores_path(b"secret/key"));
+    }
+
+    #[test]
+    fn core_excludes_file_reads_a_quoted_value() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let config = temp.path().join("config");
+        fs::write(
+            &config,
+            "[core]\n    excludesFile = \"/tmp/global-ignore\"\n",
+        )
+        .expect("config");
+        assert_eq!(
+            core_excludes_file(&config),
+            Some(std::path::PathBuf::from("/tmp/global-ignore"))
+        );
+    }
+
+    #[test]
+    fn local_core_config_can_name_the_global_excludes_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let git_dir = temp.path().join(".git");
+        fs::create_dir_all(&git_dir).expect("mkdir");
+        fs::write(
+            git_dir.join("config"),
+            "[core]\n\texcludesFile = /tmp/local-ignore\n",
+        )
+        .expect("config");
+        assert_eq!(
+            global_excludes_file(Some(&git_dir)),
+            Some(std::path::PathBuf::from("/tmp/local-ignore"))
+        );
+    }
+
+    #[test]
     fn a_nested_etyignore_wins_over_a_nested_gitignore() {
         let temp = tempfile::tempdir().expect("tempdir");
         fs::create_dir_all(temp.path().join("src")).expect("mkdir");
@@ -454,6 +617,21 @@ mod tests {
         let ignore = Ignore::load(temp.path()).expect("load");
         assert!(ignore.ignores_path(b"src/debug.tmp"));
         assert!(!ignore.ignores_path(b"src/debug.log"));
+    }
+
+    #[test]
+    fn trailing_spaces_are_ignored_unless_escaped() {
+        let ignore = Ignore::parse("build   \nname\\ \n");
+        assert!(ignore.ignores_path(b"build"));
+        assert!(ignore.ignores_path(b"name "));
+        assert!(!ignore.ignores_path(b"name"));
+    }
+
+    #[test]
+    fn escaped_hash_and_bang_are_literal() {
+        let ignore = Ignore::parse("\\#literal\n\\!literal\n");
+        assert!(ignore.ignores_path(b"#literal"));
+        assert!(ignore.ignores_path(b"!literal"));
     }
 
     #[test]

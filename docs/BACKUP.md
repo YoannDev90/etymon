@@ -3,12 +3,12 @@
 A backup is a verified copy of the durable state of one repository:
 
 - `repo`, `HEAD`, `ready` and the Git bridge sidecar;
-- `objects/`, `dicts/`, `log/` and `outbox/`.
+- `objects/`, `dicts/`, `log/` and `outbox/`;
+- `submodules/`, including each child repository's durable `.etymon` state.
 
 Workspaces, caches, sockets and lock files are deliberately excluded: they are
-rebuildable, process-local or transient. Child repositories under
-`.etymon/submodules` are separate units and are not covered by this backup. The
-backup holds one repository, not a collection of repositories.
+rebuildable, process-local or transient. A submodule's child repository is
+included as a nested repository, not as parent objects.
 
 ## Commands
 

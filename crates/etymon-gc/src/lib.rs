@@ -245,7 +245,12 @@ pub fn reachable(db: &ObjectDb, roots: &[Oid]) -> Result<BTreeSet<Oid>, Error> {
                 queue.extend(db.chunk_oids(oid)?);
             }
             Object::Tree(tree) => {
-                queue.extend(tree.entries().iter().map(|entry| entry.oid));
+                queue.extend(
+                    tree.entries()
+                        .iter()
+                        .filter(|entry| entry.mode != EntryMode::Gitlink)
+                        .map(|entry| entry.oid),
+                );
             }
             Object::Commit(commit) => {
                 queue.push_back(commit.tree);

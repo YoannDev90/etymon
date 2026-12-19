@@ -830,11 +830,12 @@ fn a_local_submodule_is_imported_and_exported() {
     let destination = destination.path().join("git");
     let exported = export(&repo, &destination).expect("export");
     assert_eq!(exported.submodules, 1, "{exported:?}");
-    assert!(destination.join("sub/.git").is_dir());
+    assert!(destination.join("sub/.git").is_file());
     assert_eq!(
         ref_value(sub.path(), "refs/heads/main"),
         ref_value(&destination.join("sub"), "refs/heads/main")
     );
+    assert!(git(&destination, &["ls-tree", "HEAD", "sub"]).contains("160000 commit"));
     assert_eq!(
         ref_value(source.path(), "refs/heads/main"),
         ref_value(&destination, "refs/heads/main")
@@ -898,11 +899,12 @@ fn nested_local_submodules_are_imported_and_exported() {
     let destination = destination.path().join("git");
     let exported = export(&repo, &destination).expect("export");
     assert_eq!(exported.submodules, 2, "{exported:?}");
-    assert!(destination.join("sub/nested/.git").is_dir());
+    assert!(destination.join("sub/nested/.git").is_file());
     assert_eq!(
         ref_value(leaf.path(), "refs/heads/main"),
         ref_value(&destination.join("sub/nested"), "refs/heads/main")
     );
+    assert!(git(&destination, &["ls-tree", "HEAD", "sub"]).contains("160000 commit"));
     assert_eq!(
         ref_value(middle.path(), "refs/heads/main"),
         ref_value(&destination.join("sub"), "refs/heads/main")
@@ -943,4 +945,58 @@ fn a_remote_submodule_that_is_not_checked_out_is_reported() {
             .any(|note| note.contains("not checked out")),
         "{report:?}"
     );
+}
+
+#[test]
+fn a_gitlink_target_outside_the_child_refs_is_imported() {
+    let sub = tempdir().expect("submodule");
+    init_git(sub.path());
+    write(sub.path(), "a.txt", b"a\n");
+    git(sub.path(), &["add", "."]);
+    git(sub.path(), &["commit", "-q", "-m", "a"]);
+    let first = git(sub.path(), &["rev-parse", "HEAD"]).trim().to_string();
+    write(sub.path(), "b.txt", b"b\n");
+    git(sub.path(), &["add", "."]);
+    git(sub.path(), &["commit", "-q", "-m", "b"]);
+    let detached = git(sub.path(), &["rev-parse", "HEAD"]).trim().to_string();
+    git(sub.path(), &["update-ref", "refs/heads/main", &first]);
+    git(sub.path(), &["checkout", "-q", "--detach", &detached]);
+
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "base.txt", b"base\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    git(
+        source.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub.path().to_str().expect("sub path"),
+            "sub",
+        ],
+    );
+    git(source.path(), &["commit", "-q", "-m", "submodule"]);
+
+    let etymon = tempdir().expect("etymon");
+    Repo::init(etymon.path()).expect("init etymon");
+    let report = import(&Repo::open(etymon.path()).expect("open"), source.path()).expect("import");
+    assert_eq!(report.submodules, 1, "{report:?}");
+
+    let target = tempdir().expect("target");
+    export(&Repo::open(etymon.path()).expect("open"), target.path()).expect("export");
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(target.path().join("sub"))
+        .args(["cat-file", "-t", &detached])
+        .output()
+        .expect("git cat-file");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "commit");
 }

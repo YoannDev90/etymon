@@ -336,7 +336,11 @@ checkpoint verified.
 
 `ok` is false when `errors` is non-empty; the process exits unsuccessfully.
 `fsck --audit-key <public key>` also verifies the signed checkpoints and adds
-each failure to `errors`.
+each failure to `errors`. With `--recursive`, the envelope also has
+`repositories`, one object per checked repository with `repository`, `checked`,
+`reachable`, `dangling`, `dangling_total`, `truncated` and `errors`; the
+top-level counters are sums and top-level `errors` are prefixed with the
+repository label.
 
 ### `gc`
 
@@ -347,7 +351,10 @@ A dry run:
  "would_remove": ["..."], "would_remove_total": 1, "truncated": false}
 ```
 
-A real run uses `removed` and `removed_total` instead of `would_remove`.
+A real run uses `removed` and `removed_total` instead of `would_remove`. With
+`--recursive`, the envelope also has `repositories`, one object per repository
+with the same fields plus `repository`; `checked`, `reachable` and
+`changed_total` are sums.
 
 Epoch commands carry `action`:
 

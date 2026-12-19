@@ -611,9 +611,11 @@ replays onto the fetched branch. The tests are `tests/git_compat.rs`.
   paths are refused. `git import --fetch-submodules` delegates remote fetch,
   credentials and LFS smudge to `git submodule update --init --recursive`.
   Export writes each child repository into its path and writes `.gitmodules` in
-  a non-bare target; a bare target reports submodules as skipped. Parent `fsck`
-  and `gc` do not traverse child repositories, and parent backup covers only the
-  parent.
+  a non-bare target; a bare target reports submodules as skipped. Exported
+  children use Git's `.git/modules/<path>` layout with a `.git` file. `fsck` and
+  `gc` traverse child repositories with `--recursive`, and `backup` includes
+  their durable `.etymon` state as nested repositories. A gitlink target outside
+  the child refs is imported through `refs/etymon/gitlink/<oid>`.
 - Alternates are followed recursively and LFS expansion is opt-in
   (`--lfs`, with `--strict` to fail on a miss). Import is resumable because
   objects are content-addressed: rerun the same command after a crash.

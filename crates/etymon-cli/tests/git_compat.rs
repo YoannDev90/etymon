@@ -672,3 +672,160 @@ fn git_import_fetches_a_local_submodule_on_request() {
         stdout(&imported)
     );
 }
+
+#[test]
+fn ignore_import_converts_a_nested_gitignore_in_place() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path();
+    init(dir);
+    write(dir, "src/.gitignore", "*.log\n");
+    ok(run(dir, &["ignore", "import", "src/.gitignore"]));
+    assert!(dir.join("src/.etyignore").is_file());
+    assert!(!dir.join(".etyignore").exists());
+    write(dir, "src/app.log", "ignored\n");
+    write(dir, "src/app.rs", "kept\n");
+    let status = ok(run(dir, &["status"]));
+    assert!(!status.contains("src/app.log"));
+    assert!(status.contains("src/app.rs"));
+}
+
+#[test]
+fn ignore_import_recursive_converts_every_gitignore() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path();
+    init(dir);
+    write(dir, ".gitignore", "target/\n");
+    write(dir, "src/.gitignore", "*.log\n");
+    write(dir, "src/nested/.gitignore", "*.tmp\n");
+    ok(run(dir, &["ignore", "import", "--recursive"]));
+    assert!(dir.join(".etyignore").is_file());
+    assert!(dir.join("src/.etyignore").is_file());
+    assert!(dir.join("src/nested/.etyignore").is_file());
+}
+
+#[test]
+fn recursive_fsck_and_gc_visit_child_repositories() {
+    let sub = tempfile::tempdir().expect("submodule");
+    fs::create_dir_all(sub.path()).expect("mkdir sub");
+    git(sub.path(), &["init", "-q", "-b", "main"]);
+    git(sub.path(), &["config", "user.name", "Etymon Test"]);
+    git(sub.path(), &["config", "user.email", "etymon@example.test"]);
+    write(sub.path(), "lib.txt", "sub\n");
+    git(sub.path(), &["add", "."]);
+    git(sub.path(), &["commit", "-q", "-m", "sub"]);
+
+    let source = tempfile::tempdir().expect("source");
+    fs::create_dir_all(source.path()).expect("mkdir source");
+    git(source.path(), &["init", "-q", "-b", "main"]);
+    git(source.path(), &["config", "user.name", "Etymon Test"]);
+    git(
+        source.path(),
+        &["config", "user.email", "etymon@example.test"],
+    );
+    write(source.path(), "base.txt", "base\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    git(
+        source.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub.path().to_str().expect("sub path"),
+            "sub",
+        ],
+    );
+    git(source.path(), &["commit", "-q", "-m", "submodule"]);
+
+    let etymon = tempfile::tempdir().expect("etymon");
+    init(etymon.path());
+    ok(run(
+        etymon.path(),
+        &[
+            "git",
+            "import",
+            source.path().to_str().expect("source path"),
+        ],
+    ));
+
+    let fsck = ok(run(etymon.path(), &["fsck", "--recursive"]));
+    assert!(fsck.contains("repository ."), "{fsck}");
+    assert!(fsck.contains("/submodules/"), "{fsck}");
+    let gc = ok(run(etymon.path(), &["gc", "--recursive", "--dry-run"]));
+    assert!(gc.contains("repository ."), "{gc}");
+    assert!(gc.contains("/submodules/"), "{gc}");
+}
+
+#[test]
+fn backup_restores_child_repositories() {
+    let sub = tempfile::tempdir().expect("submodule");
+    fs::create_dir_all(sub.path()).expect("mkdir sub");
+    git(sub.path(), &["init", "-q", "-b", "main"]);
+    git(sub.path(), &["config", "user.name", "Etymon Test"]);
+    git(sub.path(), &["config", "user.email", "etymon@example.test"]);
+    write(sub.path(), "lib.txt", "sub\n");
+    git(sub.path(), &["add", "."]);
+    git(sub.path(), &["commit", "-q", "-m", "sub"]);
+
+    let source = tempfile::tempdir().expect("source");
+    fs::create_dir_all(source.path()).expect("mkdir source");
+    git(source.path(), &["init", "-q", "-b", "main"]);
+    git(source.path(), &["config", "user.name", "Etymon Test"]);
+    git(
+        source.path(),
+        &["config", "user.email", "etymon@example.test"],
+    );
+    write(source.path(), "base.txt", "base\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    git(
+        source.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub.path().to_str().expect("sub path"),
+            "sub",
+        ],
+    );
+    git(source.path(), &["commit", "-q", "-m", "submodule"]);
+
+    let etymon = tempfile::tempdir().expect("etymon");
+    init(etymon.path());
+    ok(run(
+        etymon.path(),
+        &[
+            "git",
+            "import",
+            source.path().to_str().expect("source path"),
+        ],
+    ));
+
+    let snapshot = tempfile::tempdir().expect("snapshot");
+    ok(run(
+        etymon.path(),
+        &["backup", snapshot.path().to_str().expect("snapshot path")],
+    ));
+    let restored = tempfile::tempdir().expect("restored");
+    let target = restored.path().join("repo");
+    ok(run(
+        etymon.path(),
+        &[
+            "restore-backup",
+            snapshot.path().to_str().expect("snapshot path"),
+            target.to_str().expect("target path"),
+        ],
+    ));
+    let children = target.join(".etymon/submodules");
+    assert!(children.is_dir());
+    let child = fs::read_dir(&children)
+        .expect("submodules")
+        .next()
+        .expect("one child")
+        .expect("child")
+        .path();
+    assert!(child.join(".etymon/repo").is_file());
+    ok(run(&target, &["fsck", "--recursive"]));
+}

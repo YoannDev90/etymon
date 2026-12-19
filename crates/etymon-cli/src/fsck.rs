@@ -16,30 +16,175 @@ use serde_json::json;
 use crate::discover;
 use crate::json;
 
+struct FsckReport {
+    checked: usize,
+    reachable: usize,
+    dangling: Vec<Oid>,
+    dangling_total: usize,
+    truncated: bool,
+    errors: Vec<String>,
+}
+
 /// Checks every object, ref and change, and reports objects no root reaches.
-pub fn run(limit: usize, audit_key: &[PathBuf], json_output: bool) -> Result<()> {
+pub fn run(limit: usize, audit_key: &[PathBuf], recursive: bool, json_output: bool) -> Result<()> {
     let repo = discover()?;
-    run_in(&repo, limit, audit_key, json_output)
+    if !recursive {
+        return run_in(&repo, limit, audit_key, json_output);
+    }
+    let mut reports = Vec::new();
+    collect_fsck_reports(&repo, ".", limit, audit_key, &mut reports)?;
+    if json_output {
+        let mut checked = 0;
+        let mut reachable = 0;
+        let mut dangling_total = 0;
+        let mut errors = Vec::new();
+        let repositories: Vec<_> = reports
+            .iter()
+            .map(|(label, report)| {
+                checked += report.checked;
+                reachable += report.reachable;
+                dangling_total += report.dangling_total;
+                errors.extend(
+                    report
+                        .errors
+                        .iter()
+                        .map(|error| format!("{label}: {error}")),
+                );
+                json!({
+                    "repository": label,
+                    "checked": report.checked,
+                    "reachable": report.reachable,
+                    "dangling": report.dangling.iter().map(|oid| oid.to_hex()).collect::<Vec<_>>(),
+                    "dangling_total": report.dangling_total,
+                    "truncated": report.truncated,
+                    "errors": report.errors,
+                })
+            })
+            .collect();
+        json::emit(&json::envelope(
+            "fsck",
+            errors.is_empty(),
+            json!({
+                "checked": checked,
+                "reachable": reachable,
+                "dangling_total": dangling_total,
+                "repositories": repositories,
+                "errors": errors,
+            }),
+        ))?;
+        if !errors.is_empty() {
+            return Err(json::reported());
+        }
+        return Ok(());
+    }
+    let mut failed = false;
+    for (label, report) in &reports {
+        println!("repository {label}");
+        if emit(report, false, false).is_err() {
+            failed = true;
+        }
+    }
+    if failed {
+        bail!("fsck failed");
+    }
+    Ok(())
 }
 
 /// Runs the same check against an already opened repository.
 pub fn run_in(repo: &Repo, limit: usize, audit_key: &[PathBuf], json_output: bool) -> Result<()> {
-    check(repo, limit, audit_key, json_output, false)
+    let report = inspect(repo, limit, audit_key)?;
+    emit(&report, json_output, false)
 }
 
 /// Runs the check without reporting success, for a caller that only needs to
 /// know whether the repository is intact.
 pub fn verify_in(repo: &Repo, limit: usize) -> Result<()> {
-    check(repo, limit, &[], false, true)
+    let report = inspect(repo, limit, &[])?;
+    if !report.errors.is_empty() {
+        bail!("{} problem(s) found", report.errors.len());
+    }
+    Ok(())
 }
 
-fn check(
+fn collect_fsck_reports(
     repo: &Repo,
+    label: &str,
     limit: usize,
     audit_key: &[PathBuf],
-    json_output: bool,
-    quiet: bool,
+    reports: &mut Vec<(String, FsckReport)>,
 ) -> Result<()> {
+    reports.push((label.to_string(), inspect(repo, limit, audit_key)?));
+    let root = Repo::metadata_dir(repo.root()).join("submodules");
+    if !root.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&root).with_context(|| format!("read {}", root.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_dir() || !path.join(".etymon").join("repo").is_file() {
+            continue;
+        }
+        let child = Repo::open(&path)?;
+        let child_label = format!("{label}/submodules/{}", entry.file_name().to_string_lossy());
+        collect_fsck_reports(&child, &child_label, limit, audit_key, reports)?;
+    }
+    Ok(())
+}
+
+fn emit(report: &FsckReport, json_output: bool, quiet: bool) -> Result<()> {
+    let shown = report.dangling.len();
+    if json_output {
+        let dangling: Vec<String> = report
+            .dangling
+            .iter()
+            .take(shown)
+            .map(|oid| oid.to_hex())
+            .collect();
+        let output = json::envelope(
+            "fsck",
+            report.errors.is_empty(),
+            json!({
+                "checked": report.checked,
+                "reachable": report.reachable,
+                "dangling": dangling,
+                "dangling_total": report.dangling_total,
+                "truncated": report.truncated,
+                "errors": report.errors,
+            }),
+        );
+        if !quiet {
+            json::emit(&output)?;
+        }
+        if !report.errors.is_empty() {
+            return Err(json::reported());
+        }
+        return Ok(());
+    }
+    if report.errors.is_empty() {
+        if !quiet {
+            for oid in report.dangling.iter().take(shown) {
+                println!("dangling {oid}");
+            }
+            if report.truncated {
+                println!(
+                    "... {} more dangling object(s)",
+                    report.dangling_total - report.dangling.len()
+                );
+            }
+            println!(
+                "checked {} object(s): {} reachable, {} unreachable",
+                report.checked, report.reachable, report.dangling_total
+            );
+        }
+        return Ok(());
+    }
+    for error in &report.errors {
+        eprintln!("fsck: {error}");
+    }
+    bail!("{} problem(s) found", report.errors.len());
+}
+
+fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckReport> {
     let log = Log::open(repo.log_dir())?;
     let mut errors = Vec::new();
     if !audit_key.is_empty() {
@@ -74,6 +219,9 @@ fn check(
             }
             Object::Tree(tree) => {
                 for entry in tree.entries() {
+                    if entry.mode == EntryMode::Gitlink {
+                        continue;
+                    }
                     let expected = if entry.mode == EntryMode::Tree {
                         ObjectType::Tree
                     } else {
@@ -243,55 +391,15 @@ fn check(
     };
     let truncated = shown < unreachable.len();
 
-    if json_output {
-        let dangling: Vec<String> = unreachable
-            .iter()
-            .take(shown)
-            .map(|oid| oid.to_hex())
-            .collect();
-        let report = json::envelope(
-            "fsck",
-            errors.is_empty(),
-            json!({
-                "checked": objects.len(),
-                "reachable": reachable.len(),
-                "dangling": dangling,
-                "dangling_total": unreachable.len(),
-                "truncated": truncated,
-                "errors": errors,
-            }),
-        );
-        if !quiet {
-            json::emit(&report)?;
-        }
-        if !errors.is_empty() {
-            return Err(json::reported());
-        }
-        return Ok(());
-    }
-
-    if errors.is_empty() {
-        if !quiet {
-            for oid in unreachable.iter().take(shown) {
-                println!("dangling {oid}");
-            }
-            if truncated {
-                println!("... {} more dangling object(s)", unreachable.len() - shown);
-            }
-            println!(
-                "checked {} object(s): {} reachable, {} unreachable",
-                objects.len(),
-                reachable.len(),
-                unreachable.len()
-            );
-        }
-        return Ok(());
-    }
-
-    for error in &errors {
-        eprintln!("fsck: {error}");
-    }
-    bail!("{} problem(s) found", errors.len());
+    let dangling_total = unreachable.len();
+    Ok(FsckReport {
+        checked: objects.len(),
+        reachable: reachable.len(),
+        dangling: unreachable.into_iter().take(shown).collect(),
+        dangling_total,
+        truncated,
+        errors,
+    })
 }
 
 /// Loads every loose object and checks that it decodes to its canonical bytes.

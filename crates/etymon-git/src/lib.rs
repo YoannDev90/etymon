@@ -303,7 +303,7 @@ pub fn fetch_submodules(worktree: &Path) -> Result<(), Error> {
 /// update the refs of the same object format. Objects are content-addressed, so
 /// rerunning an interrupted import resumes at the objects that are still missing.
 pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
-    import_with(repo, worktree, false, false)
+    import_with(repo, worktree, false, false, &[])
 }
 
 /// Imports while expanding Git LFS pointer blobs from `.git/lfs/objects`.
@@ -312,35 +312,45 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
 /// note to the report. Expansion is lossy for export: Git receives the content,
 /// not the pointer.
 pub fn import_lfs(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
-    import_with(repo, worktree, true, false)
+    import_with(repo, worktree, true, false, &[])
 }
 
 /// Like [`import_lfs`], but a missing or invalid LFS object fails the import.
 pub fn import_lfs_strict(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
-    import_with(repo, worktree, true, true)
+    import_with(repo, worktree, true, true, &[])
 }
 
 struct ImportContext<'a> {
     stack: &'a mut Vec<PathBuf>,
+    urls: &'a mut Vec<String>,
     depth: usize,
     lfs: bool,
     strict_lfs: bool,
 }
 
-fn import_with(repo: &Repo, worktree: &Path, lfs: bool, strict_lfs: bool) -> Result<Report, Error> {
+fn import_with(
+    repo: &Repo,
+    worktree: &Path,
+    lfs: bool,
+    strict_lfs: bool,
+    extra_commits: &[GitOid],
+) -> Result<Report, Error> {
     let mut stack = Vec::new();
+    let mut urls = Vec::new();
     let mut context = ImportContext {
         stack: &mut stack,
+        urls: &mut urls,
         depth: 0,
         lfs,
         strict_lfs,
     };
-    import_with_context(repo, worktree, &mut context)
+    import_with_context(repo, worktree, extra_commits, &mut context)
 }
 
 fn import_with_context(
     repo: &Repo,
     worktree: &Path,
+    extra_commits: &[GitOid],
     context: &mut ImportContext<'_>,
 ) -> Result<Report, Error> {
     let canonical = fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
@@ -356,7 +366,7 @@ fn import_with_context(
         )));
     }
     context.stack.push(canonical);
-    let result = import_inner(repo, worktree, context);
+    let result = import_inner(repo, worktree, extra_commits, context);
     context.stack.pop();
     result
 }
@@ -364,6 +374,7 @@ fn import_with_context(
 fn import_inner(
     repo: &Repo,
     worktree: &Path,
+    extra_commits: &[GitOid],
     context: &mut ImportContext<'_>,
 ) -> Result<Report, Error> {
     let git_dir = resolve_git_dir(worktree)?;
@@ -393,7 +404,7 @@ fn import_inner(
 
     let refs = read_refs(&git_dir, hash)?;
     let source_empty = refs.is_empty();
-    if source_empty && !existing {
+    if source_empty && !existing && extra_commits.is_empty() {
         return Err(Error::Unsupported(
             "the Git repository has no refs".to_string(),
         ));
@@ -429,6 +440,18 @@ fn import_inner(
             Err(error) => {
                 importer.report.skipped.push(format!("{name}: {error}"));
             }
+        }
+    }
+    for git_oid in extra_commits {
+        let name = format!("refs/etymon/gitlink/{}", git_oid.to_hex());
+        match importer.import_object(*git_oid) {
+            Ok(oid) => {
+                imported_refs.insert(name, oid);
+            }
+            Err(error) => importer
+                .report
+                .skipped
+                .push(format!("gitlink target {}: {error}", git_oid.to_hex())),
         }
     }
     if imported_refs.is_empty() && !source_empty {
@@ -527,8 +550,8 @@ fn parse_gitmodules(text: &str) -> Vec<SubmoduleSpec> {
     let mut specs = Vec::new();
     let mut current: Option<SubmoduleSpec> = None;
     for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+        let line = strip_git_config_comment(raw).trim();
+        if line.is_empty() {
             continue;
         }
         if line.starts_with('[') && line.ends_with(']') {
@@ -547,11 +570,11 @@ fn parse_gitmodules(text: &str) -> Vec<SubmoduleSpec> {
             continue;
         };
         if let Some(spec) = current.as_mut() {
-            let value = value.trim().trim_matches('"').to_string();
-            match key.trim() {
-                "path" => spec.path = value,
-                "url" => spec.url = value,
-                _ => {}
+            let value = parse_git_config_value(value);
+            if key.trim().eq_ignore_ascii_case("path") {
+                spec.path = value;
+            } else if key.trim().eq_ignore_ascii_case("url") {
+                spec.url = value;
             }
         }
     }
@@ -561,6 +584,44 @@ fn parse_gitmodules(text: &str) -> Vec<SubmoduleSpec> {
         specs.push(spec);
     }
     specs
+}
+
+fn strip_git_config_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '#' | ';' if !quoted => return &line[..index],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_git_config_value(value: &str) -> String {
+    let mut result = String::new();
+    let mut quoted = false;
+    let mut characters = value.trim().chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => quoted = !quoted,
+            '\\' if quoted => match characters.next() {
+                Some('n') => result.push('\n'),
+                Some('t') => result.push('\t'),
+                Some('b') => result.push('\u{0008}'),
+                Some(next) => result.push(next),
+                None => result.push('\\'),
+            },
+            other => result.push(other),
+        }
+    }
+    result
 }
 
 fn local_submodule_url(worktree: &Path, spec: &SubmoduleSpec) -> Option<PathBuf> {
@@ -620,8 +681,8 @@ fn open_or_init_child(root: &Path) -> Result<Repo, Error> {
 fn collect_gitlinks(
     repo: &Repo,
     refs: impl IntoIterator<Item = Oid>,
-) -> Result<BTreeSet<Vec<u8>>, Error> {
-    let mut paths = BTreeSet::new();
+) -> Result<BTreeMap<Vec<u8>, Oid>, Error> {
+    let mut paths = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for oid in refs {
         walk_gitlinks(repo, oid, &mut seen, &mut paths)?;
@@ -633,7 +694,7 @@ fn walk_gitlinks(
     repo: &Repo,
     oid: Oid,
     seen: &mut BTreeSet<Oid>,
-    paths: &mut BTreeSet<Vec<u8>>,
+    paths: &mut BTreeMap<Vec<u8>, Oid>,
 ) -> Result<(), Error> {
     if !seen.insert(oid) {
         return Ok(());
@@ -650,7 +711,7 @@ fn walk_tree_gitlinks(
     repo: &Repo,
     tree_oid: Oid,
     prefix: &mut Vec<u8>,
-    paths: &mut BTreeSet<Vec<u8>>,
+    paths: &mut BTreeMap<Vec<u8>, Oid>,
 ) -> Result<(), Error> {
     let Object::Tree(tree) = repo.read_object(tree_oid)? else {
         return Ok(());
@@ -663,7 +724,7 @@ fn walk_tree_gitlinks(
         prefix.extend_from_slice(&entry.name);
         match entry.mode {
             EntryMode::Gitlink => {
-                paths.insert(prefix.clone());
+                paths.insert(prefix.clone(), entry.oid);
             }
             EntryMode::Tree => walk_tree_gitlinks(repo, entry.oid, prefix, paths)?,
             _ => {}
@@ -730,7 +791,7 @@ fn import_submodules(
         .iter()
         .map(|spec| (spec.path.as_bytes().to_vec(), spec))
         .collect();
-    for path in collect_gitlinks(repo, refs.values().copied())? {
+    for (path, target) in collect_gitlinks(repo, refs.values().copied())? {
         let label = String::from_utf8_lossy(&path).into_owned();
         let Some(spec) = by_path.get(&path) else {
             report
@@ -744,6 +805,12 @@ fn import_submodules(
             report
                 .skipped
                 .push(format!("submodule {label}: cycle at {}", url.display()));
+            continue;
+        }
+        if context.urls.iter().any(|url| url == &spec.url) {
+            report
+                .skipped
+                .push(format!("submodule {label}: cycle at URL {}", spec.url));
             continue;
         }
         let source = match submodule_source(worktree, spec) {
@@ -767,9 +834,32 @@ fn import_submodules(
                 continue;
             }
         };
+        let child_git_dir = match resolve_git_dir(&source) {
+            Ok(git_dir) => git_dir,
+            Err(error) => {
+                report.skipped.push(format!("submodule {label}: {error}"));
+                continue;
+            }
+        };
+        let child_hash = match read_git_hash(&child_git_dir) {
+            Ok(hash) => hash,
+            Err(error) => {
+                report.skipped.push(format!("submodule {label}: {error}"));
+                continue;
+            }
+        };
+        let target = match gitlink_git_oid(target, child_hash) {
+            Ok(target) => target,
+            Err(error) => {
+                report.skipped.push(format!("submodule {label}: {error}"));
+                continue;
+            }
+        };
         let parent_depth = context.depth;
         context.depth += 1;
-        let result = import_with_context(&child, &source, context);
+        context.urls.push(spec.url.clone());
+        let result = import_with_context(&child, &source, &[target], context);
+        context.urls.pop();
         context.depth = parent_depth;
         match result {
             Ok(child_report) => {
@@ -807,6 +897,7 @@ struct ExportContext<'a> {
     stack: &'a mut Vec<PathBuf>,
     depth: usize,
     packed: bool,
+    include_gitlink_refs: bool,
 }
 
 fn export_with(repo: &Repo, worktree: &Path, packed: bool) -> Result<Report, Error> {
@@ -815,8 +906,13 @@ fn export_with(repo: &Repo, worktree: &Path, packed: bool) -> Result<Report, Err
         stack: &mut stack,
         depth: 0,
         packed,
+        include_gitlink_refs: false,
     };
-    export_with_context(repo, worktree, &mut context)
+    let report = export_with_context(repo, worktree, &mut context)?;
+    if worktree.join(".git").is_dir() {
+        absorb_submodule_gitdirs(worktree)?;
+    }
+    Ok(report)
 }
 
 fn export_with_context(
@@ -842,7 +938,10 @@ fn export_with_context(
         .state()
         .refs
         .iter()
-        .filter(|(name, _)| !name.starts_with(etymon_gc_prefix()))
+        .filter(|(name, _)| {
+            !name.starts_with(etymon_gc_prefix())
+                || (context.include_gitlink_refs && name.starts_with("refs/etymon/gitlink/"))
+        })
         .map(|(name, oid)| (name.clone(), *oid))
         .collect::<Vec<_>>();
     if candidates.is_empty() {
@@ -946,6 +1045,81 @@ fn export_with_context(
     Ok(report)
 }
 
+fn absorb_submodule_gitdirs(worktree: &Path) -> Result<(), Error> {
+    let git_dir = worktree.join(".git");
+    if !git_dir.is_dir() {
+        return Ok(());
+    }
+    absorb_submodule_gitdirs_in(worktree, &git_dir, Path::new(""))
+}
+
+fn absorb_submodule_gitdirs_in(
+    worktree: &Path,
+    git_dir: &Path,
+    prefix: &Path,
+) -> Result<(), Error> {
+    for entry in fs::read_dir(worktree)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        if path.join(".git").is_dir() {
+            let module = git_dir.join("modules").join(prefix).join(&name);
+            if let Some(parent) = module.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if module.exists() {
+                fs::remove_dir_all(&module)?;
+            }
+            fs::rename(path.join(".git"), &module)?;
+            let gitdir = relative_path(&path, &module);
+            fs::write(path.join(".git"), format!("gitdir: {}\n", gitdir.display()))?;
+            let worktree_path = relative_path(&module, &path);
+            let config_path = module.join("config");
+            let mut config = fs::read_to_string(&config_path)?;
+            config.push_str(&format!(
+                "[core]\n\tworktree = {}\n",
+                worktree_path.display()
+            ));
+            fs::write(&config_path, config)?;
+            let child_prefix = prefix.join(&name);
+            absorb_submodule_gitdirs_in(&path, git_dir, &child_prefix)?;
+        } else {
+            let child_prefix = prefix.join(&name);
+            absorb_submodule_gitdirs_in(&path, git_dir, &child_prefix)?;
+        }
+    }
+    Ok(())
+}
+
+fn relative_path(from: &Path, to: &Path) -> PathBuf {
+    let from = fs::canonicalize(from).unwrap_or_else(|_| from.to_path_buf());
+    let to = fs::canonicalize(to).unwrap_or_else(|_| to.to_path_buf());
+    let from: Vec<_> = from.components().collect();
+    let to: Vec<_> = to.components().collect();
+    let common = from
+        .iter()
+        .zip(&to)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut result = PathBuf::new();
+    for _ in common..from.len() {
+        result.push("..");
+    }
+    for component in &to[common..] {
+        result.push(component.as_os_str());
+    }
+    if result.as_os_str().is_empty() {
+        result.push(".");
+    }
+    result
+}
+
 fn export_submodules(
     repo: &Repo,
     worktree: &Path,
@@ -964,7 +1138,7 @@ fn export_submodules(
             .push("submodules are not exported into a bare repository".to_string());
         return Ok(());
     }
-    for path in gitlinks {
+    for (path, _) in gitlinks {
         let label = String::from_utf8_lossy(&path).into_owned();
         if context.depth > 32 {
             report.skipped.push(format!(
@@ -989,9 +1163,12 @@ fn export_submodules(
         let child = Repo::open(&child_root)?;
         let target = worktree.join(OsStr::from_bytes(&path));
         let parent_depth = context.depth;
+        let parent_gitlinks = context.include_gitlink_refs;
         context.stack.push(canonical);
         context.depth += 1;
+        context.include_gitlink_refs = true;
         let result = export_with_context(&child, &target, context);
+        context.include_gitlink_refs = parent_gitlinks;
         context.depth = parent_depth;
         context.stack.pop();
         match result {
@@ -1897,4 +2074,27 @@ fn write_ref(git_dir: &Path, name: &str, oid: GitOid) -> Result<(), Error> {
     }
     fs::write(path, format!("{}\n", oid.to_hex()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_gitmodules;
+
+    #[test]
+    fn gitmodules_quoted_values_and_comments() {
+        let specs = parse_gitmodules(
+            "[submodule \"one\"]\n\tpath = \"sub dir\" # trailing\n\turl = \"../repo#fragment\"\n[submodule \"two\"]\nPATH = two\nURL = https://example.test/repo.git\n",
+        );
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].path, "sub dir");
+        assert_eq!(specs[0].url, "../repo#fragment");
+        assert_eq!(specs[1].path, "two");
+        assert_eq!(specs[1].url, "https://example.test/repo.git");
+    }
+
+    #[test]
+    fn gitmodules_escaped_quote_is_literal() {
+        let specs = parse_gitmodules("[submodule \"one\"]\npath = one\nurl = \"a\\\"b\"\n");
+        assert_eq!(specs[0].url, "a\"b");
+    }
 }

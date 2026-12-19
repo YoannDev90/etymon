@@ -1054,6 +1054,9 @@ enum Command {
         /// Public audit key to verify signed checkpoints; repeatable.
         #[arg(long = "audit-key")]
         audit_key: Vec<PathBuf>,
+        /// Check every child repository under .etymon/submodules.
+        #[arg(long)]
+        recursive: bool,
     },
     /// Back up the durable repository state into a verified directory.
     Backup {
@@ -1081,6 +1084,9 @@ enum Command {
         /// Maximum number of objects to report; zero means no limit.
         #[arg(long, default_value_t = 0)]
         limit: usize,
+        /// Collect every child repository under .etymon/submodules.
+        #[arg(long)]
+        recursive: bool,
         /// Manage collection epochs.
         #[command(subcommand)]
         action: Option<GcAction>,
@@ -1452,7 +1458,11 @@ fn run_json(command: Command) -> Result<()> {
         } => lineage::history(&symbol, &rev, path.as_deref(), limit, true),
         Command::Blame { path, rev, limit } => lineage::blame(&path, &rev, limit, true),
         Command::Audit { action } => audit::run(action, true),
-        Command::Fsck { limit, audit_key } => fsck::run(limit, &audit_key, true),
+        Command::Fsck {
+            limit,
+            audit_key,
+            recursive,
+        } => fsck::run(limit, &audit_key, recursive, true),
         Command::Backup {
             target,
             stop_daemon,
@@ -1465,8 +1475,9 @@ fn run_json(command: Command) -> Result<()> {
         Command::Gc {
             dry_run,
             limit,
+            recursive,
             action,
-        } => gc::run(dry_run, action, limit, true),
+        } => gc::run(dry_run, action, limit, recursive, true),
         Command::Dictionary {
             train,
             size,
@@ -2019,7 +2030,11 @@ fn run_human(command: Command) -> Result<()> {
         } => lineage::history(&symbol, &rev, path.as_deref(), limit, false),
         Command::Blame { path, rev, limit } => lineage::blame(&path, &rev, limit, false),
         Command::Audit { action } => audit::run(action, false),
-        Command::Fsck { limit, audit_key } => fsck::run(limit, &audit_key, false),
+        Command::Fsck {
+            limit,
+            audit_key,
+            recursive,
+        } => fsck::run(limit, &audit_key, recursive, false),
         Command::Backup {
             target,
             stop_daemon,
@@ -2032,8 +2047,9 @@ fn run_human(command: Command) -> Result<()> {
         Command::Gc {
             dry_run,
             limit,
+            recursive,
             action,
-        } => gc::run(dry_run, action, limit, false),
+        } => gc::run(dry_run, action, limit, recursive, false),
         Command::Dictionary {
             train,
             size,
@@ -2172,6 +2188,9 @@ enum IgnoreAction {
         /// Overwrite an existing .etyignore.
         #[arg(long)]
         force: bool,
+        /// Convert every .gitignore in the repository.
+        #[arg(long)]
+        recursive: bool,
     },
 }
 
