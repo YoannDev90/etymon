@@ -117,7 +117,7 @@ The object and refs routes keep the exact CAS semantics in `docs/CAS.md`:
 | `413` | object or request body too large |
 | `416` | range not satisfiable |
 | `422` | object bytes are not canonical |
-| `429` | rate limit exceeded (planned, #59) |
+| `429` | rate limit exceeded (reserved, not enforced) |
 | `503` | readiness check failed |
 | `507` | repository or partial-upload quota exceeded |
 
