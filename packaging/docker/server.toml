@@ -1,0 +1,19 @@
+[server]
+data = "/data"
+listen = "0.0.0.0:8443"
+tokens = "/data/tokens.toml"
+log_format = "json"
+
+[quotas]
+max_repo_bytes = 0
+max_repo_objects = 0
+partial_max_age_seconds = 3600
+partial_max_bytes = 0
+partial_max_count = 0
+
+[maintenance]
+enabled = false
+gc_interval_seconds = 0
+repack_interval_seconds = 0
+backup_interval_seconds = 0
+backup_keep = 7

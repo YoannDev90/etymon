@@ -17,7 +17,7 @@ class Etymon < Formula
   end
 
   def install
-    bin.install "etymon", "etyemond"
+    bin.install "etymon", "etyemond", "etymon-server"
     generate_completions_from_executable(bin/"etymon", "completion")
   end
 

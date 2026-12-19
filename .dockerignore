@@ -1,0 +1,13 @@
+target
+.git
+.etymon
+.etymon-workspace
+site/node_modules
+site/dist
+site/.astro
+fuzz/target
+fuzz/artifacts
+fuzz/corpus
+.openhands
+.agent_tmp
+*.profraw

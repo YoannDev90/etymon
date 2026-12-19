@@ -16,6 +16,7 @@ etymon-odb = { path = "../etymon-odb", version = "0.5.0" }
 etymon-storage = { path = "../etymon-storage", version = "0.5.0" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 thiserror.workspace = true
+webpki-roots = "1"
 
 [dev-dependencies]
 rcgen = "0.13"

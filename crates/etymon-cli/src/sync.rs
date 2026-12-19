@@ -20,7 +20,8 @@ use etymon_refs::Head;
 use etymon_repo::{Repo, materialize_fresh};
 use etymon_storage::atomic_write;
 
-use crate::{actor, cas, discover, now_seconds, remote};
+use crate::remote_url::RemoteAddress;
+use crate::{actor, cas, credentials, discover, now_seconds, remote};
 
 const REMOTES_HEADER: &str = "etymon-remotes 1";
 
@@ -35,7 +36,7 @@ pub fn clone(
     json_output: bool,
 ) -> Result<()> {
     ensure_empty(directory)?;
-    let client = cas::client(cas::parse_server(server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(server, tls_ca, tls_server_name)?;
     let advertised = client.refs().context("read remote refs")?;
     if advertised.refs.is_empty() {
         bail!("remote {server} has no refs");
@@ -120,7 +121,7 @@ pub fn fetch(
 ) -> Result<()> {
     let repo = discover()?;
     let server = remote_addr(&repo, server, remote_name)?;
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(&server, tls_ca, tls_server_name)?;
     let updated = fetch_into(&repo, &client, remote_name, force)?;
     let mut pruned = Vec::new();
     if prune {
@@ -193,7 +194,7 @@ pub fn push(
             .ok_or_else(|| anyhow!("HEAD is detached; pass --branch"))?
             .to_string(),
     };
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(&server, tls_ca, tls_server_name)?;
     let ref_name = format!("refs/heads/{branch}");
     validate_ref_name(&ref_name)?;
     let local = *log
@@ -337,7 +338,7 @@ pub fn pull(
 ) -> Result<()> {
     let repo = discover()?;
     let server = remote_addr(&repo, server, remote_name)?;
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(&server, tls_ca, tls_server_name)?;
     fetch_into(&repo, &client, remote_name, force)?;
 
     let branch = match branch {
@@ -597,6 +598,8 @@ fn write_remote(repo: &Repo, name: &str, address: &str) -> Result<()> {
     if name.is_empty() || address.is_empty() || address.contains(char::is_whitespace) {
         bail!("invalid remote {name:?} {address:?}");
     }
+    crate::remote_url::RemoteAddress::parse(address)
+        .with_context(|| format!("invalid remote address {address:?}"))?;
     let mut remotes = read_remotes(repo)?;
     remotes.insert(name.to_string(), address.to_string());
     write_remotes(repo, &remotes)
@@ -623,6 +626,35 @@ pub fn remote_add(name: &str, address: &str) -> Result<()> {
     }
     write_remote(&repo, name, address)?;
     println!("added {name} {address}");
+    Ok(())
+}
+
+/// Stores a token for a configured remote.
+pub fn remote_login(name: &str, token_file: Option<&Path>) -> Result<()> {
+    let repo = discover()?;
+    let address = read_remote(&repo, name)?.ok_or_else(|| anyhow!("no remote {name}"))?;
+    let remote = RemoteAddress::parse(&address)?;
+    let token = match token_file {
+        Some(path) => credentials::read_token_file(path)?,
+        None => match std::env::var("ETYMON_TOKEN") {
+            Ok(token) if !token.trim().is_empty() => token.trim().to_string(),
+            _ => credentials::token_from_stdin()?,
+        },
+    };
+    credentials::set(&repo, &remote.to_string(), &token)?;
+    println!("stored a token for {name}");
+    Ok(())
+}
+
+/// Removes a stored token for a configured remote.
+pub fn remote_logout(name: &str) -> Result<()> {
+    let repo = discover()?;
+    let address = read_remote(&repo, name)?.ok_or_else(|| anyhow!("no remote {name}"))?;
+    let remote = RemoteAddress::parse(&address)?;
+    if !credentials::remove(&repo, &remote.to_string())? {
+        bail!("no stored token for {name}");
+    }
+    println!("removed the token for {name}");
     Ok(())
 }
 
@@ -682,7 +714,7 @@ pub fn delete_remote_branch(
 ) -> Result<()> {
     let repo = discover()?;
     let server = remote_addr(&repo, server, remote_name)?;
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(&server, tls_ca, tls_server_name)?;
     let ref_name = format!("refs/heads/{branch}");
     let mut advertised = client.refs().context("read remote refs")?;
     if advertised.refs.remove(&ref_name).is_none() {

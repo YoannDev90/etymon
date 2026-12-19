@@ -148,7 +148,9 @@ impl Method {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    /// The wire method name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
             Self::Head => "HEAD",
@@ -363,6 +365,7 @@ pub struct Client {
     addr: SocketAddr,
     token: Option<String>,
     tls: Option<(Arc<ClientConfig>, ServerName<'static>)>,
+    base: String,
 }
 
 impl fmt::Debug for Client {
@@ -371,6 +374,7 @@ impl fmt::Debug for Client {
             .field("addr", &self.addr)
             .field("token", &self.token.as_ref().map(|_| ".."))
             .field("tls", &self.tls.is_some())
+            .field("base", &self.base)
             .finish()
     }
 }
@@ -383,6 +387,7 @@ impl Client {
             addr,
             token: None,
             tls: None,
+            base: String::new(),
         }
     }
 
@@ -399,6 +404,32 @@ impl Client {
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
+    }
+
+    /// Prefixes every request target with a repository base path.
+    #[must_use]
+    pub fn with_base_path(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Whether this client uses TLS.
+    #[must_use]
+    pub fn uses_tls(&self) -> bool {
+        self.tls.is_some()
+    }
+
+    /// Requires TLS with the platform's webpki roots.
+    pub fn with_tls_system_roots(mut self, server_name: &str) -> Result<Self, Error> {
+        let server_name = ServerName::try_from(server_name.to_string())
+            .map_err(|_| Error::TlsConfig(format!("{server_name:?} is not a server name")))?;
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        self.tls = Some((Arc::new(config), server_name));
+        Ok(self)
     }
 
     /// Reads the refs the remote advertises.
@@ -744,6 +775,11 @@ impl Client {
             None => Box::new(tcp),
         };
 
+        let target = if self.base.is_empty() {
+            target.to_string()
+        } else {
+            format!("{}{}", self.base, target)
+        };
         write!(
             stream,
             "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -1047,7 +1083,8 @@ fn read_response<R: BufRead>(reader: &mut R, body_expected: bool) -> Result<Http
     Ok(response)
 }
 
-struct Reply {
+/// One HTTP reply produced by the object plane.
+pub struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -1055,7 +1092,9 @@ struct Reply {
 }
 
 impl Reply {
-    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+    /// Builds a reply with a status and a body.
+    #[must_use]
+    pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status,
             headers: Vec::new(),
@@ -1064,12 +1103,28 @@ impl Reply {
         }
     }
 
-    fn header(mut self, name: &str, value: impl Into<String>) -> Self {
+    /// The response status.
+    #[must_use]
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// The number of body bytes.
+    #[must_use]
+    pub fn body_len(&self) -> usize {
+        self.body.len()
+    }
+
+    /// Adds one response header.
+    #[must_use]
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Self {
         self.headers.push((name.to_string(), value.into()));
         self
     }
 
-    fn declared(mut self, length: u64) -> Self {
+    /// Declares a content length that differs from the body length.
+    #[must_use]
+    pub fn declared(mut self, length: u64) -> Self {
         self.declared_length = Some(length);
         self
     }
@@ -1108,6 +1163,32 @@ fn handle_connection<S: Read + Write>(
     };
     drop(reader);
     write_reply(&mut stream, reply)
+}
+
+/// Routes a parsed request against one store, without authentication.
+///
+/// The multi-repository server parses the repository prefix, rewrites the
+/// target to the single-store form and calls this function. Authentication is
+/// performed by the caller before this point.
+pub fn route_request<R: BufRead>(
+    store: &Store,
+    head: &RequestHead,
+    reader: &mut R,
+) -> Result<Reply, Error> {
+    let mut rate = RateLimit::unlimited();
+    route(store, None, true, head, reader, &mut rate)
+}
+
+/// Converts an object-plane error into the reply a server should send.
+#[must_use]
+pub fn error_reply_for(error: &Error) -> Reply {
+    match error {
+        Error::Store(error) => store_error_reply(error),
+        Error::Unauthorized => error_reply(401, "not authorized"),
+        Error::RateLimited => error_reply(429, "rate limit exceeded"),
+        Error::TooLarge => error_reply(413, "request body is too large"),
+        _ => error_reply(400, &error.to_string()),
+    }
 }
 
 fn route<R: BufRead>(
@@ -1512,7 +1593,8 @@ fn error_reply(status: u16, message: &str) -> Reply {
         .header("cache-control", "no-store")
 }
 
-fn write_reply<W: Write>(stream: &mut W, reply: Reply) -> Result<(), Error> {
+/// Writes a reply to a stream.
+pub fn write_reply<W: Write>(stream: &mut W, reply: Reply) -> Result<(), Error> {
     let reason = match reply.status {
         200 => "OK",
         201 => "Created",
@@ -1545,7 +1627,8 @@ fn write_reply<W: Write>(stream: &mut W, reply: Reply) -> Result<(), Error> {
 trait ReadWrite: Read + Write {}
 impl<T: Read + Write> ReadWrite for T {}
 
-fn server_config(certificate: &Path, key: &Path) -> Result<ServerConfig, Error> {
+/// Builds a TLS server configuration from a PEM certificate chain and key.
+pub fn server_config(certificate: &Path, key: &Path) -> Result<ServerConfig, Error> {
     let certificates = read_certificates(certificate)?;
     let key = PrivateKeyDer::from_pem_file(key)?;
     Ok(ServerConfig::builder()

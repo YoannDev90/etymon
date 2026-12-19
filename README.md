@@ -41,8 +41,8 @@ sharing of derived intelligence.
 
 Linux x86-64 and arm64 releases are on the
 [releases page](https://github.com/YoannDev90/etymon/releases). The installer
-reads the latest release, verifies its SHA-256, and installs `etymon` and
-`etyemond` together:
+reads the latest release, verifies its SHA-256, and installs `etymon`,
+`etyemond` and `etymon-server` together:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/YoannDev90/etymon/main/install.sh
@@ -53,7 +53,7 @@ It installs into `~/.local/bin` for a user and `/usr/local/bin` for root; use
 `--dir DIR` to choose another directory. `--auto-update` also installs a daily
 systemd timer.
 
-Update both binaries in place with:
+Update the local binaries in place with:
 
 ```sh
 etymon update
@@ -83,6 +83,8 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 - [docs/BACKUP.md](docs/BACKUP.md) — backup and restore.
 - [docs/GC.md](docs/GC.md) — collection roots, epochs and the writer guard.
 - [docs/CAS.md](docs/CAS.md) — the HTTP object plane.
+- [docs/SERVER.md](docs/SERVER.md) — the self-hosted multi-repository server,
+  its configuration, tokens and deployment.
 - [docs/DAEMON.md](docs/DAEMON.md) — the daemon, leases, authorization and Raft.
 - [docs/AUDIT.md](docs/AUDIT.md) — signed audit checkpoints.
 - [docs/HOOKS.md](docs/HOOKS.md) — repository hooks: which ones run, and how to
@@ -95,9 +97,10 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 Early, and working: object store, atomic log, daemon and Raft cluster, workspaces,
 semantic diff and call graph across 31 tree-sitter grammars, affected-test
 selection, lineage, a portable derived-artifact index, signed audit checkpoints,
-a review screen, repository hooks, and a Git import/export bridge for loose and
-packed SHA-1 and SHA-256 objects, with incremental and resumable import and
-checked-out submodules as child repositories.
+a review screen, repository hooks, a self-hosted multi-repository HTTP server,
+and a Git import/export bridge for loose and packed SHA-1 and SHA-256 objects,
+with incremental and resumable import and checked-out submodules as child
+repositories.
 
 ## License
 
