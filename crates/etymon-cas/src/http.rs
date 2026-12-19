@@ -148,7 +148,9 @@ impl Method {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    /// The wire method name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
             Self::Head => "HEAD",
@@ -1067,6 +1069,18 @@ impl Reply {
         }
     }
 
+    /// The response status.
+    #[must_use]
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// The number of body bytes.
+    #[must_use]
+    pub fn body_len(&self) -> usize {
+        self.body.len()
+    }
+
     /// Adds one response header.
     #[must_use]
     pub fn header(mut self, name: &str, value: impl Into<String>) -> Self {
@@ -1579,7 +1593,8 @@ pub fn write_reply<W: Write>(stream: &mut W, reply: Reply) -> Result<(), Error> 
 trait ReadWrite: Read + Write {}
 impl<T: Read + Write> ReadWrite for T {}
 
-fn server_config(certificate: &Path, key: &Path) -> Result<ServerConfig, Error> {
+/// Builds a TLS server configuration from a PEM certificate chain and key.
+pub fn server_config(certificate: &Path, key: &Path) -> Result<ServerConfig, Error> {
     let certificates = read_certificates(certificate)?;
     let key = PrivateKeyDer::from_pem_file(key)?;
     Ok(ServerConfig::builder()

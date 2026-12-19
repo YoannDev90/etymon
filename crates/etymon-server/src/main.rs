@@ -1,6 +1,8 @@
 //! The `etymon-server` binary.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -8,7 +10,7 @@ use etymon_auth::Scope;
 use etymon_server::auth::{StaticTokens, generate_token, token_entry};
 use etymon_server::config::{Config, TokenFile};
 use etymon_server::route::RepositoryName;
-use etymon_server::server::{Repositories, Server};
+use etymon_server::server::{Options, Repositories, Server};
 
 #[derive(Debug, Parser)]
 #[command(version, about = "The self-hosted multi-repository Etymon server")]
@@ -82,13 +84,19 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let server = match tokens {
-                Some(tokens) => {
-                    Server::bind_authorized(repositories, config.server.listen.as_str(), tokens)
-                }
-                None => Server::bind(repositories, config.server.listen.as_str()),
-            }
+            let server = Server::bind_with_options(
+                repositories,
+                config.server.listen.as_str(),
+                Options {
+                    tokens,
+                    tls_cert: config.server.tls_cert.clone(),
+                    tls_key: config.server.tls_key.clone(),
+                    trusted_proxies: config.server.trusted_proxies.clone(),
+                    log_format: config.server.log_format,
+                },
+            )
             .with_context(|| format!("listen on {}", config.server.listen))?;
+            install_signals(server.shutdown_flag())?;
             println!("serving on {}", server.addr());
             server.run()?;
         }
@@ -115,5 +123,25 @@ fn main() -> Result<()> {
             println!("{token}");
         }
     }
+    Ok(())
+}
+
+fn install_signals(flag: Arc<AtomicBool>) -> Result<()> {
+    let mut signals = signal_hook::iterator::Signals::new([
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGINT,
+    ])
+    .context("install signal handlers")?;
+    std::thread::spawn(move || {
+        let mut first = true;
+        for _ in signals.forever() {
+            if first {
+                flag.store(true, Ordering::Relaxed);
+                first = false;
+            } else {
+                std::process::exit(130);
+            }
+        }
+    });
     Ok(())
 }

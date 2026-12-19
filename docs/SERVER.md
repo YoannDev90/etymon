@@ -67,7 +67,8 @@ backup_keep = 7
 `tls_cert` and `tls_key` are either both present or both absent. A bearer token
 is refused on a plaintext connection. Plaintext is accepted only from a
 `trusted_proxies` CIDR when the request carries `X-Forwarded-Proto: https`; the
-proxy must strip any client-supplied forwarding header.
+proxy must strip any client-supplied forwarding header. A request from an
+untrusted address that carries the header is still plaintext.
 
 The default listen address is `127.0.0.1:8443`. The default token path is
 `<data>/tokens.toml`.
@@ -151,16 +152,16 @@ new token once and appends its hash to the file.
 ## Logs
 
 One structured line per request. `log_format = "text"` renders a human line;
-`log_format = "json"` renders one JSON object per line. Fields are time, request
-id, method, route, repository, principal name, status, bytes and duration.
-`Authorization`, token values, token hashes and object payloads are never
-logged.
+`log_format = "json"` renders one JSON object per line. Fields are time (Unix milliseconds), request id, method, route,
+repository, principal name, status, bytes and duration. `Authorization`, token
+values, token hashes and object payloads are never logged.
 
 ## Shutdown
 
-`SIGTERM` stops accepting new connections, drains in-flight requests with a
-timeout, flushes logs and exits `0`. A second signal exits immediately. An
-in-flight upload either completes or leaves a resumable partial file.
+`SIGTERM` or `SIGINT` stops accepting new connections, lets the current request
+finish, flushes logs and exits `0`. A second signal exits immediately with
+status `130`. An in-flight upload either completes or leaves a resumable
+partial file.
 
 ## Deployment
 

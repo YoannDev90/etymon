@@ -1,19 +1,23 @@
 //! The multi-repository HTTP listener.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use etymon_auth::Principal;
 use etymon_cas::Store;
 use etymon_cas::http::{self, RequestHead};
 use etymon_repo::Repo;
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::auth::{AuthError, StaticTokens};
+use crate::config::LogFormat;
+use crate::logging::{self, Event};
 use crate::route::{self, RepositoryName, Route, RouteError};
 
 /// Largest request head accepted.
@@ -40,6 +44,27 @@ pub enum Error {
     /// The server was already stopped.
     #[error("server already stopped")]
     Stopped,
+    /// TLS needs both a certificate and a key.
+    #[error("tls_cert and tls_key must be given together")]
+    TlsPair,
+    /// A trusted proxy is not a CIDR.
+    #[error("invalid trusted proxy {0:?}")]
+    InvalidProxy(String),
+}
+
+/// Options for one server process.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Static tokens. `None` serves without authentication.
+    pub tokens: Option<StaticTokens>,
+    /// PEM certificate chain.
+    pub tls_cert: Option<PathBuf>,
+    /// PEM private key.
+    pub tls_key: Option<PathBuf>,
+    /// CIDRs whose `X-Forwarded-Proto: https` is trusted.
+    pub trusted_proxies: Vec<String>,
+    /// Request-log rendering.
+    pub log_format: LogFormat,
 }
 
 /// The open stores under one data root.
@@ -116,6 +141,61 @@ impl Repositories {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Cidr {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl Cidr {
+    fn parse(value: &str) -> Result<Self, Error> {
+        let (address, prefix) = value
+            .split_once('/')
+            .ok_or_else(|| Error::InvalidProxy(value.to_string()))?;
+        let network = address
+            .parse::<IpAddr>()
+            .map_err(|_| Error::InvalidProxy(value.to_string()))?;
+        let prefix = prefix
+            .parse::<u8>()
+            .map_err(|_| Error::InvalidProxy(value.to_string()))?;
+        let max = if network.is_ipv4() { 32 } else { 128 };
+        if prefix > max {
+            return Err(Error::InvalidProxy(value.to_string()));
+        }
+        Ok(Self { network, prefix })
+    }
+
+    fn contains(self, address: IpAddr) -> bool {
+        match (self.network, address) {
+            (IpAddr::V4(network), IpAddr::V4(address)) => {
+                if self.prefix == 0 {
+                    true
+                } else {
+                    u32::from(network) >> (32 - self.prefix)
+                        == u32::from(address) >> (32 - self.prefix)
+                }
+            }
+            (IpAddr::V6(network), IpAddr::V6(address)) => {
+                if self.prefix == 0 {
+                    true
+                } else {
+                    u128::from(network) >> (128 - self.prefix)
+                        == u128::from(address) >> (128 - self.prefix)
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+struct Runtime {
+    repositories: Repositories,
+    tokens: Option<Arc<StaticTokens>>,
+    trusted: Vec<Cidr>,
+    tls: Option<Arc<ServerConfig>>,
+    log_format: LogFormat,
+}
+
 /// An HTTP server for several repositories.
 pub struct Server {
     addr: SocketAddr,
@@ -126,7 +206,7 @@ pub struct Server {
 impl Server {
     /// Binds a listener and starts serving `repositories`.
     pub fn bind(repositories: Repositories, addr: impl ToSocketAddrs) -> Result<Self, Error> {
-        Self::bind_with_auth(repositories, addr, None)
+        Self::bind_with_options(repositories, addr, Options::default())
     }
 
     /// Binds a listener and requires a static token for every repository route.
@@ -135,32 +215,105 @@ impl Server {
         addr: impl ToSocketAddrs,
         tokens: StaticTokens,
     ) -> Result<Self, Error> {
-        Self::bind_with_auth(repositories, addr, Some(Arc::new(tokens)))
+        Self::bind_with_options(
+            repositories,
+            addr,
+            Options {
+                tokens: Some(tokens),
+                ..Options::default()
+            },
+        )
     }
 
-    fn bind_with_auth(
+    /// Binds a listener with TLS and no token requirement.
+    pub fn bind_tls(
         repositories: Repositories,
         addr: impl ToSocketAddrs,
-        tokens: Option<Arc<StaticTokens>>,
+        certificate: &Path,
+        key: &Path,
     ) -> Result<Self, Error> {
+        Self::bind_with_options(
+            repositories,
+            addr,
+            Options {
+                tls_cert: Some(certificate.to_path_buf()),
+                tls_key: Some(key.to_path_buf()),
+                ..Options::default()
+            },
+        )
+    }
+
+    /// Binds a listener with TLS and static tokens.
+    pub fn bind_authorized_tls(
+        repositories: Repositories,
+        addr: impl ToSocketAddrs,
+        tokens: StaticTokens,
+        certificate: &Path,
+        key: &Path,
+    ) -> Result<Self, Error> {
+        Self::bind_with_options(
+            repositories,
+            addr,
+            Options {
+                tokens: Some(tokens),
+                tls_cert: Some(certificate.to_path_buf()),
+                tls_key: Some(key.to_path_buf()),
+                ..Options::default()
+            },
+        )
+    }
+
+    /// Binds a listener with every server option.
+    pub fn bind_with_options(
+        repositories: Repositories,
+        addr: impl ToSocketAddrs,
+        options: Options,
+    ) -> Result<Self, Error> {
+        let tls = match (&options.tls_cert, &options.tls_key) {
+            (Some(certificate), Some(key)) => {
+                Some(Arc::new(http::server_config(certificate, key)?))
+            }
+            (None, None) => None,
+            _ => return Err(Error::TlsPair),
+        };
+        let trusted = options
+            .trusted_proxies
+            .iter()
+            .map(|proxy| Cidr::parse(proxy))
+            .collect::<Result<Vec<_>, _>>()?;
+        std::fs::create_dir_all(&repositories.root)?;
+
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let repositories = Arc::new(repositories);
-        let tokens_for_thread = tokens;
+        let runtime = Arc::new(Runtime {
+            repositories,
+            tokens: options.tokens.map(Arc::new),
+            trusted,
+            tls,
+            log_format: options.log_format,
+        });
         let handle = thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => {
+                    Ok((stream, peer)) => {
                         if flag.load(Ordering::Relaxed) {
                             break;
                         }
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-                        let _ =
-                            handle_connection(&repositories, tokens_for_thread.as_deref(), stream);
+                        let trusted = runtime.trusted.iter().any(|cidr| cidr.contains(peer.ip()));
+                        if let Some(config) = runtime.tls.as_ref() {
+                            let Ok(connection) = ServerConnection::new(config.clone()) else {
+                                continue;
+                            };
+                            let mut stream = StreamOwned::new(connection, stream);
+                            let _ = handle_connection(&runtime, trusted, true, &mut stream, peer);
+                        } else {
+                            let _ = handle_connection(&runtime, trusted, false, stream, peer);
+                        }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -180,6 +333,12 @@ impl Server {
     #[must_use]
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Returns the flag a signal handler sets to stop accepting.
+    #[must_use]
+    pub fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
     }
 
     /// Serves until stopped.
@@ -206,11 +365,16 @@ impl Drop for Server {
     }
 }
 
-fn handle_connection(
-    repositories: &Repositories,
-    tokens: Option<&StaticTokens>,
-    mut stream: TcpStream,
+fn handle_connection<S: Read + Write>(
+    runtime: &Runtime,
+    trusted: bool,
+    transport_tls: bool,
+    mut stream: S,
+    peer: SocketAddr,
 ) -> Result<(), Error> {
+    let request_id = logging::next_request_id();
+    let started = Instant::now();
+    let remote = peer.to_string();
     let mut reader = BufReader::new(&mut stream);
     let head_bytes = match read_head(&mut reader) {
         Ok(bytes) => bytes,
@@ -232,93 +396,113 @@ fn handle_connection(
             )?);
         }
     };
+    let secure = transport_tls
+        || (trusted
+            && head
+                .header("x-forwarded-proto")
+                .is_some_and(|value| value.eq_ignore_ascii_case("https")));
 
-    let reply = match route::parse(&head.target) {
+    let route = route::parse(&head.target);
+    let (repo_label, route_label) = route_labels(&route);
+    let mut principal_label = None;
+    let reply = match route {
         Ok(Route::Health) => health_reply(),
-        Ok(Route::Ready) => ready_reply(repositories),
+        Ok(Route::Ready) => ready_reply(&runtime.repositories),
         Ok(Route::Metrics) => metrics_reply(),
-        Ok(Route::Refs(repo)) => {
-            if let Err(error) = authorize(tokens, &head, &repo) {
-                drop(reader);
-                return Ok(http::write_reply(&mut stream, auth_error_reply(&error))?);
-            }
-            let store = match repositories.get(&repo) {
-                Ok(store) => store,
-                Err(Error::UnknownRepository) => {
-                    drop(reader);
-                    return Ok(http::write_reply(
-                        &mut stream,
-                        error_reply(404, "unknown repository"),
-                    )?);
+        Ok(Route::Refs(repo)) => match authorize(runtime.tokens.as_deref(), &head, &repo, secure) {
+            Ok(principal) => {
+                principal_label = principal.map(|principal| principal.id().to_string());
+                match runtime.repositories.get(&repo) {
+                    Ok(store) => {
+                        let inner = RequestHead {
+                            target: "/refs".to_string(),
+                            ..head.clone()
+                        };
+                        match http::route_request(&store, &inner, &mut reader) {
+                            Ok(reply) => reply,
+                            Err(error) => http::error_reply_for(&error),
+                        }
+                    }
+                    Err(Error::UnknownRepository) => error_reply(404, "unknown repository"),
+                    Err(error) => error_reply(500, &error.to_string()),
                 }
-                Err(error) => {
-                    drop(reader);
-                    return Ok(http::write_reply(
-                        &mut stream,
-                        error_reply(500, &error.to_string()),
-                    )?);
-                }
-            };
-            let inner = RequestHead {
-                target: "/refs".to_string(),
-                ..head.clone()
-            };
-            match http::route_request(&store, &inner, &mut reader) {
-                Ok(reply) => reply,
-                Err(error) => http::error_reply_for(&error),
             }
-        }
+            Err(error) => auth_error_reply(&error),
+        },
         Ok(Route::Object { repo, oid }) => {
-            if let Err(error) = authorize(tokens, &head, &repo) {
-                drop(reader);
-                return Ok(http::write_reply(&mut stream, auth_error_reply(&error))?);
-            }
-            let store = match repositories.get(&repo) {
-                Ok(store) => store,
-                Err(Error::UnknownRepository) => {
-                    drop(reader);
-                    return Ok(http::write_reply(
-                        &mut stream,
-                        error_reply(404, "unknown repository"),
-                    )?);
+            match authorize(runtime.tokens.as_deref(), &head, &repo, secure) {
+                Ok(principal) => {
+                    principal_label = principal.map(|principal| principal.id().to_string());
+                    match runtime.repositories.get(&repo) {
+                        Ok(store) => {
+                            let inner = RequestHead {
+                                target: format!("/objects/{oid}"),
+                                ..head.clone()
+                            };
+                            match http::route_request(&store, &inner, &mut reader) {
+                                Ok(reply) => reply,
+                                Err(error) => http::error_reply_for(&error),
+                            }
+                        }
+                        Err(Error::UnknownRepository) => error_reply(404, "unknown repository"),
+                        Err(error) => error_reply(500, &error.to_string()),
+                    }
                 }
-                Err(error) => {
-                    drop(reader);
-                    return Ok(http::write_reply(
-                        &mut stream,
-                        error_reply(500, &error.to_string()),
-                    )?);
-                }
-            };
-            let inner = RequestHead {
-                target: format!("/objects/{oid}"),
-                ..head.clone()
-            };
-            match http::route_request(&store, &inner, &mut reader) {
-                Ok(reply) => reply,
-                Err(error) => http::error_reply_for(&error),
+                Err(error) => auth_error_reply(&error),
             }
         }
         Err(RouteError::NotFound) => error_reply(404, "not found"),
         Err(RouteError::BadRequest(message)) => error_reply(400, &message),
     };
     drop(reader);
-    Ok(http::write_reply(&mut stream, reply)?)
+    let status = reply.status();
+    let bytes = reply.body_len();
+    let result = http::write_reply(&mut stream, reply);
+    logging::emit(
+        runtime.log_format,
+        &Event {
+            request_id,
+            remote: &remote,
+            method: head.method.as_str(),
+            route: route_label,
+            repo: repo_label.as_deref(),
+            principal: principal_label.as_deref(),
+            status,
+            bytes,
+            duration: started.elapsed(),
+        },
+    );
+    Ok(result?)
+}
+
+fn route_labels(route: &Result<Route, RouteError>) -> (Option<String>, &'static str) {
+    match route {
+        Ok(Route::Health) => (None, "health"),
+        Ok(Route::Ready) => (None, "ready"),
+        Ok(Route::Metrics) => (None, "metrics"),
+        Ok(Route::Refs(repo)) => (Some(repo.as_str().to_string()), "refs"),
+        Ok(Route::Object { repo, .. }) => (Some(repo.as_str().to_string()), "object"),
+        Err(_) => (None, "unknown"),
+    }
 }
 
 fn authorize(
     tokens: Option<&StaticTokens>,
     head: &RequestHead,
     repo: &RepositoryName,
-) -> Result<(), AuthError> {
+    secure: bool,
+) -> Result<Option<Principal>, AuthError> {
     let Some(tokens) = tokens else {
-        return Ok(());
+        return Ok(None);
     };
     let token = head
         .header("authorization")
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(AuthError::Missing)?;
-    tokens.verify(token, repo, head.method).map(|_| ())
+    if !secure {
+        return Err(AuthError::Invalid);
+    }
+    tokens.verify(token, repo, head.method).map(Some)
 }
 
 fn auth_error_reply(error: &AuthError) -> http::Reply {
@@ -380,7 +564,7 @@ fn read_head<R: Read>(reader: &mut R) -> Result<Vec<u8>, std::io::Error> {
 }
 
 /// Reads one HTTP response from a stream.
-pub fn read_response(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), std::io::Error> {
+pub fn read_response<R: Read>(stream: &mut R) -> Result<(u16, Vec<u8>), std::io::Error> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -432,7 +616,7 @@ mod tests {
             .unwrap_or_default();
         write!(
             stream,
-            "{method} {target} HTTP/1.1\r\nHost: test\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            "{method} {target} HTTP/1.1\r\nHost: test\r\nX-Forwarded-Proto: https\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         )
         .expect("write");
@@ -487,7 +671,16 @@ mod tests {
             )],
         })
         .expect("tokens");
-        let server = Server::bind_authorized(repos, "127.0.0.1:0", tokens).expect("server");
+        let server = Server::bind_with_options(
+            repos,
+            "127.0.0.1:0",
+            Options {
+                tokens: Some(tokens),
+                trusted_proxies: vec!["127.0.0.1/32".to_string()],
+                ..Options::default()
+            },
+        )
+        .expect("server");
         assert_eq!(
             request(server.addr(), "GET", "/v1/repos/one/refs", &[]).0,
             401
@@ -534,5 +727,96 @@ mod tests {
         let server = Server::bind(repos, "127.0.0.1:0").expect("server");
         assert_eq!(request(server.addr(), "GET", "/healthz", &[]).0, 200);
         assert_eq!(request(server.addr(), "GET", "/readyz", &[]).0, 200);
+    }
+
+    #[test]
+    fn shutdown_flag_stops_the_listener() {
+        let data = tempfile::tempdir().expect("data");
+        let repos = Repositories::new(data.path());
+        let server = Server::bind(repos, "127.0.0.1:0").expect("server");
+        server.shutdown_flag().store(true, Ordering::Relaxed);
+        server.run().expect("shutdown");
+    }
+
+    #[test]
+    fn tls_accepts_a_token_without_a_proxy() {
+        let data = tempfile::tempdir().expect("data");
+        let repos = Repositories::new(data.path());
+        let one = RepositoryName::parse("one").expect("one");
+        repos.create(&one).expect("one");
+        let tokens = StaticTokens::from_file_value(crate::config::TokenFile {
+            token: vec![crate::auth::token_entry(
+                "reader",
+                "secret",
+                vec![one],
+                vec![etymon_auth::Scope::Read],
+            )],
+        })
+        .expect("tokens");
+        let generated =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("certificate");
+        let cert = data.path().join("cert.pem");
+        let key = data.path().join("key.pem");
+        std::fs::write(&cert, generated.cert.pem()).expect("cert");
+        std::fs::write(&key, generated.key_pair.serialize_pem()).expect("key");
+        let server =
+            Server::bind_authorized_tls(repos, "127.0.0.1:0", tokens, &cert, &key).expect("server");
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(
+                generated.cert.der().to_vec(),
+            ))
+            .expect("root");
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connection = rustls::ClientConnection::new(
+            Arc::new(config),
+            rustls::pki_types::ServerName::try_from("localhost").expect("name"),
+        )
+        .expect("client");
+        let tcp = TcpStream::connect(server.addr()).expect("connect");
+        let mut stream = StreamOwned::new(connection, tcp);
+        write!(
+            stream,
+            "GET /v1/repos/one/refs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write");
+        assert_eq!(read_response(&mut stream).expect("response").0, 200);
+    }
+
+    #[test]
+    fn trusted_proxy_can_mark_plaintext_as_secure() {
+        let data = tempfile::tempdir().expect("data");
+        let repos = Repositories::new(data.path());
+        let one = RepositoryName::parse("one").expect("one");
+        repos.create(&one).expect("one");
+        let tokens = StaticTokens::from_file_value(crate::config::TokenFile {
+            token: vec![crate::auth::token_entry(
+                "reader",
+                "secret",
+                vec![one],
+                vec![etymon_auth::Scope::Read],
+            )],
+        })
+        .expect("tokens");
+        let server = Server::bind_with_options(
+            repos,
+            "127.0.0.1:0",
+            Options {
+                tokens: Some(tokens),
+                trusted_proxies: vec!["127.0.0.1/32".to_string()],
+                ..Options::default()
+            },
+        )
+        .expect("server");
+        let mut stream = TcpStream::connect(server.addr()).expect("connect");
+        write!(
+            stream,
+            "GET /v1/repos/one/refs HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer secret\r\nX-Forwarded-Proto: https\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write");
+        assert_eq!(read_response(&mut stream).expect("response").0, 200);
     }
 }
