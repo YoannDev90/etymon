@@ -170,6 +170,22 @@ and the same `server.toml`.
 
 ### Docker
 
+The release workflow publishes `ghcr.io/yoanndev90/etymon-server` for amd64 and
+arm64. Build the same image locally with:
+
+```sh
+docker build -t etymon-server .
+```
+
+The root `docker-compose.yml` runs one container with an `etymon-data` volume and
+the example configuration in `packaging/docker/server.toml`:
+
+```sh
+docker compose up --build
+```
+
+A direct run mounts the configuration and a token file:
+
 ```sh
 docker run --rm -p 8443:8443 \
   -v etymon-data:/data \
@@ -178,34 +194,17 @@ docker run --rm -p 8443:8443 \
   --config /etc/etymon/server.toml
 ```
 
-The image runs as a non-root user and exposes `/healthz` as its healthcheck.
+The image runs as uid 10001, owns `/data`, and uses `curl --fail
+http://127.0.0.1:8443/healthz` as its healthcheck. The container configuration
+uses plaintext on `0.0.0.0:8443`; put TLS in the container or configure a trusted
+reverse proxy before accepting tokens.
 
 ### systemd
 
-```ini
-[Unit]
-Description=Etymon server
-After=network-online.target
-
-[Service]
-User=etymon
-Group=etymon
-StateDirectory=etymon
-EnvironmentFile=-/etc/etymon/server.env
-ExecStart=/usr/local/bin/etymon-server --config /etc/etymon/server.toml
-Restart=on-failure
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/etymon
-
-[Install]
-WantedBy=multi-user.target
-```
-
-The data directory is `/var/lib/etymon`; the example configuration is
-`/etc/etymon/server.toml`.
+`packaging/systemd/etymon-server.service` is the unit;
+`packaging/systemd/server.toml` is the matching configuration. The install
+commands are in `packaging/systemd/README.md`. The data directory is
+`/var/lib/etymon`; the example configuration is `/etc/etymon/server.toml`.
 
 ## Repository creation
 

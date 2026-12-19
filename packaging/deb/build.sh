@@ -22,6 +22,9 @@ install -m 0755 "$stage/etymon" "$root/usr/bin/etymon"
 "$stage/etymon" completion zsh > "$root/usr/share/zsh/vendor-completions/_etymon"
 "$stage/etymon" completion fish > "$root/usr/share/fish/vendor_completions.d/etymon.fish"
 install -m 0755 "$stage/etyemond" "$root/usr/bin/etyemond"
+if [ -x "$stage/etymon-server" ]; then
+  install -m 0755 "$stage/etymon-server" "$root/usr/bin/etymon-server"
+fi
 install -m 0644 "$stage/README.md" "$root/usr/share/doc/etymon/README.md"
 install -m 0644 "$stage/LICENSE" "$root/usr/share/doc/etymon/LICENSE"
 install -m 0644 "$stage/CHANGELOG.md" "$root/usr/share/doc/etymon/CHANGELOG.md"
@@ -38,7 +41,8 @@ Homepage: https://github.com/YoannDev90/etymon
 Description: Version control that understands your code
  Etymon stores objects by content hash and tracks symbols and structure,
  so a moved or renamed function is still recognized as the same function.
- It ships the etymon command line and the etyemond daemon.
+ It ships the etymon command line, the etyemond daemon and the
+ multi-repository etymon-server.
 EOF
 
 mkdir -p "$(dirname "$output")"

@@ -13,3 +13,6 @@ crates/*/sbom.json
 
 # Local agent working memory
 /.openhands/
+
+# Local agent scratch files
+/.agent_tmp/

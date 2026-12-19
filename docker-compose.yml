@@ -1,0 +1,21 @@
+services:
+  etymon-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ghcr.io/yoanndev90/etymon-server:latest
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    volumes:
+      - etymon-data:/data
+      - ./packaging/docker/server.toml:/etc/etymon/server.toml:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8443/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  etymon-data:

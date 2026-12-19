@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install etymon and etyemond from a GitHub release, then optionally install a
+# Install etymon, etyemond and etymon-server from a GitHub release, then optionally install a
 # systemd timer that runs `etymon update --quiet` once a day.
 set -euo pipefail
 
@@ -15,7 +15,7 @@ Usage: install.sh [options]
 
 Options:
   --version TAG       Install a specific release, such as v0.4.0 or 0.4.0.
-  --dir DIR           Install both binaries into DIR.
+  --dir DIR           Install the binaries into DIR.
   --auto-update       Install and enable a daily systemd update timer.
   --no-auto-update    Do not install a timer (the default).
   --quiet             Print less.
@@ -161,11 +161,14 @@ mkdir -p "$install_dir"
 install_dir="$(cd "$install_dir" && pwd -P)"
 install -m 0755 "${temporary}/${stage}/etymon" "${install_dir}/etymon"
 install -m 0755 "${temporary}/${stage}/etyemond" "${install_dir}/etyemond"
+if [[ -f "${temporary}/${stage}/etymon-server" ]]; then
+    install -m 0755 "${temporary}/${stage}/etymon-server" "${install_dir}/etymon-server"
+fi
 
 "${install_dir}/etymon" --version >/dev/null
 
 if [[ $quiet -eq 0 ]]; then
-    printf 'Installed etymon and etyemond in %s\n' "$install_dir"
+    printf 'Installed etymon, etyemond and etymon-server in %s\n' "$install_dir"
     case ":${PATH}:" in
         *":${install_dir}:"*) ;;
         *) printf 'Add %s to PATH to run etymon from any directory.\n' "$install_dir" ;;

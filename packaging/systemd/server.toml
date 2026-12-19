@@ -1,0 +1,23 @@
+[server]
+data = "/var/lib/etymon"
+listen = "0.0.0.0:8443"
+tls_cert = "/etc/etymon/tls/fullchain.pem"
+tls_key = "/etc/etymon/tls/privkey.pem"
+tokens = "/var/lib/etymon/tokens.toml"
+public_url = "https://etymon.example.com"
+trusted_proxies = []
+log_format = "json"
+
+[quotas]
+max_repo_bytes = 0
+max_repo_objects = 0
+partial_max_age_seconds = 3600
+partial_max_bytes = 0
+partial_max_count = 0
+
+[maintenance]
+enabled = false
+gc_interval_seconds = 0
+repack_interval_seconds = 0
+backup_interval_seconds = 0
+backup_keep = 7
