@@ -1,22 +1,25 @@
 //! The multi-repository HTTP listener.
 
 use std::collections::HashMap;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use anyhow::{Context, Result, bail};
 use etymon_auth::Principal;
 use etymon_cas::Store;
 use etymon_cas::http::{self, Method, RequestHead};
+use etymon_log::Log;
 use etymon_repo::Repo;
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 use crate::auth::{AuthError, StaticTokens};
-use crate::config::{LogFormat, QuotaSection};
+use crate::config::{LogFormat, MaintenanceSection, QuotaSection};
 use crate::logging::{self, Event};
 use crate::route::{self, RepositoryName, Route, RouteError};
 
@@ -67,6 +70,8 @@ pub struct Options {
     pub log_format: LogFormat,
     /// Per-repository and partial-upload quotas.
     pub quotas: QuotaSection,
+    /// Scheduled GC, repack and backup.
+    pub maintenance: MaintenanceSection,
 }
 
 /// The open stores under one data root.
@@ -222,6 +227,7 @@ struct Runtime {
     tls: Option<Arc<ServerConfig>>,
     log_format: LogFormat,
     quotas: QuotaSection,
+    maintenance: MaintenanceSection,
 }
 
 /// An HTTP server for several repositories.
@@ -229,6 +235,7 @@ pub struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    maintenance: Option<JoinHandle<()>>,
 }
 
 impl Server {
@@ -323,7 +330,18 @@ impl Server {
             tls,
             log_format: options.log_format,
             quotas: options.quotas,
+            maintenance: options.maintenance.clone(),
         });
+        let maintenance = if options.maintenance.enabled {
+            let runtime = Arc::clone(&runtime);
+            let flag = Arc::clone(&stop);
+            let settings = options.maintenance.clone();
+            Some(thread::spawn(move || {
+                maintenance_loop(runtime, &flag, &settings)
+            }))
+        } else {
+            None
+        };
         let handle = thread::spawn(move || {
             let mut last_sweep = Instant::now();
             while !flag.load(Ordering::Relaxed) {
@@ -360,6 +378,7 @@ impl Server {
             addr,
             stop,
             handle: Some(handle),
+            maintenance,
         })
     }
 
@@ -380,7 +399,13 @@ impl Server {
         let handle = self.handle.take().ok_or(Error::Stopped)?;
         handle
             .join()
-            .map_err(|_| Error::Io(std::io::Error::other("server thread panicked")))
+            .map_err(|_| Error::Io(std::io::Error::other("server thread panicked")))?;
+        if let Some(maintenance) = self.maintenance.take() {
+            maintenance
+                .join()
+                .map_err(|_| Error::Io(std::io::Error::other("maintenance thread panicked")))?;
+        }
+        Ok(())
     }
 
     /// Stops accepting and waits for the worker to leave.
@@ -388,6 +413,9 @@ impl Server {
         self.stop.store(true, Ordering::Relaxed);
         let _ = TcpStream::connect(self.addr);
         if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.maintenance.take() {
             let _ = handle.join();
         }
     }
@@ -586,6 +614,248 @@ fn declared_size(head: &RequestHead) -> Option<u64> {
         return Some(total);
     }
     head.content_length
+}
+
+#[derive(Clone, Copy)]
+enum Maintenance {
+    Gc,
+    Repack,
+    Backup,
+}
+
+fn maintenance_loop(runtime: Arc<Runtime>, stop: &AtomicBool, settings: &MaintenanceSection) {
+    let mut next_gc = deadline(settings.gc_interval_seconds);
+    let mut next_repack = deadline(settings.repack_interval_seconds);
+    let mut next_backup = deadline(settings.backup_interval_seconds);
+    while !stop.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_secs(1));
+        let now = Instant::now();
+        if next_gc.is_some_and(|deadline| now >= deadline) {
+            run_maintenance(&runtime, Maintenance::Gc);
+            next_gc = deadline(settings.gc_interval_seconds);
+        }
+        if next_repack.is_some_and(|deadline| now >= deadline) {
+            run_maintenance(&runtime, Maintenance::Repack);
+            next_repack = deadline(settings.repack_interval_seconds);
+        }
+        if next_backup.is_some_and(|deadline| now >= deadline) {
+            run_maintenance(&runtime, Maintenance::Backup);
+            next_backup = deadline(settings.backup_interval_seconds);
+        }
+    }
+}
+
+fn deadline(seconds: u64) -> Option<Instant> {
+    (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds))
+}
+
+fn run_maintenance(runtime: &Runtime, task: Maintenance) {
+    let root = runtime.repositories.root().join("repos");
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Ok(name) = RepositoryName::parse(name) else {
+            continue;
+        };
+        let Ok(repo) = Repo::open(&entry.path()) else {
+            continue;
+        };
+        let result = match task {
+            Maintenance::Gc => gc_repository(&repo),
+            Maintenance::Repack => repack_repository(&repo),
+            Maintenance::Backup => backup_repository(
+                &repo,
+                &runtime.repositories.root().join("backups"),
+                runtime.maintenance.backup_keep,
+            ),
+        };
+        if let Err(error) = result {
+            eprintln!(
+                "etymon-server: maintenance for {} failed: {error}",
+                name.as_str()
+            );
+        }
+    }
+}
+
+fn gc_repository(repo: &Repo) -> Result<()> {
+    let _guard = repo.lock_gc_exclusive()?;
+    let log = Log::open_writer(repo.log_dir())?;
+    let roots = etymon_gc::roots(repo, &log)?;
+    let roots: Vec<_> = roots.into_iter().collect();
+    let report = etymon_gc::collect(repo.objects(), &roots)?;
+    if !report.removed.is_empty() {
+        eprintln!(
+            "etymon-server: collected {} object(s) in {}",
+            report.removed.len(),
+            repo.root().display()
+        );
+    }
+    Ok(())
+}
+
+fn repack_repository(repo: &Repo) -> Result<()> {
+    let _guard = repo.lock_gc_exclusive()?;
+    for oid in repo.objects().oids()? {
+        repo.objects().repack(oid)?;
+    }
+    Ok(())
+}
+
+fn backup_repository(repo: &Repo, backups: &Path, keep: u32) -> Result<()> {
+    let Some(name) = repo.root().file_name().and_then(|name| name.to_str()) else {
+        bail!("repository path has no UTF-8 name");
+    };
+    let root = backups.join(name);
+    fs::create_dir_all(&root)?;
+    let stamp = now_millis();
+    let mut destination = root.join(format!("{stamp:020}"));
+    let mut suffix = 0;
+    while destination.exists() {
+        suffix += 1;
+        destination = root.join(format!("{stamp:020}-{suffix}"));
+    }
+    let staging = root.join(format!(".tmp-{stamp:020}-{suffix}"));
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    fs::create_dir_all(&staging)?;
+    let result = {
+        let _guard = repo.lock_gc_shared()?;
+        copy_durable(repo, &staging)
+    };
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    fs::rename(&staging, &destination)?;
+    prune_backups(&root, keep)?;
+    Ok(())
+}
+
+const BACKUP_FILES: [&str; 5] = ["repo", "HEAD", "ready", "git", "refs"];
+const BACKUP_DIRS: [&str; 5] = ["outbox", "log", "objects", "dicts", "submodules"];
+
+fn copy_durable(repo: &Repo, destination: &Path) -> Result<()> {
+    let metadata = Repo::metadata_dir(repo.root());
+    let mut files = Vec::new();
+    for name in BACKUP_FILES {
+        if metadata.join(name).is_file() {
+            files.push(PathBuf::from(name));
+        }
+    }
+    for name in BACKUP_DIRS {
+        let path = metadata.join(name);
+        if path.is_dir() {
+            walk(&path, Path::new(name), &mut files)?;
+        }
+    }
+    files.sort();
+
+    let mut entries = Vec::with_capacity(files.len());
+    let mut bytes = 0u64;
+    for relative in &files {
+        let source = metadata.join(relative);
+        let target = destination.join("data").join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let (length, digest) = copy_hashed(&source, &target)?;
+        let path = relative
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("backup path is not UTF-8"))?;
+        entries.push((path.to_string(), length, digest));
+        bytes = bytes.saturating_add(length);
+    }
+    let mut body = String::new();
+    for (path, length, digest) in &entries {
+        body.push_str(&format!("{digest}\t{length}\t{path}\n"));
+    }
+    let digest = blake3::hash(body.as_bytes()).to_hex().to_string();
+    let manifest = format!(
+        "etymon-server-backup: 1\ncreated: {}\nentries: {}\nbytes: {bytes}\ndigest: {digest}\n\n{body}",
+        now_millis(),
+        entries.len()
+    );
+    fs::write(destination.join("manifest"), manifest)?;
+    Ok(())
+}
+
+fn walk(root: &Path, relative: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = relative.join(&name);
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            walk(&entry.path(), &path, files)?;
+        } else if kind.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn copy_hashed(source: &Path, destination: &Path) -> Result<(u64, String)> {
+    let mut input = File::open(source).with_context(|| format!("open {}", source.display()))?;
+    let mut output =
+        File::create(destination).with_context(|| format!("create {}", destination.display()))?;
+    let mut hasher = blake3::Hasher::new();
+    let mut length = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        output.write_all(&buffer[..read])?;
+        hasher.update(&buffer[..read]);
+        length += read as u64;
+    }
+    Ok((length, hasher.finalize().to_hex().to_string()))
+}
+
+fn prune_backups(root: &Path, keep: u32) -> Result<()> {
+    if keep == 0 {
+        return Ok(());
+    }
+    let mut backups = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let stamp = name.split('-').next().unwrap_or(name);
+        let Ok(stamp) = stamp.parse::<u128>() else {
+            continue;
+        };
+        backups.push((stamp, entry.path()));
+    }
+    backups.sort_by_key(|(stamp, _)| *stamp);
+    while backups.len() > keep as usize {
+        let (_, path) = backups.remove(0);
+        fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0)
 }
 
 fn route_labels(route: &Result<Route, RouteError>) -> (Option<String>, &'static str) {
@@ -840,6 +1110,32 @@ mod tests {
         let server = Server::bind(repos, "127.0.0.1:0").expect("server");
         assert_eq!(request(server.addr(), "GET", "/healthz", &[]).0, 200);
         assert_eq!(request(server.addr(), "GET", "/readyz", &[]).0, 200);
+    }
+
+    #[test]
+    fn maintenance_backup_writes_a_verified_manifest() {
+        let data = tempfile::tempdir().expect("data");
+        let repos = Repositories::new(data.path());
+        let one = RepositoryName::parse("one").expect("one");
+        repos.create(&one).expect("one");
+        let repo = Repo::open(&data.path().join("repos/one")).expect("repo");
+        let backups = data.path().join("backups");
+        backup_repository(&repo, &backups, 2).expect("backup");
+        let root = backups.join("one");
+        let entry = std::fs::read_dir(&root)
+            .expect("backups")
+            .next()
+            .expect("one backup")
+            .expect("entry");
+        let manifest = std::fs::read_to_string(entry.path().join("manifest")).expect("manifest");
+        let (header, body) = manifest.split_once("\n\n").expect("body");
+        assert!(header.contains("etymon-server-backup: 1"));
+        let digest = header
+            .lines()
+            .find_map(|line| line.strip_prefix("digest: "))
+            .expect("digest");
+        assert_eq!(digest, blake3::hash(body.as_bytes()).to_hex().to_string());
+        assert!(entry.path().join("data/repo").is_file());
     }
 
     #[test]

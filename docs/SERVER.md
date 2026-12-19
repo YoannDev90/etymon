@@ -13,12 +13,13 @@ lease or integration semantics.
 Implemented: multiple repositories under one data root, static per-repository
 tokens, TLS and trusted-proxy transport, health and readiness, structured
 request logs, graceful shutdown, URL remotes, token discovery, Docker and
-systemd packaging, end-to-end push/clone/pull tests, per-repository quotas and
-partial-upload sweeping (#59).
+systemd packaging, end-to-end push/clone/pull tests, per-repository quotas,
+partial-upload sweeping (#59), and scheduled GC, repack and verified snapshots
+(#60).
 
-Planned and not yet enforced: scheduled GC/repack/backup (#60), Prometheus
-metrics (#61), and the full threat-model review (#62). Sections below marked
-*planned* describe the intended contract, not current behaviour.
+Planned and not yet enforced: Prometheus metrics (#61) and the full threat-model
+review (#62). Sections below marked *planned* describe the intended contract,
+not current behaviour.
 
 ## Data layout
 
@@ -31,7 +32,7 @@ metrics (#61), and the full threat-model review (#62). Sections below marked
         objects/        # the CAS object database
         refs            # the canonical refs document
         repo            # repository header
-  backups/              # planned: verified server backups (#60)
+  backups/              # verified snapshots, <repo>/<timestamp>/
 ```
 
 A repository is a directory directly under `repos/`. The name is one path
@@ -68,9 +69,9 @@ partial_max_age_seconds = 3600
 partial_max_bytes = 0
 partial_max_count = 0
 
-[maintenance]            # reserved for #60; currently not run
+[maintenance]
 enabled = false
-gc_interval_seconds = 0
+gc_interval_seconds = 0       # 0 disables this task
 repack_interval_seconds = 0
 backup_interval_seconds = 0
 backup_keep = 7
@@ -163,6 +164,25 @@ repository. The server prunes abandoned partials every 60 seconds: it removes
 anything older than `partial_max_age_seconds`, then the oldest uploads until the
 byte and count limits hold. `0` disables that limit. Pruning runs only for
 repositories the process has opened.
+
+## Maintenance
+
+`[maintenance].enabled` starts one background thread. Each task has its own
+interval; `0` disables it. A failing repository is logged and the next one is
+tried.
+
+- **GC** takes the exclusive collection guard and the log writer, collects the
+  current roots, and removes unreachable objects.
+- **Repack** takes the same guard and rewrites every object with the current
+  format and dictionary.
+- **Backup** takes the shared collection guard and copies the durable state into
+  `backups/<repo>/<timestamp>/data`, then writes a
+  `etymon-server-backup: 1` manifest with one BLAKE3 digest per file.
+  `backup_keep` keeps the newest snapshots; `0` keeps all.
+
+A backup is a valid prefix of a live repository, not an instant. To restore,
+stop the server, copy `data/` back into a fresh `repos/<repo>/.etymon`, and run
+`etymon fsck` before restarting.
 
 ## Health, readiness and metrics
 
@@ -257,11 +277,10 @@ The token is never part of the URL and never appears in `ps` output.
 
 ## Backup and restore
 
-*Planned (#60).* The intended server backup copies every repository, including
-`.etymon/refs`, plus the token file, verifies a BLAKE3 manifest before it is
-considered complete, and restores into a fresh data root. Until it exists, stop
-the server and copy the data root with the token file, then run `etymon fsck` on
-each restored repository before restarting.
+The maintenance backup copies each repository's durable `.etymon` state,
+including `refs`, objects, dictionaries and the log, and writes a BLAKE3
+manifest. It does not copy the token file or caches. Restore manually as
+described under Maintenance, then run `etymon fsck` on each repository.
 
 ## Threat model
 

@@ -94,6 +94,7 @@ fn main() -> Result<()> {
                     trusted_proxies: config.server.trusted_proxies.clone(),
                     log_format: config.server.log_format,
                     quotas: config.quotas.clone(),
+                    maintenance: config.maintenance.clone(),
                 },
             )
             .with_context(|| format!("listen on {}", config.server.listen))?;

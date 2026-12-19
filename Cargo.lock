@@ -904,6 +904,8 @@ dependencies = [
  "etymon-auth",
  "etymon-cas",
  "etymon-core",
+ "etymon-gc",
+ "etymon-log",
  "etymon-repo",
  "etymon-storage",
  "getrandom 0.2.17",
