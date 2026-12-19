@@ -35,7 +35,7 @@ pub fn clone(
     json_output: bool,
 ) -> Result<()> {
     ensure_empty(directory)?;
-    let client = cas::client(cas::parse_server(server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(server, tls_ca, tls_server_name)?;
     let advertised = client.refs().context("read remote refs")?;
     if advertised.refs.is_empty() {
         bail!("remote {server} has no refs");
@@ -120,7 +120,7 @@ pub fn fetch(
 ) -> Result<()> {
     let repo = discover()?;
     let server = remote_addr(&repo, server, remote_name)?;
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(&server, tls_ca, tls_server_name)?;
     let updated = fetch_into(&repo, &client, remote_name, force)?;
     let mut pruned = Vec::new();
     if prune {
@@ -193,7 +193,7 @@ pub fn push(
             .ok_or_else(|| anyhow!("HEAD is detached; pass --branch"))?
             .to_string(),
     };
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(&server, tls_ca, tls_server_name)?;
     let ref_name = format!("refs/heads/{branch}");
     validate_ref_name(&ref_name)?;
     let local = *log
@@ -337,7 +337,7 @@ pub fn pull(
 ) -> Result<()> {
     let repo = discover()?;
     let server = remote_addr(&repo, server, remote_name)?;
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(&server, tls_ca, tls_server_name)?;
     fetch_into(&repo, &client, remote_name, force)?;
 
     let branch = match branch {
@@ -597,6 +597,8 @@ fn write_remote(repo: &Repo, name: &str, address: &str) -> Result<()> {
     if name.is_empty() || address.is_empty() || address.contains(char::is_whitespace) {
         bail!("invalid remote {name:?} {address:?}");
     }
+    crate::remote_url::RemoteAddress::parse(address)
+        .with_context(|| format!("invalid remote address {address:?}"))?;
     let mut remotes = read_remotes(repo)?;
     remotes.insert(name.to_string(), address.to_string());
     write_remotes(repo, &remotes)
@@ -682,7 +684,7 @@ pub fn delete_remote_branch(
 ) -> Result<()> {
     let repo = discover()?;
     let server = remote_addr(&repo, server, remote_name)?;
-    let client = cas::client(cas::parse_server(&server)?, tls_ca, tls_server_name)?;
+    let client = cas::remote_client(&server, tls_ca, tls_server_name)?;
     let ref_name = format!("refs/heads/{branch}");
     let mut advertised = client.refs().context("read remote refs")?;
     if advertised.refs.remove(&ref_name).is_none() {

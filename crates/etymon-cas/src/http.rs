@@ -365,6 +365,7 @@ pub struct Client {
     addr: SocketAddr,
     token: Option<String>,
     tls: Option<(Arc<ClientConfig>, ServerName<'static>)>,
+    base: String,
 }
 
 impl fmt::Debug for Client {
@@ -373,6 +374,7 @@ impl fmt::Debug for Client {
             .field("addr", &self.addr)
             .field("token", &self.token.as_ref().map(|_| ".."))
             .field("tls", &self.tls.is_some())
+            .field("base", &self.base)
             .finish()
     }
 }
@@ -385,6 +387,7 @@ impl Client {
             addr,
             token: None,
             tls: None,
+            base: String::new(),
         }
     }
 
@@ -401,6 +404,32 @@ impl Client {
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
+    }
+
+    /// Prefixes every request target with a repository base path.
+    #[must_use]
+    pub fn with_base_path(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Whether this client uses TLS.
+    #[must_use]
+    pub fn uses_tls(&self) -> bool {
+        self.tls.is_some()
+    }
+
+    /// Requires TLS with the platform's webpki roots.
+    pub fn with_tls_system_roots(mut self, server_name: &str) -> Result<Self, Error> {
+        let server_name = ServerName::try_from(server_name.to_string())
+            .map_err(|_| Error::TlsConfig(format!("{server_name:?} is not a server name")))?;
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        self.tls = Some((Arc::new(config), server_name));
+        Ok(self)
     }
 
     /// Reads the refs the remote advertises.
@@ -746,6 +775,11 @@ impl Client {
             None => Box::new(tcp),
         };
 
+        let target = if self.base.is_empty() {
+            target.to_string()
+        } else {
+            format!("{}{}", self.base, target)
+        };
         write!(
             stream,
             "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",

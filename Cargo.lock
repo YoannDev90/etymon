@@ -617,6 +617,7 @@ dependencies = [
  "rustls",
  "tempfile",
  "thiserror",
+ "webpki-roots",
 ]
 
 [[package]]

@@ -21,6 +21,7 @@ mod objects;
 mod plumbing;
 mod raft;
 mod remote;
+mod remote_url;
 mod reset;
 mod semantic;
 mod stage;

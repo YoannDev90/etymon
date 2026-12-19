@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use etymon_auth::Authority;
 use etymon_cas::{Client, Server, Store};
 
+use crate::remote_url::{RemoteAddress, Scheme};
 use crate::{CasAction, discover, parse_oid};
 
 pub fn run(action: CasAction) -> Result<()> {
@@ -74,6 +75,58 @@ fn store_root(root: Option<PathBuf>) -> Result<PathBuf> {
         Some(root) => Ok(root),
         None => Ok(discover()?.root().join(".etymon")),
     }
+}
+
+pub(crate) fn remote_client(
+    value: &str,
+    tls_ca: Option<PathBuf>,
+    tls_server_name: Option<String>,
+) -> Result<Client> {
+    let remote = RemoteAddress::parse(value)?;
+    let addr = remote.socket_addr()?;
+    let mut client = match remote.scheme {
+        Scheme::Https => match tls_ca {
+            Some(ca) => Client::new(addr).with_tls(
+                &ca,
+                tls_server_name
+                    .as_deref()
+                    .unwrap_or_else(|| remote.server_name()),
+            )?,
+            None => Client::new(addr).with_tls_system_roots(
+                tls_server_name
+                    .as_deref()
+                    .unwrap_or_else(|| remote.server_name()),
+            )?,
+        },
+        Scheme::Http => {
+            if tls_ca.is_some() {
+                anyhow::bail!("--tls-ca requires an https:// remote");
+            }
+            if tls_server_name.is_some() {
+                anyhow::bail!("--tls-server-name requires TLS");
+            }
+            Client::new(addr)
+        }
+        Scheme::Plain => match tls_ca {
+            Some(ca) => Client::new(addr).with_tls(
+                &ca,
+                &tls_server_name.unwrap_or_else(|| "localhost".to_string()),
+            )?,
+            None => {
+                if tls_server_name.is_some() {
+                    anyhow::bail!("--tls-server-name requires --tls-ca");
+                }
+                Client::new(addr)
+            }
+        },
+    };
+    if let Ok(token) = std::env::var("ETYMON_TOKEN") {
+        if !client.uses_tls() {
+            anyhow::bail!("ETYMON_TOKEN requires TLS; tokens are never sent in plaintext");
+        }
+        client = client.with_token(token);
+    }
+    Ok(client.with_base_path(remote.base))
 }
 
 pub(crate) fn client(
