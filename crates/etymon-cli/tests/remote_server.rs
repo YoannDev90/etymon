@@ -102,7 +102,7 @@ fn a_token_is_required_over_tls_and_read_from_the_environment() {
     fs::write(&key, generated.key_pair.serialize_pem()).expect("key");
     let server = Server::bind_authorized_tls(repositories, "127.0.0.1:0", tokens, &cert, &key)
         .expect("server");
-    let url = format!("https://localhost:{}/v1/repos/demo", server.addr().port());
+    let url = format!("https://127.0.0.1:{}/v1/repos/demo", server.addr().port());
     let ca = cert.to_str().expect("cert path").to_string();
 
     let source = tempfile::tempdir().expect("source");
@@ -111,7 +111,15 @@ fn a_token_is_required_over_tls_and_read_from_the_environment() {
     assert_ok(&run(source.path(), &["commit", "-m", "first"], &[]));
     assert_ok(&run(
         source.path(),
-        &["push", "--server", &url, "--tls-ca", &ca],
+        &[
+            "push",
+            "--server",
+            &url,
+            "--tls-ca",
+            &ca,
+            "--tls-server-name",
+            "localhost",
+        ],
         &[("ETYMON_TOKEN", "secret")],
     ));
 
@@ -124,6 +132,8 @@ fn a_token_is_required_over_tls_and_read_from_the_environment() {
             clone.path().to_str().expect("path"),
             "--tls-ca",
             &ca,
+            "--tls-server-name",
+            "localhost",
         ],
         &[],
     );
@@ -136,6 +146,8 @@ fn a_token_is_required_over_tls_and_read_from_the_environment() {
             clone.path().to_str().expect("path"),
             "--tls-ca",
             &ca,
+            "--tls-server-name",
+            "localhost",
         ],
         &[("ETYMON_TOKEN", "secret")],
     ));
