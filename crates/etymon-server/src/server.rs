@@ -1033,6 +1033,7 @@ fn error_reply(status: u16, message: &str) -> http::Reply {
 fn read_head<R: Read>(reader: &mut R) -> Result<Vec<u8>, std::io::Error> {
     let mut bytes = Vec::new();
     let mut byte = [0u8; 1];
+    let mut oversized = false;
     loop {
         if reader.read(&mut byte)? == 0 {
             return Err(std::io::Error::new(
@@ -1042,13 +1043,24 @@ fn read_head<R: Read>(reader: &mut R) -> Result<Vec<u8>, std::io::Error> {
         }
         bytes.push(byte[0]);
         if bytes.ends_with(b"\r\n\r\n") {
+            if oversized {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "request head is too large",
+                ));
+            }
             return Ok(bytes);
         }
         if bytes.len() > MAX_HEAD {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "request head is too large",
-            ));
+            oversized = true;
+            // Consume the rest of the head before replying, so closing the
+            // socket does not turn the 400 into a reset that discards it.
+            if bytes.len() > MAX_HEAD * 2 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "request head is too large",
+                ));
+            }
         }
     }
 }
