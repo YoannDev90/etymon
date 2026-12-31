@@ -319,13 +319,26 @@ pub fn claim(action: ClaimAction) -> Result<()> {
     let request = match action {
         ClaimAction::Take {
             prefix,
+            symbol,
+            path,
             ttl,
             holder,
-        } => Request::Claim {
-            prefix,
-            holder: holder.unwrap_or_else(default_holder),
-            ttl,
-        },
+        } => {
+            let prefix = match (prefix, symbol) {
+                (Some(prefix), _) => prefix,
+                (None, Some(symbol)) => {
+                    let file = crate::semantic::file_of_symbol(&symbol, "HEAD", path.as_deref())?;
+                    eprintln!("symbol {symbol} is declared in {file}");
+                    file
+                }
+                (None, None) => bail!("pass a path prefix or --symbol"),
+            };
+            Request::Claim {
+                prefix,
+                holder: holder.unwrap_or_else(default_holder),
+                ttl,
+            }
+        }
         ClaimAction::List => Request::Claims,
         ClaimAction::Release { token } => {
             released = Some(token.clone());

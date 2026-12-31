@@ -8,6 +8,8 @@ header keeps its own major format version.
 
 ### Added
 
+- `claim take --symbol NAME` claims the file that declares a symbol, resolving the
+  name through the semantic index instead of asking the caller for a path (#82).
 - `etymon names` prints the symbol names of a revision, and
   `completion <shell> --symbols` completes them for the commands that take one
   (#81).

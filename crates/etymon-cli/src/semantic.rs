@@ -1338,6 +1338,39 @@ fn is_test_path(path: &str) -> bool {
         .starts_with("tests/")
 }
 
+/// The file that declares a symbol at a revision.
+///
+/// Used by `claim take --symbol`: the caller knows the symbol, the claim layer
+/// knows only paths, and an ambiguous name must be refused rather than guessed.
+pub(crate) fn file_of_symbol(name: &str, rev: &str, path: Option<&str>) -> Result<String> {
+    let repo = crate::discover()?;
+    let cache = cache_for(&repo)?;
+    let commit = resolve(&repo, rev)?;
+    let symbols = symbols_at(&repo, &cache, commit)?;
+    let mut found: Vec<(&str, &etymon_semantic::Symbol)> = symbols
+        .iter()
+        .flat_map(|(path, list)| list.iter().map(move |symbol| (path.as_str(), symbol)))
+        .filter(|(_, symbol)| is_named(&symbol.name, name))
+        .collect();
+    if let Some(path) = path {
+        found.retain(|(candidate, _)| *candidate == path);
+    }
+    match found.as_slice() {
+        [] => bail!("no symbol {name} in {rev}"),
+        [(path, _)] => Ok((*path).to_string()),
+        many => {
+            let places: Vec<String> = many
+                .iter()
+                .map(|(path, symbol)| format!("{path} ({})", symbol.name))
+                .collect();
+            bail!(
+                "{name} is declared more than once ({}); pass --path",
+                places.join(", ")
+            )
+        }
+    }
+}
+
 /// Whether a qualified name answers to a name typed by hand.
 pub(crate) fn is_named(qualified: &str, name: &str) -> bool {
     qualified == name || qualified.ends_with(&format!("::{name}"))

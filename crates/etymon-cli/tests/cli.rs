@@ -1149,6 +1149,60 @@ fn a_lease_keeps_another_writer_out() {
 }
 
 #[test]
+fn claim_take_accepts_a_symbol() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn parse() -> usize {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let daemon = start_daemon(root);
+
+    // The caller names the symbol; the claim is still a path prefix underneath.
+    let taken = run(
+        root,
+        &["claim", "take", "--symbol", "parse", "--holder", "alice"],
+    );
+    assert!(
+        taken.status.success(),
+        "{}",
+        String::from_utf8_lossy(&taken.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&taken.stderr).contains("src/lib.rs"),
+        "{}",
+        String::from_utf8_lossy(&taken.stderr)
+    );
+    let listed = stdout(&run(root, &["claim", "list"]));
+    assert!(listed.contains("src/lib.rs"), "{listed}");
+    assert!(listed.contains("alice"), "{listed}");
+
+    // A prefix and a symbol are two ways of saying the same thing.
+    let both = run(
+        root,
+        &[
+            "claim", "take", "src", "--symbol", "parse", "--holder", "bob",
+        ],
+    );
+    assert!(!both.status.success());
+
+    // A name that is not there is refused, and says so.
+    let missing = run(root, &["claim", "take", "--symbol", "absent"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no symbol absent"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+
+    drop(daemon);
+}
+
+#[test]
 fn claims_are_advisory_and_can_be_released() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

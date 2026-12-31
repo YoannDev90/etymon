@@ -234,10 +234,17 @@ pub enum WorkspaceAction {
 /// What to do with an advisory path claim.
 #[derive(Subcommand)]
 pub enum ClaimAction {
-    /// Claim a path prefix.
+    /// Claim a path prefix, or the file that declares a symbol.
     Take {
         /// Path prefix, relative to the repository.
-        prefix: String,
+        #[arg(required_unless_present = "symbol", conflicts_with = "symbol")]
+        prefix: Option<String>,
+        /// Symbol whose declaring file is claimed, read at HEAD.
+        #[arg(long)]
+        symbol: Option<String>,
+        /// Disambiguate a symbol declared in more than one file.
+        #[arg(long, requires = "symbol")]
+        path: Option<String>,
         /// Lifetime in seconds.
         #[arg(long, default_value_t = 60)]
         ttl: u64,

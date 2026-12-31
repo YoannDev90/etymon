@@ -300,6 +300,14 @@ given; without a daemon the claims are skipped and the answer says so.
 `--force`, releases every claim token the task recorded, and leaves the branch
 alone.
 
+`etymon claim take <prefix>` claims a path prefix. `claim take --symbol NAME`
+says it the way an agent thinks it: it resolves the symbol at `HEAD` through the
+semantic index and claims the file that declares it, printing the file it picked
+on stderr. A name declared twice is refused with both places, and `--path`
+disambiguates. The claim underneath is still a path prefix, so the overlap rule
+stays component-based and a symbol claim does not exclude another symbol in the
+same file; `docs/DAEMON.md` is the protocol reference.
+
 ## Plumbing
 
 `rev-parse` resolves `HEAD`, branches, tags, `refs/remotes/*` and full
