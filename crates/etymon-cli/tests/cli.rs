@@ -1682,6 +1682,160 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn outline_prints_public_declarations_and_no_bodies() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::create_dir_all(root.join("web")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn public_api() -> usize {\n    let hidden_token = 42;\n    hidden_token\n}\n\nfn private_helper() -> usize {\n    0\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("src/app.py"),
+        b"def public_function():\n    return 1\n\n\ndef _private_function():\n    return 2\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("web/only.js"),
+        b"function loose() {\n  return 1;\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let text = stdout(&run(root, &["outline"]));
+    assert!(text.contains("public_api"), "{text}");
+    assert!(!text.contains("private_helper"), "{text}");
+    assert!(!text.contains("hidden_token"), "a body leaked: {text}");
+    assert!(text.contains("public_function"), "{text}");
+    assert!(!text.contains("_private_function"), "{text}");
+
+    // The same revision gives the same bytes.
+    assert_eq!(text, stdout(&run(root, &["outline"])));
+
+    let json = json_stdout(&run(root, &["--json", "outline"]));
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["truncated"], false);
+    assert_eq!(json["omitted"], 0);
+    let modules = json["modules"].as_array().expect("modules");
+    let names = modules
+        .iter()
+        .map(|module| module["module"].as_str().expect("module"))
+        .collect::<Vec<_>>();
+    assert!(names.iter().any(|name| name.contains("web")), "{names:?}");
+    // A module whose language carries no visibility marker says so.
+    let unmarked = modules
+        .iter()
+        .find(|module| {
+            module["module"]
+                .as_str()
+                .is_some_and(|name| name.contains("web"))
+        })
+        .expect("the javascript module");
+    assert_eq!(unmarked["all_visible"], true, "{unmarked}");
+    assert_eq!(unmarked["declarations"][0]["visibility"], "unknown");
+
+    let rust = modules
+        .iter()
+        .find(|module| {
+            module["declarations"][0]["path"]
+                .as_str()
+                .is_some_and(|path| path == "src/lib.rs")
+        })
+        .expect("the rust module");
+    assert_eq!(rust["all_visible"], false);
+    assert_eq!(
+        rust["declarations"].as_array().expect("declarations").len(),
+        1
+    );
+    assert_eq!(rust["declarations"][0]["visibility"], "public");
+}
+
+#[test]
+fn outline_stops_at_a_declaration_boundary() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    let mut library = String::new();
+    for index in 0..12 {
+        library.push_str(&format!(
+            "pub fn exported_{index}(value: usize) -> usize {{\n    value + {index}\n}}\n\n"
+        ));
+    }
+    fs::write(root.join("src/lib.rs"), library).expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let json = json_stdout(&run(root, &["--json", "outline", "--max-bytes", "200"]));
+    assert_eq!(json["truncated"], true, "{json}");
+    let omitted = json["omitted"].as_u64().expect("omitted") as usize;
+    assert!(omitted > 0, "{json}");
+    let modules = json["modules"].as_array().expect("modules");
+    let emitted = modules
+        .iter()
+        .map(|module| {
+            module["declarations"]
+                .as_array()
+                .expect("declarations")
+                .len()
+        })
+        .sum::<usize>();
+    assert_eq!(emitted + omitted, 12, "{json}");
+    assert!(
+        modules.iter().any(|module| module["truncated"] == true),
+        "{json}"
+    );
+
+    let text = stdout(&run(root, &["outline", "--max-bytes", "200"]));
+    assert!(
+        text.contains(&format!("# truncated: {omitted} declarations omitted")),
+        "{text}"
+    );
+    // Every emitted declaration is a whole line, never half of one.
+    for line in text.lines().filter(|line| line.starts_with("  ")) {
+        assert!(
+            line.trim_end().ends_with("usize"),
+            "a half declaration: {line:?}"
+        );
+    }
+    assert_eq!(
+        text.lines().filter(|line| line.starts_with("  ")).count(),
+        emitted
+    );
+}
+
+#[test]
+fn outline_keeps_only_the_requested_subtree() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::create_dir_all(root.join("other")).expect("mkdir");
+    fs::write(
+        root.join("src/a.rs"),
+        b"pub fn in_src() -> usize {\n    1\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("other/b.rs"),
+        b"pub fn in_other() -> usize {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let text = stdout(&run(root, &["outline", "--path", "other"]));
+    assert!(text.contains("in_other"), "{text}");
+    assert!(!text.contains("in_src"), "{text}");
+
+    let json = json_stdout(&run(root, &["--json", "outline", "--path", "other"]));
+    let modules = json["modules"].as_array().expect("modules");
+    assert_eq!(modules.len(), 1, "{json}");
+    assert_eq!(modules[0]["declarations"][0]["path"], "other/b.rs");
+}
+
+#[test]
 fn risk_scores_a_busy_symbol_above_a_lonely_one() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

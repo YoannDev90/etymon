@@ -137,6 +137,14 @@ HEAD tree.
   and `--tests` (ten each, zero for no limit), with `total` and `truncated` in
   JSON; the revision is the last line, so an unrelated commit changes nothing
   before it. A name declared twice is refused until `--path` picks one.
+- `etymon outline [--rev REV] [--path PREFIX] [--max-bytes N]` prints the
+  skeleton: public declarations only, grouped by module and owner, one line per
+  declaration, no bodies. Visibility comes from the signature the extractor
+  keeps (`pub`, `pub(crate)`, `export`, `public`, a leading underscore, a
+  capitalised Go name); a language with no marker is reported `all-visible`
+  rather than guessed at. `--max-bytes` stops at a declaration boundary and
+  appends `# truncated: N declarations omitted`, and JSON adds `truncated` and
+  `omitted` beside a per-module flag.
 - `etymon risk <symbol|path> [--rev REV] [--churn N]` scores how risky a change
   is, from named factors with documented weights: fan-in, reach, exported,
   untested, churn and young. A path wins over a symbol of the same name, and

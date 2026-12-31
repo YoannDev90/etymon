@@ -22,6 +22,7 @@ mod lineage;
 mod mcp;
 mod merge;
 mod objects;
+mod outline;
 mod plumbing;
 mod raft;
 mod remote;
@@ -1226,6 +1227,18 @@ enum Command {
         #[command(subcommand)]
         action: ClaimAction,
     },
+    /// Print a bounded skeleton of the public declarations.
+    Outline {
+        /// Revision to read; `HEAD` by default.
+        #[arg(default_value = "HEAD")]
+        rev: String,
+        /// Keep only paths under this prefix.
+        #[arg(long)]
+        path: Option<String>,
+        /// Stop at a declaration boundary before this many bytes; zero means no limit.
+        #[arg(long = "max-bytes", default_value_t = 0)]
+        max_bytes: usize,
+    },
     /// Serve the read-only MCP server for agents.
     Mcp {
         /// Operation to perform.
@@ -1597,6 +1610,11 @@ fn run_json(command: Command) -> Result<()> {
         } => fsck::run(limit, &audit_key, recursive, true),
         Command::Doctor { deep } => doctor::run(deep, true),
         Command::Task { action } => task::run(action, true),
+        Command::Outline {
+            rev,
+            path,
+            max_bytes,
+        } => outline::run(&rev, path.as_deref(), max_bytes, true),
         Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, true),
         Command::Backup {
             target,
@@ -2232,6 +2250,11 @@ fn run_human(command: Command) -> Result<()> {
         Command::Lease { action } => remote::lease(action),
         Command::Claim { action } => remote::claim(action),
         Command::Mcp { action } => mcp::run(action),
+        Command::Outline {
+            rev,
+            path,
+            max_bytes,
+        } => outline::run(&rev, path.as_deref(), max_bytes, false),
         Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, false),
         Command::Task { action } => task::run(action, false),
         Command::Workspace { action } => workspace::workspace(action),

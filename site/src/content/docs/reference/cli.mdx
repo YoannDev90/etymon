@@ -72,6 +72,7 @@ some commands implement it; those emit the versioned envelope described in
 | `callers` | List the symbols that call a name |
 | `context` | Print one canonical slice around a symbol |
 | `risk` | Score how risky a change to a symbol or a file is |
+| `outline` | Print a bounded skeleton of the public declarations |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
 | `doctor` | Check whether the repository is healthy |
@@ -422,6 +423,20 @@ etymon callers crate::parse::Parser::new HEAD --json
 ```
 
 Lists direct callers of a name at a revision.
+
+### `etymon outline`
+
+```sh
+etymon outline
+etymon outline --path src/semantic
+etymon outline --max-bytes 4000 --json
+```
+
+Prints the skeleton of a revision: public declarations only, grouped by module
+and owner, one line each, and never a body. Visibility is read from the
+declaration signature the extractor keeps; a language whose signatures carry no
+marker is reported `all-visible` instead of being guessed at. `--max-bytes` stops
+at a declaration boundary and appends `# truncated: N declarations omitted`.
 
 ### `etymon risk`
 

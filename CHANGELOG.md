@@ -8,6 +8,12 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon outline` prints the skeleton an agent can afford to read: public
+  declarations only, grouped by module and owner, one line each, no bodies.
+  Visibility comes from the signature the extractor already keeps, and a
+  language without a marker is reported `all-visible` rather than guessed at.
+  `--max-bytes` stops at a declaration boundary and says how many it left out
+  (#70).
 - `etymon mcp serve` is a read-only Model Context Protocol server over stdin and
   stdout: nine tools wrap `symbols`, `map`, `context`, `callers`, `impact`,
   `affected-tests`, `history`, `semantic-diff` and `doctor`, each answering with
