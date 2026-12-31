@@ -74,6 +74,7 @@ some commands implement it; those emit the versioned envelope described in
 | `risk` | Score how risky a change to a symbol or a file is |
 | `outline` | Print a bounded skeleton of the public declarations |
 | `api-diff` | Report how the public surface moved between two revisions |
+| `names` | Print the symbol names of a revision, one per line |
 | `origin` | Report the symbols whose bodies resemble the one named |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
@@ -439,6 +440,42 @@ and owner, one line each, and never a body. Visibility is read from the
 declaration signature the extractor keeps; a language whose signatures carry no
 marker is reported `all-visible` instead of being guessed at. `--max-bytes` stops
 at a declaration boundary and appends `# truncated: N declarations omitted`.
+
+### `etymon names` and symbol completion
+
+```sh
+etymon names --prefix Ca
+etymon completion bash --symbols >> ~/.bashrc
+```
+
+`names` prints the symbol names of a revision, sorted and deduplicated. It is
+what the completion calls: `completion <shell> --symbols` appends a block that
+completes the first argument of `context`, `risk`, `history`, `origin` and
+`blame` from the semantic index, falling back to the generated file completion.
+
+The bash block is generated and exercised by the test suite. zsh and fish are
+not, so they get a comment pointing here; both recipes call the same query:
+
+```zsh
+_etymon_symbols() {
+    local -a names
+    names=(${(f)"$(command etymon names --prefix "$PREFIX" 2>/dev/null)"})
+    (( ${#names} )) && compadd -a names
+}
+_etymon_dispatch() {
+    if (( CURRENT == 3 )) && [[ ${words[2]} == (context|risk|history|origin|blame) ]]; then
+        _etymon_symbols
+    else
+        _etymon
+    fi
+}
+compdef _etymon_dispatch etymon
+```
+
+```fish
+complete -c etymon -f -n "__fish_seen_subcommand_from context risk history origin blame" \
+    -a "(command etymon names --prefix (commandline -ct) 2>/dev/null)"
+```
 
 ### `etymon origin`
 

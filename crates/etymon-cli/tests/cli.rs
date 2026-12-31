@@ -1682,6 +1682,48 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn names_lists_symbols_and_completion_can_use_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(
+        root.join("a.rs"),
+        b"pub fn alpha() -> usize {\n    1\n}\n\npub struct Cache;\n\nimpl Cache {\n    pub fn get(&self) -> usize {\n        1\n    }\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let names = stdout(&run(root, &["names"]));
+    assert_eq!(
+        names.lines().collect::<Vec<_>>(),
+        ["Cache", "Cache::get", "alpha"]
+    );
+    assert_eq!(
+        stdout(&run(root, &["names", "--prefix", "Ca"]))
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(stdout(&run(root, &["names", "--prefix", "zz"])), "");
+    assert_eq!(stdout(&run(root, &["names", "--path", "nothing/"])), "");
+
+    // The generated script stays valid bash, and the block is opt-in.
+    let plain = stdout(&run(root, &["completion", "bash"]));
+    assert!(!plain.contains("_etymon_with_symbols"), "block is opt-in");
+    let script = stdout(&run(root, &["completion", "bash", "--symbols"]));
+    assert!(script.contains("_etymon_with_symbols"), "{script}");
+    assert!(script.contains("etymon names --prefix"), "{script}");
+    let parsed = std::process::Command::new("bash")
+        .arg("-n")
+        .arg("-c")
+        .arg(&script)
+        .output();
+    if let Ok(parsed) = parsed {
+        assert!(parsed.status.success(), "{:?}", parsed);
+    }
+}
+
+#[test]
 fn fsck_warns_about_paths_that_collide_by_case() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

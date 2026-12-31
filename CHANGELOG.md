@@ -8,6 +8,9 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon names` prints the symbol names of a revision, and
+  `completion <shell> --symbols` completes them for the commands that take one
+  (#81).
 - `fsck` warns when one tree holds two names that differ only by case or Unicode
   form: valid objects, unportable checkout (#80).
 - `etymon origin <symbol>` exposes the token sketch the rename detection already

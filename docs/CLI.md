@@ -145,6 +145,11 @@ HEAD tree.
   rather than guessed at. `--max-bytes` stops at a declaration boundary and
   appends `# truncated: N declarations omitted`, and JSON adds `truncated` and
   `omitted` beside a per-module flag.
+- `etymon names [REV] [--prefix TEXT] [--path PREFIX]` prints the symbol names of a
+  revision, sorted and deduplicated. `completion <shell> --symbols` appends a block
+  that completes the first argument of `context`, `risk`, `history`, `origin` and
+  `blame` from it. Only the bash block is generated and tested; `docs/CLI.md` holds
+  the zsh and fish recipes, which call the same query.
 - `fsck` warns about `path-collision` when one tree holds two names that differ
   only by ASCII case or Unicode form, because such a tree cannot be checked out on
   a case-insensitive filesystem. The warning does not change the exit status.

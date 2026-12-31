@@ -5,6 +5,7 @@ mod audit;
 mod backup;
 mod bisect;
 mod cas;
+mod completion;
 mod config;
 mod context;
 mod credentials;
@@ -23,6 +24,7 @@ mod json;
 mod lineage;
 mod mcp;
 mod merge;
+mod names;
 mod objects;
 mod origin;
 mod outline;
@@ -842,6 +844,9 @@ enum Command {
         /// Shell to generate for.
         #[arg(value_enum)]
         shell: clap_complete::Shell,
+        /// Also complete symbol names, from `etymon names`.
+        #[arg(long)]
+        symbols: bool,
     },
     /// Import or export a Git repository.
     Git {
@@ -1244,6 +1249,18 @@ enum Command {
     Claim {
         #[command(subcommand)]
         action: ClaimAction,
+    },
+    /// Print the symbol names of a revision, one per line.
+    Names {
+        /// Revision to read; `HEAD` by default.
+        #[arg(default_value = "HEAD")]
+        rev: String,
+        /// Keep only names starting with this text.
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Keep only paths under this prefix.
+        #[arg(long)]
+        path: Option<String>,
     },
     /// Report the symbols whose bodies resemble the one named.
     Origin {
@@ -2084,10 +2101,16 @@ fn run_human(command: Command) -> Result<()> {
             tls_server_name,
             false,
         ),
-        Command::Completion { shell } => {
+        Command::Completion { shell, symbols } => {
             let mut command = Cli::command();
             clap_complete::generate(shell, &mut command, "etymon", &mut std::io::stdout());
+            if symbols {
+                print!("{}", crate::completion::symbols(shell));
+            }
             Ok(())
+        }
+        Command::Names { rev, prefix, path } => {
+            names::run(&rev, prefix.as_deref(), path.as_deref())
         }
         Command::Git { action } => git::run(action, false),
         Command::Index { action } => index::run(action, false),
