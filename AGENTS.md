@@ -537,7 +537,14 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   `merge_into` — so `integrate` and `integrate --all` — refuses `forbidden` and
   unapproved `review` on `base..theirs` before the fast-forward shortcut;
   `--force` is about conflicts and never about policy. The approvers are the
-  `approved-by=` actors `.etymon/ready` recorded for that exact commit.
+  `approved-by=` actors `.etymon/ready` recorded for that exact commit, and a
+  `review` rule refuses the author's own approval unless it sets `self = true`.
+  The evaluator takes `owners::Subjects { actor, approvers, authors }`: the authors
+  are the log actors of the entries that sealed the commits `base..tip` brings
+  (`history::authors_of`), never the Git `author` line, and a commit with no
+  sealing entry (a Git import) has no author, which disqualifies nobody. `check`,
+  the merge gate and the review queue pass the same three lists, so the queue's
+  `⚖ policy` marker cannot disagree with `integrate`.
 - `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
   Git sidecar, objects, dictionaries, log, outbox) and `.etymon/submodules` as
   nested child repositories, with a BLAKE3 manifest;
