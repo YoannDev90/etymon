@@ -12,6 +12,7 @@ use etymon_log::Log;
 use etymon_refs::{Head, MAIN};
 use etymon_repo::Repo;
 use serde_json::json;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::discover;
 use crate::json;
@@ -23,6 +24,7 @@ struct FsckReport {
     dangling_total: usize,
     truncated: bool,
     errors: Vec<String>,
+    warnings: Vec<String>,
 }
 
 /// Checks every object, ref and change, and reports objects no root reaches.
@@ -38,6 +40,7 @@ pub fn run(limit: usize, audit_key: &[PathBuf], recursive: bool, json_output: bo
         let mut reachable = 0;
         let mut dangling_total = 0;
         let mut errors = Vec::new();
+        let mut warnings = 0;
         let repositories: Vec<_> = reports
             .iter()
             .map(|(label, report)| {
@@ -50,6 +53,7 @@ pub fn run(limit: usize, audit_key: &[PathBuf], recursive: bool, json_output: bo
                         .iter()
                         .map(|error| format!("{label}: {error}")),
                 );
+                warnings += report.warnings.len();
                 json!({
                     "repository": label,
                     "checked": report.checked,
@@ -58,6 +62,7 @@ pub fn run(limit: usize, audit_key: &[PathBuf], recursive: bool, json_output: bo
                     "dangling_total": report.dangling_total,
                     "truncated": report.truncated,
                     "errors": report.errors,
+                    "warnings": report.warnings,
                 })
             })
             .collect();
@@ -70,6 +75,7 @@ pub fn run(limit: usize, audit_key: &[PathBuf], recursive: bool, json_output: bo
                 "dangling_total": dangling_total,
                 "repositories": repositories,
                 "errors": errors,
+                "warnings": warnings,
             }),
         ))?;
         if !errors.is_empty() {
@@ -150,6 +156,7 @@ fn emit(report: &FsckReport, json_output: bool, quiet: bool) -> Result<()> {
                 "dangling_total": report.dangling_total,
                 "truncated": report.truncated,
                 "errors": report.errors,
+                "warnings": report.warnings,
             }),
         );
         if !quiet {
@@ -162,6 +169,9 @@ fn emit(report: &FsckReport, json_output: bool, quiet: bool) -> Result<()> {
     }
     if report.errors.is_empty() {
         if !quiet {
+            for warning in &report.warnings {
+                println!("warning: {warning}");
+            }
             for oid in report.dangling.iter().take(shown) {
                 println!("dangling {oid}");
             }
@@ -187,6 +197,7 @@ fn emit(report: &FsckReport, json_output: bool, quiet: bool) -> Result<()> {
 fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckReport> {
     let log = Log::open(repo.log_dir())?;
     let mut errors = Vec::new();
+    let mut warnings = Vec::new();
     if !audit_key.is_empty() {
         let mut trusted = Vec::with_capacity(audit_key.len());
         for path in audit_key {
@@ -218,6 +229,7 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
                 }
             }
             Object::Tree(tree) => {
+                collisions(*oid, tree, &mut warnings);
                 for entry in tree.entries() {
                     if entry.mode == EntryMode::Gitlink {
                         continue;
@@ -399,7 +411,31 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
         dangling_total,
         truncated,
         errors,
+        warnings,
     })
+}
+
+/// Reports two names of one tree that a case-insensitive or normalising filesystem
+/// would merge: `Foo.rs` and `foo.rs`, or the same name in NFC and NFD.
+///
+/// A warning, not an error: the object is valid, the checkout may not be.
+fn collisions(oid: Oid, tree: &etymon_core::tree::Tree, warnings: &mut Vec<String>) {
+    let mut seen: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for entry in tree.entries() {
+        let name = String::from_utf8_lossy(&entry.name);
+        let key = name.nfkc().collect::<String>().to_lowercase();
+        match seen.get(&key) {
+            Some(first) if first != &entry.name => warnings.push(format!(
+                "path-collision in tree {oid}: {:?} and {:?} differ only by case or Unicode form",
+                String::from_utf8_lossy(first),
+                name
+            )),
+            Some(_) => {}
+            None => {
+                seen.insert(key, entry.name.clone());
+            }
+        }
+    }
 }
 
 /// Loads every loose object and checks that it decodes to its canonical bytes.

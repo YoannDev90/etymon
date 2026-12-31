@@ -8,6 +8,8 @@ header keeps its own major format version.
 
 ### Added
 
+- `fsck` warns when one tree holds two names that differ only by case or Unicode
+  form: valid objects, unportable checkout (#80).
 - `etymon origin <symbol>` exposes the token sketch the rename detection already
   keeps, so a copy-paste is found from either side with a similarity score (#79).
 - `etymon audit journal` writes the attribution journal as JSONL: the log entry

@@ -30,6 +30,7 @@ semver = "1"
 tar = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+unicode-normalization = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

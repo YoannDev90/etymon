@@ -1682,6 +1682,36 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn fsck_warns_about_paths_that_collide_by_case() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("Foo.rs"), b"a\n").expect("write");
+    fs::write(root.join("foo.rs"), b"b\n").expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    // A warning, not an error: the object is valid, the checkout may not be.
+    let checked = run(root, &["fsck"]);
+    assert!(checked.status.success());
+    let text = stdout(&checked);
+    assert!(text.contains("warning: path-collision"), "{text}");
+    assert!(text.contains("Foo.rs") && text.contains("foo.rs"), "{text}");
+
+    let json = json_stdout(&run(root, &["--json", "fsck"]));
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["warnings"].as_array().expect("warnings").len(), 1);
+
+    // Distinct names collide with nothing.
+    let clean = tempfile::tempdir().expect("tempdir");
+    assert!(run(clean.path(), &["init"]).status.success());
+    fs::write(clean.path().join("Foo.rs"), b"a\n").expect("write");
+    fs::write(clean.path().join("bar.rs"), b"b\n").expect("write");
+    assert!(run(clean.path(), &["commit", "-m", "one"]).status.success());
+    let text = stdout(&run(clean.path(), &["fsck"]));
+    assert!(!text.contains("path-collision"), "{text}");
+}
+
+#[test]
 fn origin_reports_the_copy_of_a_symbol() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

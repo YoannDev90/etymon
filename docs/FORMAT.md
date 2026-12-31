@@ -159,6 +159,13 @@ Entries are sorted by `name`, compared as unsigned bytes. Names are unique. A
 tree with no entries is valid and encodes as an empty payload; it is the root of
 an empty repository.
 
+Names are raw bytes: no Unicode normalisation is applied on write or on read, and
+no case folding is implied. A tree may therefore hold `Foo.rs` and `foo.rs`, or
+the same name in NFC and in NFD. Such a tree is valid and canonical, but it cannot
+be checked out on a case-insensitive or normalising filesystem, so `fsck` reports
+a `path-collision` warning naming both entries. It is a warning and not an error
+because the objects are correct; only the materialisation is ambiguous.
+
 A symlink's payload is the target path, stored as a blob.
 
 ## 6. Header blocks

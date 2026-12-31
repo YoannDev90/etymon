@@ -331,14 +331,19 @@ checkpoint verified.
 
 ```json
 {"checked": 12, "reachable": 11, "dangling": ["..."], "dangling_total": 1,
- "truncated": false, "errors": []}
+ "truncated": false, "errors": [], "warnings": []}
 ```
 
 `ok` is false when `errors` is non-empty; the process exits unsuccessfully.
+`warnings` holds the checks that found a valid but unportable object, such as a
+tree holding `Foo.rs` and `foo.rs`; a warning does not change `ok` or the exit
+status. With `--recursive`, the top-level `warnings` is the count and each
+repository object carries its own list.
 `fsck --audit-key <public key>` also verifies the signed checkpoints and adds
 each failure to `errors`. With `--recursive`, the envelope also has
 `repositories`, one object per checked repository with `repository`, `checked`,
-`reachable`, `dangling`, `dangling_total`, `truncated` and `errors`; the
+`reachable`, `dangling`, `dangling_total`, `truncated`, `errors` and
+`warnings`; the
 top-level counters are sums and top-level `errors` are prefixed with the
 repository label.
 

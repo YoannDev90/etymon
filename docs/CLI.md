@@ -145,6 +145,9 @@ HEAD tree.
   rather than guessed at. `--max-bytes` stops at a declaration boundary and
   appends `# truncated: N declarations omitted`, and JSON adds `truncated` and
   `omitted` beside a per-module flag.
+- `fsck` warns about `path-collision` when one tree holds two names that differ
+  only by ASCII case or Unicode form, because such a tree cannot be checked out on
+  a case-insensitive filesystem. The warning does not change the exit status.
 - `etymon origin <symbol> [REV] [--threshold 0.6] [--limit 10]` reports the symbols
   whose token sketches resemble the one named, closest first: a copy-paste, a
   rename that the walk did not see, or a generated duplicate. Small symbols are
