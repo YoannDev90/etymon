@@ -37,10 +37,12 @@ mixing human text into stdout.
 
 ## Limits
 
-`log`, `semantic-diff`, `fsck` and `gc` accept `--limit N`. Zero, the default,
-means no limit. A limited result has `truncated: true` when more entries existed
-than were returned. The `*_total` fields, where present, always report the full
-count. `repack` does not accept a limit: it either finishes or fails; `--dry-run`
+`log`, `semantic-diff`, `fsck`, `gc`, `map` and `outline` accept `--limit N`.
+Zero, the default, means no limit. A limited result has `truncated: true` when
+more entries existed than were returned. The `*_total` fields, where present,
+always report the full count. `map` keeps whole nodes and only the edges whose
+two endpoints survived, and adds `total_nodes`; `outline` stops at a declaration
+boundary and counts the rest in `omitted`. `repack` does not accept a limit: it either finishes or fails; `--dry-run`
 is the safe way to see its size first.
 
 ## Commands

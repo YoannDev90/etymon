@@ -86,6 +86,10 @@ qualified. `--depth` counts hops and defaults to 2; `--direction` is `callers`,
 `direction`, and each node carries its `distance` from the seeds. Identifiers
 are remapped so the focused document is still dense.
 
+`--limit N` keeps the first `N` nodes and only the edges whose two endpoints
+survived, so the document stays consistent; it sets `truncated` and adds
+`total_nodes`. Zero, the default, is no limit.
+
 `--changed OLD NEW` keeps the symbols `semantic-diff` reports between the two
 revisions, plus their direct callers in `NEW`. A changed node has `distance` 0
 and a `status`: `added`, `removed`, `changed`, `moved` or `renamed`. A caller
@@ -123,8 +127,9 @@ A focused document adds `focus`, `depth` and `direction`, and each node adds
 `status`, `distance` and, when it came from similarity, `similarity`; a caller
 reached by a test edge adds `test`. The full document has none of those fields.
 
-`truncated` is always false in version 1. A later token budget may set it; the
-field exists now so a client does not need a new version to notice.
+`truncated` is true when `--limit` dropped nodes, and `total_nodes` then reports
+how many there were. Without a limit the field is false and `total_nodes` is
+absent.
 
 ## Rendered view
 

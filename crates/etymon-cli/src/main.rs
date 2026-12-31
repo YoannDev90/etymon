@@ -1019,6 +1019,9 @@ enum Command {
         /// Write a self-contained HTML view to this path.
         #[arg(long, value_name = "PATH")]
         html: Option<PathBuf>,
+        /// Keep at most this many nodes, and the edges between them.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
     },
     /// Report what changed between two revisions, in symbols.
     SemanticDiff {
@@ -1317,6 +1320,9 @@ enum Command {
         /// Stop at a declaration boundary before this many bytes; zero means no limit.
         #[arg(long = "max-bytes", default_value_t = 0)]
         max_bytes: usize,
+        /// Keep at most this many declarations; zero means no limit.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
     },
     /// Serve the read-only MCP server for agents.
     Mcp {
@@ -1591,13 +1597,17 @@ fn run_json(command: Command) -> Result<()> {
             depth,
             direction,
             html,
+            limit,
         } => semantic::map(
             rev.as_deref(),
             changed.as_deref(),
-            around.as_deref(),
-            depth,
-            &direction,
+            around.as_deref().map(|symbol| semantic::Around {
+                symbol,
+                depth,
+                direction: &direction,
+            }),
             html.as_deref(),
+            limit,
             true,
         ),
         Command::SemanticDiff {
@@ -1706,7 +1716,8 @@ fn run_json(command: Command) -> Result<()> {
             rev,
             path,
             max_bytes,
-        } => outline::run(&rev, path.as_deref(), max_bytes, true),
+            limit,
+        } => outline::run(&rev, path.as_deref(), max_bytes, limit, true),
         Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, true),
         Command::Backup {
             target,
@@ -2214,13 +2225,17 @@ fn run_human(command: Command) -> Result<()> {
             depth,
             direction,
             html,
+            limit,
         } => semantic::map(
             rev.as_deref(),
             changed.as_deref(),
-            around.as_deref(),
-            depth,
-            &direction,
+            around.as_deref().map(|symbol| semantic::Around {
+                symbol,
+                depth,
+                direction: &direction,
+            }),
             html.as_deref(),
+            limit,
             false,
         ),
         Command::SemanticDiff {
@@ -2365,7 +2380,8 @@ fn run_human(command: Command) -> Result<()> {
             rev,
             path,
             max_bytes,
-        } => outline::run(&rev, path.as_deref(), max_bytes, false),
+            limit,
+        } => outline::run(&rev, path.as_deref(), max_bytes, limit, false),
         Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, false),
         Command::Task { action } => task::run(action, false),
         Command::Workspace { action } => workspace::workspace(action),

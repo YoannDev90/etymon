@@ -88,12 +88,18 @@ impl Module {
 }
 
 /// Prints the skeleton of a revision.
-pub fn run(rev: &str, path: Option<&str>, max_bytes: usize, json_output: bool) -> Result<()> {
+pub fn run(
+    rev: &str,
+    path: Option<&str>,
+    max_bytes: usize,
+    limit: usize,
+    json_output: bool,
+) -> Result<()> {
     let repo = crate::discover()?;
     let cache = cache_for(&repo)?;
     let commit = resolve(&repo, rev)?;
     let mut modules = modules_at(&repo, &cache, commit, path)?;
-    let (rendered, truncated, omitted) = render(&mut modules, max_bytes);
+    let (rendered, truncated, omitted) = render(&mut modules, max_bytes, limit);
 
     if json_output {
         json::emit(&json::value(
@@ -191,7 +197,7 @@ fn skeleton(files: &[(String, String, Extract)], path: Option<&str>) -> Vec<Modu
 ///
 /// The first declaration always lands, so a tiny budget still answers with
 /// something; every later one is dropped whole, never split.
-fn render(modules: &mut [Module], max_bytes: usize) -> (String, bool, usize) {
+fn render(modules: &mut [Module], max_bytes: usize, limit: usize) -> (String, bool, usize) {
     let total = modules
         .iter()
         .map(|module| module.declarations.len())
@@ -216,7 +222,10 @@ fn render(modules: &mut [Module], max_bytes: usize) -> (String, bool, usize) {
             }
             candidate.push_str(&line);
 
-            if max_bytes > 0 && emitted > 0 && out.len() + candidate.len() > max_bytes {
+            let over_bytes =
+                max_bytes > 0 && emitted > 0 && out.len() + candidate.len() > max_bytes;
+            let over_count = limit > 0 && emitted >= limit;
+            if over_bytes || over_count {
                 stop = Some((module_index, position));
                 break;
             }

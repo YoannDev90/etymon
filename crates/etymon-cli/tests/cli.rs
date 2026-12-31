@@ -1736,6 +1736,57 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn map_and_outline_honour_a_limit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(
+        root.join("lib.rs"),
+        b"pub fn a() -> usize {\n    b()\n}\n\npub fn b() -> usize {\n    1\n}\n\npub fn c() -> usize {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let full = json_stdout(&run(root, &["--json", "map"]));
+    let total = full["nodes"].as_array().expect("nodes").len();
+    assert!(total > 3, "{full}");
+
+    // The cap keeps whole nodes and drops the edges that lost an endpoint.
+    let capped = json_stdout(&run(root, &["--json", "map", "--limit", "3"]));
+    let nodes = capped["nodes"].as_array().expect("nodes");
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(capped["truncated"], true);
+    assert_eq!(capped["total_nodes"], total);
+    let kept: Vec<u64> = nodes
+        .iter()
+        .filter_map(|node| node["id"].as_u64())
+        .collect();
+    for edge in capped["edges"].as_array().expect("edges") {
+        assert!(
+            kept.contains(&edge["from"].as_u64().expect("from")),
+            "{edge}"
+        );
+        assert!(kept.contains(&edge["to"].as_u64().expect("to")), "{edge}");
+    }
+
+    // Outline stops at a declaration boundary and says what it left out.
+    let text = stdout(&run(root, &["outline", "--limit", "2"]));
+    assert_eq!(text.matches("  pub fn").count(), 2, "{text}");
+    assert!(
+        text.contains("# truncated: 1 declaration omitted"),
+        "{text}"
+    );
+    let json = json_stdout(&run(root, &["--json", "outline", "--limit", "2"]));
+    assert_eq!(json["truncated"], true);
+    assert_eq!(json["omitted"], 1);
+
+    // Zero is no limit, which is what the other tests rely on.
+    let unlimited = json_stdout(&run(root, &["--json", "outline", "--limit", "0"]));
+    assert_eq!(unlimited["truncated"], false);
+    assert_eq!(unlimited["omitted"], 0);
+}
+
+#[test]
 fn dead_code_reports_the_function_nothing_calls() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

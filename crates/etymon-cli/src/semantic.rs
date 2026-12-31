@@ -59,35 +59,66 @@ pub fn symbols(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A call neighbourhood to keep the map around.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
+    /// Symbol name, bare or qualified.
+    pub symbol: &'a str,
+    /// How many call hops to keep.
+    pub depth: usize,
+    /// `callers`, `callees` or `both`.
+    pub direction: &'a str,
+}
+
 /// Exports the code map of a revision, around a symbol or between revisions.
 pub fn map(
     rev: Option<&str>,
     changed: Option<&[String]>,
-    around: Option<&str>,
-    depth: usize,
-    direction: &str,
+    around: Option<Around<'_>>,
     html: Option<&Path>,
+    limit: usize,
     json_output: bool,
 ) -> Result<()> {
     if let Some(changed) = changed {
-        return map_changed(changed, html, json_output);
+        return map_changed(changed, html, limit, json_output);
     }
-    map_one(
-        rev.unwrap_or("HEAD"),
-        around,
-        depth,
-        direction,
-        html,
-        json_output,
-    )
+    map_one(rev.unwrap_or("HEAD"), around, html, limit, json_output)
+}
+
+/// Keeps the first `limit` nodes and the edges between them, and says how many
+/// nodes there were. An edge with a dropped endpoint is dropped with it.
+fn truncate(document: &mut Value, limit: usize) -> bool {
+    if limit == 0 {
+        return false;
+    }
+    let nodes = document["nodes"].as_array().cloned().unwrap_or_default();
+    if nodes.len() <= limit {
+        return false;
+    }
+    let kept: Vec<Value> = nodes[..limit].to_vec();
+    let ids: HashSet<u64> = kept.iter().filter_map(|node| node["id"].as_u64()).collect();
+    let edges: Vec<Value> = document["edges"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|edge| {
+            let endpoint = |key: &str| edge[key].as_u64().is_some_and(|id| ids.contains(&id));
+            endpoint("from") && endpoint("to")
+        })
+        .collect();
+    document["nodes"] = json!(kept);
+    document["edges"] = json!(edges);
+    document["truncated"] = json!(true);
+    document["total_nodes"] = json!(nodes.len());
+    true
 }
 
 fn map_one(
     rev: &str,
-    around: Option<&str>,
-    depth: usize,
-    direction: &str,
+    around: Option<Around<'_>>,
     html: Option<&Path>,
+    limit: usize,
     json_output: bool,
 ) -> Result<()> {
     let repo = discover()?;
@@ -101,13 +132,14 @@ fn map_one(
         .and_then(|name| name.to_str())
         .unwrap_or("repository");
     let map = Graph::build(name, &files, &tests);
-    let direction = Direction::parse(direction)?;
-    let focus = around
-        .map(|name| focus(&map, name, depth, direction))
+    let direction = Direction::parse(around.map_or("both", |around| around.direction))?;
+    let depth = around.map_or(0, |around| around.depth);
+    let focused = around
+        .map(|around| focus(&map, around.symbol, depth, direction))
         .transpose()?;
 
-    let (nodes, edges) = match &focus {
-        Some(focus) => focus.json(),
+    let (nodes, edges) = match &focused {
+        Some(focused) => focused.json(),
         None => full_json(&map),
     };
     let mut document = json!({
@@ -116,12 +148,13 @@ fn map_one(
         "edges": edges,
         "truncated": false,
     });
-    if let Some(name) = around {
+    if let Some(around) = around {
         let object = document.as_object_mut().expect("object");
-        object.insert("focus".to_string(), json!(name));
+        object.insert("focus".to_string(), json!(around.symbol));
         object.insert("depth".to_string(), json!(depth));
         object.insert("direction".to_string(), json!(direction.as_str()));
     }
+    let truncated = truncate(&mut document, limit);
 
     if let Some(path) = html {
         if json_output {
@@ -137,15 +170,15 @@ fn map_one(
         return Ok(());
     }
 
-    if let Some(focus) = &focus {
+    if let Some(focused) = &focused {
         println!(
             "around {} depth {depth} ({}): {} nodes, {} calls",
-            focus.name,
+            focused.name,
             direction.as_str(),
-            focus.nodes.len(),
-            focus.edges.len()
+            focused.nodes.len(),
+            focused.edges.len()
         );
-        for (node, distance, _) in &focus.nodes {
+        for (node, distance, _) in &focused.nodes {
             println!(
                 "{distance} {:<9} {:<28} {}:{}",
                 node.kind.as_str(),
@@ -216,10 +249,20 @@ fn map_one(
     if candidates > 0 {
         println!("{candidates} candidate call(s) to a module, not to a symbol");
     }
+    if truncated {
+        let shown = document["nodes"].as_array().map_or(0, Vec::len);
+        let total = document["total_nodes"].as_u64().unwrap_or(0);
+        println!("--limit: {shown} of {total} nodes, edges between them only");
+    }
     Ok(())
 }
 
-fn map_changed(range: &[String], html: Option<&Path>, json_output: bool) -> Result<()> {
+fn map_changed(
+    range: &[String],
+    html: Option<&Path>,
+    limit: usize,
+    json_output: bool,
+) -> Result<()> {
     let [old, new] = range else {
         bail!("--changed needs OLD and NEW");
     };
@@ -242,7 +285,8 @@ fn map_changed(range: &[String], html: Option<&Path>, json_output: bool) -> Resu
     let old_map = Graph::build(name, &old_files, &old_tests);
     let new_map = Graph::build(name, &new_files, &new_tests);
     let view = ChangedView::build(&old_map, &new_map, &changes);
-    let document = view.document(&old_commit.to_hex(), &new_commit.to_hex());
+    let mut document = view.document(&old_commit.to_hex(), &new_commit.to_hex());
+    truncate(&mut document, limit);
 
     if let Some(path) = html {
         if json_output {
