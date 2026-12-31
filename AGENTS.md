@@ -635,6 +635,10 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   The first import requires an empty Etymon repository;
   later imports update moved refs and delete refs recorded in `.etymon/git` that
   disappeared. Export requires a target that is absent or an empty Git repository.
+  Import holds the log writer lock for the whole translation, so it is refused
+  with `another writer holds the log` while a daemon runs; `etymon daemon --stop`
+  first, and #89 would route it through the daemon instead. An imported commit
+  exports back to the same Git identifier.
 - Import reads pack index v1/v2 and PACK v2/v3, resolves `OFS_DELTA` and
   `REF_DELTA` chains across local packs and loose bases, and verifies the
   reconstructed object id. Export writes loose objects by default and a PACK v2
