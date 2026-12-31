@@ -172,10 +172,13 @@ It also keeps the target list open: `wasmi` is `no_std`-capable and builds where
 `wasmtime` does not, so a plugin host on a phone or in a constrained runner stays
 plausible.
 
-For a checker that reads text, the interpreter's throughput is not the binding
-constraint anyway. A call costs microseconds either way, the work inside a
-checker is string scanning rather than arithmetic, and the JSON boundary measured
-below is already several times the cost of the guest.
+What that costs in practice is measured below: the shipped naive scanner takes
+15 ms over 526 KiB of text under `wasmi`, against roughly 2.6 ms under a JIT, in
+a pass where extraction of the same files takes about 280 ms. Five percent of the
+neighbours against one percent, for a binary a quarter of the size and fifty-four
+fewer crates. If a plugin ever needs to do heavy compute — compile something,
+match regular expressions over tens of megabytes — this is the number to revisit,
+and the decision is one Cargo feature list away from being wrong.
 
 ### The feature list is load-bearing
 
@@ -188,9 +191,12 @@ checkout.
 
 ## What one call costs
 
-`benches/plugin-overhead.sh` measures the host around the guest: a request is
-encoded to JSON, copied into guest memory, the guest answers a fixed 107-byte
-body, and the answer is decoded. Median of 3000 calls, one warm instance:
+Two measurements, because they answer different questions.
+
+`benches/plugin-overhead.sh` measures the *boundary*: a guest that answers a fixed
+107-byte body and ignores the request, so every microsecond is the host's work —
+encode the request to JSON, copy it into guest memory, call, decode the answer.
+Median of 3000 calls, one warm instance:
 
 | files per call | request | one call |
 | --- | --- | --- |
@@ -200,11 +206,22 @@ body, and the answer is decoded. Median of 3000 calls, one warm instance:
 
 Loading and instantiating the 1 KiB guest is 0.3 ms, paid once per run.
 
-The shape matters: the fixed cost of a call is under a microsecond, and the rest
-is the JSON of the request at roughly 0.5 us per KiB. For comparison,
-`docs/BENCHMARKS.md` measures a cold `semantic-diff` over 77 files at 106 ms,
-about 1.4 ms per file. A checker over the same 77 files pays roughly 1 ms of
-boundary — under one percent of the extraction pass it sits beside.
+`cargo run --release -p etymon-plugin --example scan -- 30 20` measures a *working*
+guest: the shipped `no-unwrap.wat`, which walks every byte it is given with a
+naive six-byte match.
+
+| files | text | one call |
+| --- | --- | --- |
+| 20 | 52 KiB | 2.0 ms |
+| 200 | 526 KiB | 15.1 ms |
+
+The scanner costs about 70 times the boundary that carries it, and about 28 ns per
+byte. That is the naive text-format guest, not the host: a plugin compiled from
+Rust does word-at-a-time matching and lands far below this. The number to keep is
+the ratio against the pass beside it: `docs/BENCHMARKS.md` measures a cold
+`semantic-diff` over 77 files at 106 ms, about 1.4 ms per file, so a checker over
+526 KiB of text pays 15 ms next to roughly 280 ms of extraction — around five
+percent, and under one percent of it would be `wasmtime`.
 
 ## Trust, honestly
 

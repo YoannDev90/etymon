@@ -21,41 +21,47 @@
   (data (i32.const 8240) "{\"problems\":[{\"path\":\"")
   (data (i32.const 8288) "\",\"severity\":\"error\",\"code\":\"no-unwrap\",\"message\":\"do not call unwrap()\"}]}")
 
-  ;; Finds `needle` in `haystack[0..len]`, or -1.
+  ;; Whether `needle[0..nlen]` starts at `at`.
+  (func $match (param $at i32) (param $needle i32) (param $nlen i32) (result i32)
+    (local $j i32)
+    (block $differ
+      (loop $inner
+        (if (i32.ge_u (local.get $j) (local.get $nlen)) (then (return (i32.const 1))))
+        (if (i32.ne
+              (i32.load8_u (i32.add (local.get $at) (local.get $j)))
+              (i32.load8_u (i32.add (local.get $needle) (local.get $j))))
+          (then (br $differ)))
+        (local.set $j (i32.add (local.get $j) (i32.const 1)))
+        (br $inner)))
+    (i32.const 0))
+
+  ;; The address of the first `needle` in `haystack[0..len]`, or -1.
   (func $find (param $hay i32) (param $len i32) (param $needle i32) (param $nlen i32) (result i32)
-    (local $i i32) (local $j i32) (local $ok i32)
+    (local $i i32)
     (block $none
       (loop $outer
         (if (i32.gt_u (i32.add (local.get $i) (local.get $nlen)) (local.get $len))
           (then (br $none)))
-        (local.set $ok (i32.const 1))
-        (local.set $j (i32.const 0))
-        (block $differ
-          (loop $inner
-            (if (i32.ge_u (local.get $j) (local.get $nlen)) (then (br $differ)))
-            (if (i32.ne
-                  (i32.load8_u (i32.add (i32.add (local.get $hay) (local.get $i)) (local.get $j)))
-                  (i32.load8_u (i32.add (local.get $needle) (local.get $j))))
-              (then (local.set $ok (i32.const 0)) (br $differ)))
-            (local.set $j (i32.add (local.get $j) (i32.const 1)))
-            (br $inner)))
-        (if (local.get $ok) (then (return (local.get $i))))
+        (if (call $match (i32.add (local.get $hay) (local.get $i)) (local.get $needle) (local.get $nlen))
+          (then (return (i32.add (local.get $hay) (local.get $i)))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $outer)))
     (i32.const -1))
 
-  ;; The address of the last occurrence of `needle` that starts before `limit`, or -1.
-  (func $last (param $hay i32) (param $limit i32) (param $needle i32) (param $nlen i32) (result i32)
-    (local $best i32) (local $at i32)
-    (local.set $best (i32.const -1))
-    (block $done
-      (loop $again
-        (local.set $at (call $find (local.get $hay) (local.get $limit) (local.get $needle) (local.get $nlen)))
-        (if (i32.lt_s (local.get $at) (i32.const 0)) (then (br $done)))
-        (local.set $best (i32.add (local.get $hay) (local.get $at)))
-        (local.set $hay (i32.add (local.get $hay) (i32.add (local.get $at) (i32.const 1))))
-        (br $again)))
-    (local.get $best))
+  ;; The address of the last `needle` that starts before `before`, or -1. It walks
+  ;; back from `before - nlen`, so every read stays at or below the hit and the walk
+  ;; cannot leave the request however many files the request names.
+  (func $last (param $hay i32) (param $before i32) (param $needle i32) (param $nlen i32) (result i32)
+    (local $at i32)
+    (local.set $at (i32.sub (local.get $before) (local.get $nlen)))
+    (block $none
+      (loop $back
+        (if (i32.lt_s (local.get $at) (local.get $hay)) (then (br $none)))
+        (if (call $match (local.get $at) (local.get $needle) (local.get $nlen))
+          (then (return (local.get $at))))
+        (local.set $at (i32.sub (local.get $at) (i32.const 1)))
+        (br $back)))
+    (i32.const -1))
 
   ;; The offset of the next `"` at or after `at`, or -1.
   (func $quote (param $at i32) (param $limit i32) (result i32)
@@ -71,10 +77,21 @@
     (memory.copy (local.get $dst) (local.get $src) (local.get $len))
     (i32.add (local.get $dst) (local.get $len)))
 
+  ;; Grows the memory by whole pages when the request does not fit, so a batch of
+  ;; files larger than the initial pages still runs. A guest that does not grow is
+  ;; refused by the host, with its own name in the error.
   (func (export "etymon_alloc") (param $len i32) (result i32)
-    (local $p i32)
+    (local $p i32) (local $end i32) (local $short i32)
     (local.set $p (global.get $next))
-    (global.set $next (i32.add (local.get $p) (local.get $len)))
+    (local.set $end (i32.add (local.get $p) (local.get $len)))
+    (if (i32.gt_u (local.get $end) (i32.shl (memory.size) (i32.const 16)))
+      (then
+        (local.set $short
+          (i32.sub (local.get $end) (i32.shl (memory.size) (i32.const 16))))
+        (drop (memory.grow
+          (i32.add (i32.shr_u (i32.sub (local.get $short) (i32.const 1)) (i32.const 16))
+                   (i32.const 1))))))
+    (global.set $next (local.get $end))
     (local.get $p))
 
   (func (export "etymon_manifest") (result i64)
@@ -84,6 +101,9 @@
 
   (func (export "etymon_run") (param $req i32) (param $len i32) (result i64)
     (local $hit i32) (local $path i32) (local $end i32) (local $out i32) (local $start i32)
+    ;; The request buffer is dead once this call starts, so the next `etymon_alloc`
+    ;; begins again after the answer area instead of walking the memory up.
+    (global.set $next (i32.const 16384))
     (local.set $hit (call $find (local.get $req) (local.get $len) (i32.const 8192) (i32.const 6)))
     (if (i32.lt_s (local.get $hit) (i32.const 0))
       (then (return (i64.or (i64.shl (i64.const 4096) (i64.const 32)) (i64.const 15)))))
