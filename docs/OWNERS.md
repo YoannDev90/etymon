@@ -109,7 +109,8 @@ declarative file evaluated locally; who you are is the transport's problem, and
 
 - `auto` — the change integrates when the merge and its checks pass.
 - `review` — the change may exist and may be pushed; integrating it needs an
-  approval from one of `owners`.
+  approval from one of `owners`, and by default from somebody other than its
+  author (`self = true` on the rule allows the author's own approval).
 - `forbidden` — the change never integrates. The commit path refuses it early,
   `--no-verify` skips that early refusal, and integration refuses it anyway.
 
@@ -123,23 +124,40 @@ happen is the change reaching a shared branch.
 One function, called from three places:
 
 ```rust
-pub fn evaluate(
+pub struct Subjects<'a> {
+    pub actor: &'a str,
+    pub approvers: &'a [String],
+    pub authors: &'a [String],
+}
+
+pub fn evaluate_approved(
     rules: &Rules,
     changes: &[Change],
     paths: &[String],
-    actor: &str,
+    subjects: &Subjects<'_>,
 ) -> Vec<Violation>
 ```
 
 `paths` is the changed-path list, which is what lets a rule speak about a file
-the extractor finds no symbol in.
+the extractor finds no symbol in. The three subjects are kept apart because a
+`review` rule is about the difference between them: the author may be an owner,
+and their own approval is still not a second opinion.
+
+The authors are the log actors of the entries that sealed the commits the change
+brings (`base..tip`). That is the subject the policy matches everywhere else — the
+daemon's principal, or `uid:<uid>` offline — and not the Git `author` name and
+email, which is a different identity that the log never used. A commit with no
+sealing entry, an import from the Git bridge for instance, has no author here, and
+an unknown author disqualifies nobody: the gate does not invent a subject it does
+not have.
 
 - `etymon owners check` prints the answer and fails on a `forbidden` change.
 - `etymon commit` calls it before appending and refuses a `forbidden` violation,
   naming the rule and the symbol. `--no-verify` skips it, like the hooks.
 - `etymon integrate` and `integrate --all` call it before writing the merge and
   refuse `forbidden`, and refuse `review` unless `.etymon/ready` holds an
-  approval for this commit by one of the rule's owners.
+  approval for this commit by one of the rule's owners — somebody the branch's
+  commits were not written by, unless the rule sets `self = true`.
 
 All three live in `crates/etymon-cli/src/owners.rs`, and the merge gate runs on
 `base..theirs` — what the branch brings — before the fast-forward shortcut, so a
@@ -231,11 +249,30 @@ named plugin to pass; that is a separate selector and a separate issue.
 - **Signing the file.** It is tracked, so a signature would only prove what the
   log already proves about the commit that carried it.
 
+## No self-approval
+
+A `review` rule asks for a second opinion, so the first one does not count. The
+author of a change may be an owner — that is the usual case, and the reason the
+rule names them — but approving their own change does not satisfy the rule:
+
+```console
+$ etymon approve feature        # as the author, who is a listed owner
+$ etymon integrate feature
+src/api.rs: api: review: `api` needs an owner's approval from someone other than its author (public-api)
+etymon: integrate refused: 1 change(s) need an owner's approval
+```
+
+`self = true` on the rule says the author is the reviewer, for a rule where that
+is honest: a directory an agent owns end to end, or a documentation tree. It is
+per rule, not global, because the exceptions are exactly the rules that name one
+subject.
+
+The comparison is between subjects, not identities: an approval by `uid:1000`
+does not count for a commit `uid:1000` sealed, and it does count for a commit the
+Git bridge imported, whose author the log never named.
+
 ## Open, and deliberately so
 
-- Whether `review` should also require a *different* subject from the author
-  ("no self-approval"). Recommendation: yes by default, with `self = true` on a
-  rule to allow it, but it needs the approver recorded first.
 - Whether a `forbidden` violation should be refused by the daemon on append for
   a protected ref. That would need the policy on the daemon side and a decision
   about which refs are protected; it is the natural follow-up of the

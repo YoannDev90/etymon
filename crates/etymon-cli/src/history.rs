@@ -205,7 +205,17 @@ fn commit_root(
 
     let tree = fold(base_tree, &changes, repo.objects())?;
     if verify {
-        let found = crate::owners::evaluate_trees(&repo, base_tree, tree, &actor(), &[])?;
+        let actor = actor();
+        let found = crate::owners::evaluate_trees(
+            &repo,
+            base_tree,
+            tree,
+            &crate::owners::Subjects {
+                actor: &actor,
+                approvers: &[],
+                authors: &[],
+            },
+        )?;
         crate::owners::refuse_forbidden(&found, "commit")?;
     }
     let identity = identity_from_env()?;
@@ -919,7 +929,17 @@ fn commit_workspace(
         } else {
             Some(tree_of(&repo, parent)?)
         };
-        let found = crate::owners::evaluate_trees(&repo, base, tree, &actor(), &[])?;
+        let actor = actor();
+        let found = crate::owners::evaluate_trees(
+            &repo,
+            base,
+            tree,
+            &crate::owners::Subjects {
+                actor: &actor,
+                approvers: &[],
+                authors: &[],
+            },
+        )?;
         crate::owners::refuse_forbidden(&found, "commit")?;
     }
 
@@ -1439,12 +1459,17 @@ fn merge_into(
     // brings: `base..theirs`. A fast-forward introduces exactly that, so it is
     // judged too, and `--force` stays about conflicts, never about policy.
     let approvers = approvers_for(repo, theirs)?;
+    let authors = authors_of(repo, base, theirs)?;
+    let actor = actor();
     let found = crate::owners::evaluate_trees(
         repo,
         Some(tree_of(repo, base)?),
         tree_of(repo, theirs)?,
-        &actor(),
-        &approvers,
+        &crate::owners::Subjects {
+            actor: &actor,
+            approvers: &approvers,
+            authors: &authors,
+        },
     )?;
     crate::owners::refuse_all(&found, "integrate")?;
 
@@ -1539,6 +1564,45 @@ fn merge_into(
         println!("{commit_oid}");
     }
     Ok(commit_oid)
+}
+
+/// The actors that wrote the commits `base..tip` brings.
+///
+/// The subject is the log actor of the entry that sealed the commit, which is the
+/// same string the policy matches everywhere else — not the Git `author` name and
+/// email, which is a different identity. A commit with no sealing entry (imported
+/// by the Git bridge, or an entry the log no longer holds) has no author here, and
+/// an unknown author disqualifies nobody.
+pub(crate) fn authors_of(repo: &Repo, base: Oid, tip: Oid) -> Result<Vec<String>> {
+    let mut wanted: Vec<Oid> = Vec::new();
+    let mut seen: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    let mut stack = vec![tip];
+    while let Some(oid) = stack.pop() {
+        if oid == base || !seen.insert(oid) {
+            continue;
+        }
+        let Object::Commit(commit) = repo.read_object(oid)? else {
+            continue;
+        };
+        wanted.push(oid);
+        stack.extend(commit.parents.iter().copied());
+    }
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let log = Log::open(repo.log_dir())?;
+    let mut authors: Vec<String> = Vec::new();
+    for entry in log.entries() {
+        for operation in &entry.operations {
+            if let Operation::ChangeSealed { commit, .. } = operation
+                && wanted.contains(commit)
+                && !authors.contains(&entry.actor)
+            {
+                authors.push(entry.actor.clone());
+            }
+        }
+    }
+    Ok(authors)
 }
 
 /// The actors `.etymon/ready` recorded as approving this exact commit.

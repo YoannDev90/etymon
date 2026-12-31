@@ -2055,12 +2055,17 @@ fn waiting(repo: &Repo, cache: &Cache) -> Result<Vec<Candidate>> {
             .filter(|entry| entry.commit == item.tip)
             .filter_map(|entry| entry.approver.clone())
             .collect::<Vec<String>>();
+        let authors = crate::history::authors_of(repo, item.base, item.tip)?;
+        let actor = crate::actor();
         let found = crate::owners::evaluate_trees(
             repo,
             Some(tree_of(repo, item.base)?),
             tree_of(repo, item.tip)?,
-            &crate::actor(),
-            &approvers,
+            &crate::owners::Subjects {
+                actor: &actor,
+                approvers: &approvers,
+                authors: &authors,
+            },
         )?;
         let mut rules: Vec<String> = Vec::new();
         for violation in found {

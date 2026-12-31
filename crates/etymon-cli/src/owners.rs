@@ -60,6 +60,8 @@ pub struct Rule {
     pub action: Action,
     /// The subjects this rule trusts.
     pub owners: Vec<String>,
+    /// Whether an author may approve their own change under this rule.
+    pub self_review: bool,
     /// Why the rule exists.
     pub reason: Option<String>,
 }
@@ -154,6 +156,8 @@ struct RawRule {
     action: Action,
     #[serde(default)]
     owners: Vec<String>,
+    #[serde(default, rename = "self")]
+    self_review: bool,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -205,6 +209,7 @@ pub fn parse(text: &str) -> Result<Rules> {
             signature: rule.signature,
             action: rule.action,
             owners: rule.owners,
+            self_review: rule.self_review,
             reason: rule.reason,
         });
     }
@@ -250,8 +255,7 @@ pub fn evaluate_trees(
     repo: &Repo,
     old: Option<Oid>,
     new: Oid,
-    actor: &str,
-    approvers: &[String],
+    subjects: &Subjects<'_>,
 ) -> Result<Vec<Violation>> {
     let rules = match load_tree(repo, new)? {
         Some(rules) => Some(rules),
@@ -266,9 +270,7 @@ pub fn evaluate_trees(
     let cache = semantic::cache_for(repo)?;
     let changes = semantic::changes_between(repo, &cache, old, new)?;
     let paths = semantic::changed_path_names(repo, old, new)?;
-    Ok(evaluate_approved(
-        &rules, &changes, &paths, actor, approvers,
-    ))
+    Ok(evaluate_approved(&rules, &changes, &paths, subjects))
 }
 
 /// Refuses a change a `forbidden` rule names, after saying which.
@@ -350,35 +352,34 @@ pub fn first_match<'a>(rules: &'a Rules, path: &str, symbol: &Symbol) -> Option<
 /// `paths` is every changed path, so a rule that only selects a path still
 /// speaks about a file the extractor finds no symbol in: a vendored directory
 /// holds data and configuration as often as functions.
-#[must_use]
-pub fn evaluate(
-    rules: &Rules,
-    changes: &[Change],
-    paths: &[String],
-    actor: &str,
-) -> Vec<Violation> {
-    evaluate_approved(rules, changes, paths, actor, &[actor.to_string()])
+/// Who is asking, who approved, and who wrote it.
+///
+/// The three are kept apart because a `review` rule is about the difference: the
+/// author may be an owner, and their own approval is still not a second opinion.
+#[derive(Clone, Copy, Debug)]
+pub struct Subjects<'a> {
+    /// The actor the log would record for the caller.
+    pub actor: &'a str,
+    /// The actors that approved this change.
+    pub approvers: &'a [String],
+    /// The actors that wrote it.
+    pub authors: &'a [String],
 }
 
-/// Every violation `changes` produces, with `approvers` trusted for `review`.
-///
-/// `check` approves for itself, so the approver list is the actor. A merge is
-/// different: the integrator is not the approver, and the approval is the one
-/// `.etymon/ready` recorded for this exact commit.
+/// Every violation `changes` produces, judged by `subjects`.
 #[must_use]
 pub fn evaluate_approved(
     rules: &Rules,
     changes: &[Change],
     paths: &[String],
-    actor: &str,
-    approvers: &[String],
+    subjects: &Subjects<'_>,
 ) -> Vec<Violation> {
     let mut found = Vec::new();
     let mut covered = std::collections::BTreeSet::new();
     for change in changes {
         let (path, symbol) = change_parts(change);
         covered.insert(path.to_string());
-        if let Some(violation) = judge(rules, path, Some(symbol), actor, approvers) {
+        if let Some(violation) = judge(rules, path, Some(symbol), subjects) {
             found.push(violation);
         }
     }
@@ -386,7 +387,7 @@ pub fn evaluate_approved(
         if covered.contains(path) {
             continue;
         }
-        if let Some(violation) = judge(rules, path, None, actor, approvers) {
+        if let Some(violation) = judge(rules, path, None, subjects) {
             found.push(violation);
         }
     }
@@ -398,8 +399,7 @@ fn judge(
     rules: &Rules,
     path: &str,
     symbol: Option<&Symbol>,
-    actor: &str,
-    approvers: &[String],
+    subjects: &Subjects<'_>,
 ) -> Option<Violation> {
     let rule = match symbol {
         Some(symbol) => first_match(rules, path, symbol),
@@ -408,26 +408,41 @@ fn judge(
     if rule.action == Action::Auto {
         return None;
     }
-    if rule.action == Action::Review
-        && approvers
-            .iter()
-            .any(|approver| trusted(&rule.owners, approver))
-    {
-        return None;
+    let mut self_only = false;
+    if rule.action == Action::Review {
+        let satisfied = subjects.approvers.iter().any(|approver| {
+            if !trusted(&rule.owners, approver) {
+                return false;
+            }
+            // An approval is a second pair of eyes; the author's own is not one
+            // unless the rule says the author is the reviewer.
+            if rule.self_review || !subjects.authors.iter().any(|author| author == approver) {
+                return true;
+            }
+            self_only = true;
+            false
+        });
+        if satisfied {
+            return None;
+        }
     }
     let what = symbol.map_or_else(|| path.to_string(), |symbol| symbol.name.clone());
+    let reason = rule.reason.clone().unwrap_or_else(|| match rule.action {
+        Action::Auto => "no action".to_string(),
+        Action::Review if self_only => {
+            format!("`{what}` needs an owner's approval from someone other than its author")
+        }
+        Action::Review => format!("`{what}` needs an owner's approval"),
+        Action::Forbidden => format!("`{what}` is not open to changes"),
+    });
     Some(Violation {
         rule: rule.name.clone(),
         action: rule.action,
         path: path.to_string(),
         symbol: symbol.map(|symbol| symbol.name.clone()),
         kind: symbol.map(|symbol| symbol.kind.as_str().to_string()),
-        actor: actor.to_string(),
-        reason: rule.reason.clone().unwrap_or_else(|| match rule.action {
-            Action::Auto => "no action".to_string(),
-            Action::Review => format!("`{what}` needs an owner's approval"),
-            Action::Forbidden => format!("`{what}` is not open to changes"),
-        }),
+        actor: subjects.actor.to_string(),
+        reason,
     })
 }
 
@@ -504,19 +519,34 @@ pub fn check(
     let cache = semantic::cache_for(&repo)?;
     let actor = actor();
 
-    let (rules, old_tree, new_tree) = if worktree {
+    // The authors are what a `review` rule compares an approver against. In the
+    // working tree the caller is the author, because nobody else has written it.
+    let (rules, old_tree, new_tree, authors) = if worktree {
         let rules = load_worktree(repo.root())?;
         let (_, base_tree, tree) = semantic::worktree_trees(&repo, base)?;
-        (rules, Some(base_tree), tree)
+        (rules, Some(base_tree), tree, vec![actor.clone()])
     } else {
         let new_commit = semantic::resolve(&repo, rev)?;
         let new_tree = semantic::tree_of(&repo, new_commit)?;
         let rules = load_tree(&repo, new_tree)?;
-        let old_tree = match base {
-            Some(base) => Some(semantic::tree_of(&repo, semantic::resolve(&repo, base)?)?),
-            None => parent_tree(&repo, new_commit)?,
+        let (old_tree, base_commit) = match base {
+            Some(base) => {
+                let base_commit = semantic::resolve(&repo, base)?;
+                (
+                    Some(semantic::tree_of(&repo, base_commit)?),
+                    Some(base_commit),
+                )
+            }
+            None => (
+                parent_tree(&repo, new_commit)?,
+                parent_of(&repo, new_commit)?,
+            ),
         };
-        (rules, old_tree, new_tree)
+        let authors = match base_commit {
+            Some(base_commit) => crate::history::authors_of(&repo, base_commit, new_commit)?,
+            None => Vec::new(),
+        };
+        (rules, old_tree, new_tree, authors)
     };
 
     let Some(rules) = rules else {
@@ -532,7 +562,17 @@ pub fn check(
 
     let changes = semantic::changes_between(&repo, &cache, old_tree, new_tree)?;
     let paths = semantic::changed_path_names(&repo, old_tree, new_tree)?;
-    let found = evaluate(&rules, &changes, &paths, &actor);
+    let approvers = [actor.clone()];
+    let found = evaluate_approved(
+        &rules,
+        &changes,
+        &paths,
+        &Subjects {
+            actor: &actor,
+            approvers: &approvers,
+            authors: &authors,
+        },
+    );
     let blocked = found.iter().any(|one| one.action == Action::Forbidden);
     let shown: Vec<&Violation> = found
         .iter()
@@ -741,6 +781,14 @@ pub fn list(rev: &str, json_output: bool) -> Result<()> {
 }
 
 /// The tree of a commit's first parent, when it has one.
+/// The first parent of a commit, which is what `check` compares against.
+fn parent_of(repo: &Repo, commit: Oid) -> Result<Option<Oid>> {
+    match repo.read_object(commit)? {
+        etymon_core::object::Object::Commit(commit) => Ok(commit.parents.first().copied()),
+        _ => bail!("{commit} is not a commit"),
+    }
+}
+
 fn parent_tree(repo: &Repo, commit: Oid) -> Result<Option<Oid>> {
     match repo.read_object(commit)? {
         etymon_core::object::Object::Commit(commit) => match commit.parents.first() {
@@ -785,6 +833,82 @@ mod tests {
 
         let unknown_key = "[[rule]]\nname = \"x\"\npath = \"a\"\naction = \"auto\"\nownerss = []\n";
         assert!(parse(unknown_key).is_err());
+    }
+
+    fn subjects<'a>(
+        actor: &'a str,
+        approvers: &'a [String],
+        authors: &'a [String],
+    ) -> Subjects<'a> {
+        Subjects {
+            actor,
+            approvers,
+            authors,
+        }
+    }
+
+    fn review_violation(text: &str, approver: &str, author: &str) -> Option<String> {
+        let rules = parse(text).expect("rules");
+        let approvers = [approver.to_string()];
+        let authors = [author.to_string()];
+        let symbol = Symbol::new(
+            etymon_semantic::Kind::Function,
+            "api".to_string(),
+            1,
+            3,
+            [0; 32],
+            Vec::new(),
+            "pub fn api() -> u8".to_string(),
+        );
+        let change = Change::Modified {
+            path: "src/api.rs".to_string(),
+            symbol,
+            signature_changed: false,
+            from_signature: "pub fn api() -> u8".to_string(),
+        };
+        evaluate_approved(
+            &rules,
+            &[change],
+            &[],
+            &subjects("uid:1", &approvers, &authors),
+        )
+        .first()
+        .map(|one| one.reason.clone())
+    }
+
+    #[test]
+    fn a_review_rule_is_satisfied_by_an_owner_who_is_not_the_author() {
+        let text = "[[rule]]\nname = \"public-api\"\nsignature = \"pub *\"\naction = \"review\"\nowners = [\"uid:1\", \"uid:2\"]\n";
+        assert_eq!(review_violation(text, "uid:2", "uid:1"), None);
+    }
+
+    #[test]
+    fn a_review_rule_is_not_satisfied_by_the_author() {
+        let text = "[[rule]]\nname = \"public-api\"\nsignature = \"pub *\"\naction = \"review\"\nowners = [\"uid:1\"]\n";
+        let reason = review_violation(text, "uid:1", "uid:1").expect("a violation");
+        assert!(reason.contains("other than its author"), "{reason}");
+    }
+
+    #[test]
+    fn a_rule_that_allows_self_lets_the_author_approve() {
+        let text = "[[rule]]\nname = \"public-api\"\nsignature = \"pub *\"\naction = \"review\"\nowners = [\"uid:1\"]\nself = true\n";
+        assert_eq!(review_violation(text, "uid:1", "uid:1"), None);
+    }
+
+    #[test]
+    fn an_author_the_log_does_not_know_disqualifies_nobody() {
+        // No authors at all: an imported commit, or an entry the log has lost.
+        // The gate cannot tell that the approver wrote it, so it does not pretend.
+        let text = "[[rule]]\nname = \"api\"\npath = \"src/**\"\naction = \"review\"\nowners = [\"uid:1\"]\n";
+        let rules = parse(text).expect("rules");
+        let approvers = ["uid:1".to_string()];
+        let found = evaluate_approved(
+            &rules,
+            &[],
+            &["src/api.rs".to_string()],
+            &subjects("uid:1", &approvers, &[]),
+        );
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

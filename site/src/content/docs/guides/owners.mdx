@@ -84,6 +84,20 @@ satisfied by `etymon approve` run as that uid and by nobody else. A branch that
 moves after it was approved is a different commit, and needs a new approval: the
 old one was about code nobody will merge.
 
+Your own approval does not count. A `review` rule asks for a second opinion, so
+the author of the change has to be somebody other than the approver:
+
+```console
+$ etymon approve feature          # as the author, who is a listed owner
+$ etymon integrate feature
+src/api.rs: api: review: `api` needs an owner's approval from someone other than its author (public-api)
+```
+
+`self = true` on a rule says the author is the reviewer, which is honest for a
+tree an agent owns end to end. The author is the log actor that sealed the
+commits the change brings; a commit the Git bridge imported has no author the log
+knows, and an unknown author never disqualifies an approval.
+
 ## Where it is enforced
 
 One evaluator, three callers:

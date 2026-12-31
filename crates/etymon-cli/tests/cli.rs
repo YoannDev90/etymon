@@ -7135,7 +7135,8 @@ fn ownership_trusts_a_listed_owner_and_lets_auto_through() {
     fs::write(dir.path().join("src/lib.rs"), "pub fn api() -> u8 { 1 }\n").expect("write");
     assert!(run(dir.path(), &["commit", "-m", "base"]).status.success());
 
-    // The actor this test runs as owns the rule, so review is satisfied.
+    // The actor this test runs as owns the rule and wrote the change, so `self`
+    // is what lets its own approval count.
     let me = format!("uid:{}", etymon_auth::current_uid());
     fs::write(
         dir.path().join("OWNERS.toml"),
@@ -7145,12 +7146,14 @@ name = "public-api"
 signature = "pub *"
 action = "review"
 owners = ["{me}"]
+self = true
 
 [[rule]]
 name = "docs"
 path = "docs/**"
 action = "review"
 owners = ["{me}"]
+self = true
 "#
         ),
     )
@@ -7175,6 +7178,50 @@ owners = ["{me}"]
         report["violations"].as_array().expect("violations").len(),
         0
     );
+}
+
+#[test]
+fn ownership_check_says_a_self_approval_is_not_enough() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(dir.path().join("src/lib.rs"), "pub fn api() -> u8 { 1 }\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "base"]).status.success());
+
+    let me = format!("uid:{}", etymon_auth::current_uid());
+    fs::write(
+        dir.path().join("OWNERS.toml"),
+        format!(
+            r#"[[rule]]
+name = "public-api"
+signature = "pub *"
+action = "review"
+owners = ["{me}"]
+"#
+        ),
+    )
+    .expect("write");
+    fs::write(dir.path().join("src/lib.rs"), "pub fn api() -> u8 { 2 }\n").expect("write");
+    assert!(
+        run(dir.path(), &["commit", "-m", "change"])
+            .status
+            .success()
+    );
+
+    // The caller is a listed owner *and* the author: no second opinion.
+    let checked = run(dir.path(), &["owners", "check", "--json"]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let report = json_stdout(&checked);
+    assert_eq!(report["ok"], true, "{report}");
+    let violations = report["violations"].as_array().expect("violations");
+    assert_eq!(violations.len(), 1, "{report}");
+    assert_eq!(violations[0]["rule"], "public-api");
+    let reason = violations[0]["reason"].as_str().expect("reason");
+    assert!(reason.contains("other than its author"), "{reason}");
 }
 
 #[test]
@@ -7518,6 +7565,7 @@ name = "public-api"
 signature = "pub *"
 action = "review"
 owners = ["{me}"]
+self = true
 "#
         ),
     )
@@ -7545,6 +7593,46 @@ owners = ["{me}"]
         "an approval by a listed owner must integrate: {}",
         String::from_utf8_lossy(&merged.stderr)
     );
+}
+
+#[test]
+fn ownership_an_owner_may_not_approve_their_own_change() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"base\n").expect("write");
+    let me = format!("uid:{}", etymon_auth::current_uid());
+    fs::write(
+        root.join("OWNERS.toml"),
+        format!(
+            r#"[[rule]]
+name = "public-api"
+signature = "pub *"
+action = "review"
+owners = ["{me}"]
+"#
+        ),
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+    assert!(run(root, &["checkout", "feature", "feat"]).status.success());
+
+    let work = root.join("feat");
+    fs::create_dir_all(work.join("src")).expect("mkdir");
+    fs::write(work.join("src/lib.rs"), b"pub fn api() -> u8 {\n    1\n}\n").expect("write");
+    assert!(run(&work, &["commit", "-m", "public api"]).status.success());
+
+    // The author is the owner, and their own approval is not a second opinion.
+    assert!(run(root, &["approve", "feature"]).status.success());
+    let refused = run(root, &["integrate", "feature"]);
+    assert!(
+        !refused.status.success(),
+        "self-approval must not integrate"
+    );
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("other than its author"), "{said}");
+    assert!(said.contains("public-api"), "{said}");
 }
 
 #[test]
