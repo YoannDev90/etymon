@@ -17,7 +17,7 @@ mod server;
 mod tls;
 mod watch;
 
-pub use client::{call, call_authenticated};
+pub use client::{call, call_authenticated, ping};
 pub use etymon_auth::{Authority, Error as AuthError, Policy, Principal, Scope, current_uid};
 pub use etymon_lease::Leases;
 pub use etymon_transport::{Claim, Holder, Request, Response, VERSION};

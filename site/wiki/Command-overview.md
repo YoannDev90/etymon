@@ -71,6 +71,7 @@ some commands implement it; those emit the versioned envelope described in
 | `callers` | List the symbols that call a name |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
+| `doctor` | Check whether the repository is healthy |
 | `backup` | Back up durable state into a verified directory |
 | `restore-backup` | Restore a verified backup |
 | `gc` | Remove unreachable objects |
@@ -259,6 +260,20 @@ etymon fsck --json
 
 Verifies every object, ref and change, and reports unreachable objects. A
 dangling object is not corruption.
+
+### `etymon doctor`
+
+```sh
+etymon doctor
+etymon doctor --deep
+etymon doctor --json
+```
+
+Reports one line per check as `ok`, `warn` or `fail`: the header, `HEAD`, the
+refs, the log tail and its chain, the snapshot, the object store counter, the
+dictionary pointer, the outbox, the workspaces, the daemon, the semantic cache
+and the collection lock. A warning does not fail the command; only `fail` sets a
+non-zero exit status. `--deep` adds the `fsck` object walk to the report.
 
 ## History commands
 

@@ -3648,6 +3648,115 @@ fn fsck_reports_head_to_a_missing_ref() {
 }
 
 #[test]
+fn doctor_reports_a_healthy_repository() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+
+    let out = run(root, &["--json", "doctor"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json = json_stdout(&out);
+    assert_eq!(json["ok"], true, "{json}");
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["command"], "doctor");
+    let checks = json["checks"].as_array().expect("checks");
+    assert!(
+        checks.iter().all(|check| check["status"] != "fail"),
+        "{json}"
+    );
+    assert!(checks.iter().any(|check| check["name"] == "header"));
+
+    let text = stdout(&run(root, &["doctor"]));
+    assert!(text.contains("0 fail"), "{text}");
+}
+
+#[test]
+fn doctor_warns_about_a_queued_offline_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(
+        run(root, &["commit", "--offline", "-m", "queued"])
+            .status
+            .success()
+    );
+
+    let json = json_stdout(&run(root, &["--json", "doctor"]));
+    let outbox = json["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["name"] == "outbox")
+        .expect("outbox check");
+    assert_eq!(outbox["status"], "warn", "{json}");
+    assert_eq!(json["ok"], true, "{json}");
+    assert_eq!(queued_entries(root), 1);
+}
+
+#[test]
+fn doctor_fails_on_a_ref_to_a_missing_object() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    let commit = stdout(&run(root, &["commit", "-m", "base"]))
+        .trim()
+        .to_string();
+    fs::remove_file(
+        root.join(".etymon/objects")
+            .join(&commit[..2])
+            .join(&commit[2..]),
+    )
+    .expect("remove commit object");
+
+    let out = run(root, &["doctor"]);
+    assert!(!out.status.success());
+    let text = stdout(&out);
+    assert!(text.contains("refs/heads/main"), "{text}");
+    assert!(text.contains("fail"), "{text}");
+}
+
+#[test]
+fn doctor_fails_on_a_missing_dictionary() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    let dicts = root.join(".etymon/dicts");
+    fs::create_dir_all(&dicts).expect("dicts");
+    fs::write(dicts.join("current"), b"deadbeef\n").expect("current");
+
+    let out = run(root, &["doctor"]);
+    assert!(!out.status.success());
+    let text = stdout(&out);
+    assert!(text.contains("deadbeef"), "{text}");
+}
+
+#[test]
+fn doctor_deep_runs_the_object_walk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"one\n").expect("write");
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+
+    let json = json_stdout(&run(root, &["--json", "doctor", "--deep"]));
+    let deep = json["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["name"] == "objects-deep")
+        .expect("deep check");
+    assert_eq!(deep["status"], "ok", "{json}");
+}
+
+#[test]
 fn gc_dry_run_reports_and_collect_removes_the_same_orphan() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

@@ -130,6 +130,14 @@ HEAD tree.
 - `etymon log` accepts `--oneline`, `--graph`, `--all`, `-p`, `--stat` and
   `--grep TEXT` in addition to `--limit`. `--all` walks every branch and tag;
   `--graph` draws lanes for merges.
+- `etymon doctor [--deep] [--json]` is the cheap health answer: it reads the
+  header, `HEAD`, the ref projection, the log tail and its chain, the snapshot,
+  the object store counter, the dictionary pointer, the outbox, the workspace
+  directory, the daemon socket, the semantic cache and the collection lock, and
+  reports each as `ok`, `warn` or `fail`. Only `fail` sets the exit status, and
+  `--deep` folds the `fsck` object walk into the report. It never repairs; the
+  commands that act are `fsck`, `gc`, `dictionary --prune` and `workspace
+  remove`.
 
 ## Branches, reset and restore
 

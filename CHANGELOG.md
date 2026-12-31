@@ -8,6 +8,13 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon doctor [--deep]` answers whether a repository is healthy without
+  walking every object: it reports the header, `HEAD`, the ref projection, the
+  log tail and its chain, the snapshot, the object store counter, the dictionary
+  pointer, the outbox, the workspaces, the daemon, the semantic cache and the
+  collection lock, each as `ok`, `warn` or `fail`. A warning never fails the
+  command, `--deep` adds the `fsck` object walk, and `--json` carries the usual
+  envelope (#67).
 - Every symbol carries its declaration signature: the prefix before the body,
   with comments dropped, whitespace normalized and the name replaced by `$`.
   `semantic-diff` reports `modified (signature)` with the old and new prefix, and

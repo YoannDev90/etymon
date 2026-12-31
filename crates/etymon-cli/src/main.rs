@@ -7,6 +7,7 @@ mod cas;
 mod config;
 mod credentials;
 mod diff;
+mod doctor;
 mod fsck;
 mod gc;
 mod git;
@@ -1060,6 +1061,12 @@ enum Command {
         #[arg(long)]
         recursive: bool,
     },
+    /// Check whether this repository is healthy, without walking every object.
+    Doctor {
+        /// Also run the fsck object walk and report its verdict.
+        #[arg(long)]
+        deep: bool,
+    },
     /// Back up the durable repository state into a verified directory.
     Backup {
         /// Directory to write; it must not exist or must be empty.
@@ -1469,6 +1476,7 @@ fn run_json(command: Command) -> Result<()> {
             audit_key,
             recursive,
         } => fsck::run(limit, &audit_key, recursive, true),
+        Command::Doctor { deep } => doctor::run(deep, true),
         Command::Backup {
             target,
             stop_daemon,
@@ -2045,6 +2053,7 @@ fn run_human(command: Command) -> Result<()> {
             audit_key,
             recursive,
         } => fsck::run(limit, &audit_key, recursive, false),
+        Command::Doctor { deep } => doctor::run(deep, false),
         Command::Backup {
             target,
             stop_daemon,
