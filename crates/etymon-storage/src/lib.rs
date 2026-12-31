@@ -178,44 +178,6 @@ fn process_start(pid: u32) -> Option<String> {
     fields.get(19).map(|field| (*field).to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_relaxed_write_replaces_the_file_whole() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("deep/object");
-
-        atomic_write_relaxed(&path, b"first").expect("write");
-        assert_eq!(fs::read(&path).expect("read"), b"first");
-
-        atomic_write_relaxed(&path, b"second").expect("write");
-        assert_eq!(fs::read(&path).expect("read"), b"second");
-
-        let leftovers: Vec<_> = fs::read_dir(path.parent().expect("parent"))
-            .expect("list")
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".etymon-tmp-")
-            })
-            .collect();
-        assert!(leftovers.is_empty(), "a temporary file was left behind");
-    }
-
-    #[test]
-    fn the_filesystem_holding_a_directory_can_be_flushed() {
-        // One syscall for a whole commit's objects: if the platform refused it,
-        // every append would fail.
-        let dir = tempfile::tempdir().expect("tempdir");
-        atomic_write_relaxed(&dir.path().join("object"), b"bytes").expect("write");
-        sync_filesystem(dir.path()).expect("flush");
-    }
-}
-
 /// How a file range was materialised.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloneKind {
@@ -533,4 +495,42 @@ fn unsupported(error: &io::Error) -> bool {
         error.raw_os_error(),
         Some(libc::EOPNOTSUPP | libc::ENOTTY | libc::EXDEV | libc::EINVAL | libc::ENOSYS)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relaxed_write_replaces_the_file_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("deep/object");
+
+        atomic_write_relaxed(&path, b"first").expect("write");
+        assert_eq!(fs::read(&path).expect("read"), b"first");
+
+        atomic_write_relaxed(&path, b"second").expect("write");
+        assert_eq!(fs::read(&path).expect("read"), b"second");
+
+        let leftovers: Vec<_> = fs::read_dir(path.parent().expect("parent"))
+            .expect("list")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".etymon-tmp-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "a temporary file was left behind");
+    }
+
+    #[test]
+    fn the_filesystem_holding_a_directory_can_be_flushed() {
+        // One syscall for a whole commit's objects: if the platform refused it,
+        // every append would fail.
+        let dir = tempfile::tempdir().expect("tempdir");
+        atomic_write_relaxed(&dir.path().join("object"), b"bytes").expect("write");
+        sync_filesystem(dir.path()).expect("flush");
+    }
 }
