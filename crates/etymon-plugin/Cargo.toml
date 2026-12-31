@@ -1,0 +1,21 @@
+[package]
+name = "etymon-plugin"
+description = "A WASM plugin host that links nothing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+wasmi = { version = "2", default-features = false, features = ["std", "wat", "validate", "auto-dispatch", "deterministic"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
