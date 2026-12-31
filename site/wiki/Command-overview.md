@@ -82,6 +82,7 @@ some commands implement it; those emit the versioned envelope described in
 | `lease` | Take, list or release a lease |
 | `claim` | Take, list or release an advisory path claim |
 | `workspace` | List, remove or execute in a workspace |
+| `task` | Open or close a task: workspace, claims and context |
 | `checkout` | Write a commit into a directory |
 | `completion` | Print a shell completion script |
 | `update` | Install a newer release of both binaries |
@@ -321,6 +322,27 @@ etymon workspace exec <id> -- cargo test
 
 Lists workspaces, removes one, or runs a command inside one. `exec` accepts
 `--timeout`, `--memory-mb`, `--procs` and `--sandbox`.
+
+### `etymon task`
+
+```sh
+etymon task open Parser::parse --agent alice
+etymon task open parse --branch feature --strict
+etymon task close <id> --force
+```
+
+`open` creates a workspace under `.etymon/tasks/<id>` on the base revision,
+claims the declaring file of the symbol plus the files of its callers and its
+tests, and writes the `etymon context` slice to
+`.etymon/workspaces/<id>/context.md`. It prints the environment a runner should
+set: `ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE`, `ETYMON_BRANCH` and
+`ETYMON_TASK_SYMBOL`. It never writes the log.
+
+A claim that overlaps another holder is reported with the holder and is not an
+error unless `--strict` is given; without a daemon the claims are skipped and the
+answer says so. `close` refuses a workspace with uncommitted changes unless
+`--force`, releases every claim token the task recorded, and leaves the branch
+alone.
 
 ### `etymon lease`
 

@@ -143,7 +143,22 @@ impl Undo {
 impl Workspace {
     /// Creates a workspace over an already materialised directory.
     pub fn create(repo: &Repo, root: &Path, base: Oid, branch: &str) -> Result<Self, Error> {
-        Self::create_with(repo, root, base, branch, Backend::Copy)
+        Self::create_with(repo, root, base, branch, Backend::Copy, Id128::now())
+    }
+
+    /// Creates a workspace with a chosen identifier.
+    ///
+    /// A caller that names the workspace before it exists — `etymon task open`
+    /// does, because the directory and the context file are named after it — can
+    /// keep one identifier for the directory, the state and the tokens.
+    pub fn create_with_id(
+        repo: &Repo,
+        root: &Path,
+        base: Oid,
+        branch: &str,
+        id: Id128,
+    ) -> Result<Self, Error> {
+        Self::create_with(repo, root, base, branch, Backend::Copy, id)
     }
 
     /// Creates a workspace whose files are an overlayfs union.
@@ -157,7 +172,7 @@ impl Workspace {
         base: Oid,
         branch: &str,
     ) -> Result<Self, Error> {
-        Self::create_with(repo, root, base, branch, Backend::Overlay)
+        Self::create_with(repo, root, base, branch, Backend::Overlay, Id128::now())
     }
 
     /// Creates a workspace as a snapshot of the shared btrfs base subvolume.
@@ -167,7 +182,7 @@ impl Workspace {
     /// whatever the tree weighs, and the root is a real directory on a real
     /// filesystem. It needs a btrfs volume and the `btrfs` tool.
     pub fn create_btrfs(repo: &Repo, root: &Path, base: Oid, branch: &str) -> Result<Self, Error> {
-        Self::create_with(repo, root, base, branch, Backend::Btrfs)
+        Self::create_with(repo, root, base, branch, Backend::Btrfs, Id128::now())
     }
 
     fn create_with(
@@ -176,6 +191,7 @@ impl Workspace {
         base: Oid,
         branch: &str,
         backend: Backend,
+        id: Id128,
     ) -> Result<Self, Error> {
         let existed = root.exists();
         let mut materialised = root.to_path_buf();
@@ -199,7 +215,6 @@ impl Workspace {
             }
         }
 
-        let id = Id128::now();
         let directory = repo.workspaces_dir().join(id.to_hex());
         fs::create_dir_all(&directory)?;
 
@@ -341,6 +356,11 @@ impl Workspace {
     #[must_use]
     pub fn branch(&self) -> &str {
         &self.overlay.branch
+    }
+
+    /// Sets the agent that owns the workspace; `save` writes it.
+    pub fn set_agent(&mut self, agent: &str) {
+        self.overlay.agent = agent.to_string();
     }
 
     /// Returns the agent that created the workspace.

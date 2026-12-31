@@ -237,6 +237,27 @@ The remote advertises refs in `<store>/refs` (`etymon-refs 1`, one
 uploads objects before it writes the refs, and a stale `If-Match` is retried
 against a fresh document.
 
+## Workspaces and tasks
+
+`etymon checkout <rev> <dir>` writes a commit into an empty directory and records
+the workspace; `workspace list`, `workspace remove` and `workspace exec` list,
+remove or run a command inside one. `workspace exec` sets `ETYMON_WORKSPACE`,
+`ETYMON_AGENT`, `ETYMON_BASE` and `ETYMON_BRANCH`, and `--sandbox` wraps the
+command in bubblewrap.
+
+`etymon task open <symbol>` is the four steps an agent runs before it edits in
+one command: it creates a workspace under `.etymon/tasks/<id>` on the base
+revision, claims the declaring file of the symbol plus the files of its callers
+and tests, and writes the `etymon context` slice to
+`.etymon/workspaces/<id>/context.md`. It prints the environment a runner should
+set (`ETYMON_WORKSPACE`, `ETYMON_AGENT`, `ETYMON_BASE`, `ETYMON_BRANCH`,
+`ETYMON_TASK_SYMBOL`) and never writes the log. A claim that overlaps another
+holder is reported with the holder and is not an error unless `--strict` is
+given; without a daemon the claims are skipped and the answer says so.
+`etymon task close <id>` refuses a workspace with uncommitted changes unless
+`--force`, releases every claim token the task recorded, and leaves the branch
+alone.
+
 ## Plumbing
 
 `rev-parse` resolves `HEAD`, branches, tags, `refs/remotes/*` and full

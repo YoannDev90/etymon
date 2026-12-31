@@ -7,10 +7,12 @@
 //! the same bytes and a series of prompts shares a prefix.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use anyhow::{Result, bail};
 use etymon_codegraph::EdgeKind;
 use etymon_core::oid::Oid;
+use etymon_repo::Repo;
 use etymon_semantic::{Symbol, body_of};
 use serde_json::{Value, json};
 
@@ -24,6 +26,16 @@ pub struct Budget {
     pub callers: usize,
     pub calls: usize,
     pub tests: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            callers: 10,
+            calls: 10,
+            tests: 10,
+        }
+    }
 }
 
 /// One end of a call, placed in the repository.
@@ -69,6 +81,107 @@ impl List {
     }
 }
 
+/// The slice itself, before it is printed.
+pub(crate) struct Slice {
+    commit: Oid,
+    symbol: Symbol,
+    path: String,
+    definition: Option<String>,
+    callers: List,
+    calls: List,
+    tests: List,
+    steps: Vec<Step>,
+    history: usize,
+    paths: BTreeSet<String>,
+}
+
+impl Slice {
+    /// Returns the commit the slice was read at.
+    pub(crate) fn commit(&self) -> Oid {
+        self.commit
+    }
+
+    /// Returns the symbol the slice is about.
+    pub(crate) fn symbol(&self) -> &Symbol {
+        &self.symbol
+    }
+
+    /// Returns the file that declares the symbol.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns every file the slice mentions: the declaration, its callers and
+    /// the tests that reach it, before any budget truncated the lists.
+    pub(crate) fn paths(&self) -> &BTreeSet<String> {
+        &self.paths
+    }
+
+    /// Renders the human form, the one that has to be stable byte for byte.
+    pub(crate) fn text(&self) -> String {
+        let mut text = String::new();
+        let _ = writeln!(
+            text,
+            "symbol {} ({}) at {}:{}-{}",
+            self.symbol.name,
+            self.symbol.kind.as_str(),
+            self.path,
+            self.symbol.start_line,
+            self.symbol.end_line
+        );
+        let _ = writeln!(text, "signature {}", self.symbol.signature);
+        if let Some(definition) = &self.definition {
+            text.push_str("definition\n");
+            for line in definition.lines() {
+                let _ = writeln!(text, "  {line}");
+            }
+        }
+        write_list(&mut text, "callers", &self.callers);
+        write_list(&mut text, "calls", &self.calls);
+        write_list(&mut text, "tests", &self.tests);
+        if self.history > 0 {
+            let _ = writeln!(text, "history ({}):", self.steps.len());
+            for step in &self.steps {
+                let _ = writeln!(text, "  {} {}", short(step.commit()), detail(step));
+            }
+        }
+        // The revision is the only field that moves when an unrelated commit
+        // lands, so it goes last: everything before it is a cacheable prefix.
+        let _ = writeln!(text, "revision {}", self.commit.to_hex());
+        text
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "symbol": {
+                "name": self.symbol.name,
+                "kind": self.symbol.kind.as_str(),
+                "path": self.path,
+                "start_line": self.symbol.start_line,
+                "end_line": self.symbol.end_line,
+                "signature": self.symbol.signature,
+            },
+            "revision": self.commit.to_hex(),
+            "definition": self.definition,
+            "callers": self.callers.to_json(),
+            "calls": self.calls.to_json(),
+            "tests": self.tests.to_json(),
+            "history": {
+                "items": self
+                    .steps
+                    .iter()
+                    .map(|step| json!({
+                        "commit": step.commit().to_hex(),
+                        "detail": detail(step),
+                    }))
+                    .collect::<Vec<_>>(),
+                "total": self.steps.len(),
+                "truncated": false,
+            },
+        })
+    }
+}
+
 /// Prints, or emits as JSON, the context slice of one symbol.
 pub fn run(
     name: &str,
@@ -80,10 +193,29 @@ pub fn run(
     json_output: bool,
 ) -> Result<()> {
     let repo = crate::discover()?;
-    let cache = cache_for(&repo)?;
-    let commit = resolve(&repo, rev)?;
-    let files = collect(&repo, &cache, commit)?;
-    let tests = collect_tests(&repo, &cache, commit)?;
+    let slice = assemble(&repo, name, rev, path, body, history, budget)?;
+    if json_output {
+        json::emit(&json::value("context", slice.to_json()))?;
+        return Ok(());
+    }
+    print!("{}", slice.text());
+    Ok(())
+}
+
+/// Reads one slice from the repository.
+pub(crate) fn assemble(
+    repo: &Repo,
+    name: &str,
+    rev: &str,
+    path: Option<&str>,
+    body: bool,
+    history: usize,
+    budget: Budget,
+) -> Result<Slice> {
+    let cache = cache_for(repo)?;
+    let commit = resolve(repo, rev)?;
+    let files = collect(repo, &cache, commit)?;
+    let tests = collect_tests(repo, &cache, commit)?;
     let edges = graph(&files, &tests);
 
     let mut candidates: Vec<(String, Symbol)> = files
@@ -120,124 +252,66 @@ pub fn run(
     let definition = if body {
         let mut paths = BTreeSet::new();
         paths.insert(declared_in.clone());
-        sources(&repo, commit, &paths)?
+        sources(repo, commit, &paths)?
             .get(&declared_in)
             .map(|source| body_of(source, &symbol))
     } else {
         None
     };
 
-    let callers = List::truncate(
-        sites(
-            &edges,
-            |edge| {
-                edge.kind == EdgeKind::Call && edge.to == symbol.name && edge.to_path == declared_in
-            },
-            |edge| Site {
-                symbol: edge.from.clone(),
-                path: edge.from_path.clone(),
-                line: edge.line,
-            },
-        ),
-        budget.callers,
+    let caller_sites = sites(
+        &edges,
+        |edge| edge.kind == EdgeKind::Call && edge.to == symbol.name && edge.to_path == declared_in,
+        |edge| Site {
+            symbol: edge.from.clone(),
+            path: edge.from_path.clone(),
+            line: edge.line,
+        },
     );
-    let calls = List::truncate(
-        sites(
-            &edges,
-            |edge| {
-                edge.kind == EdgeKind::Call
-                    && edge.from == symbol.name
-                    && edge.from_path == declared_in
-            },
-            |edge| Site {
-                symbol: edge.to.clone(),
-                path: edge.to_path.clone(),
-                line: edge.line,
-            },
-        ),
-        budget.calls,
+    let call_sites = sites(
+        &edges,
+        |edge| {
+            edge.kind == EdgeKind::Call && edge.from == symbol.name && edge.from_path == declared_in
+        },
+        |edge| Site {
+            symbol: edge.to.clone(),
+            path: edge.to_path.clone(),
+            line: edge.line,
+        },
     );
-    let tests = List::truncate(
-        sites(
-            &edges,
-            |edge| {
-                edge.kind == EdgeKind::Test && edge.to == symbol.name && edge.to_path == declared_in
-            },
-            |edge| Site {
-                symbol: edge.from.clone(),
-                path: edge.from_path.clone(),
-                line: edge.line,
-            },
-        ),
-        budget.tests,
+    let test_sites = sites(
+        &edges,
+        |edge| edge.kind == EdgeKind::Test && edge.to == symbol.name && edge.to_path == declared_in,
+        |edge| Site {
+            symbol: edge.from.clone(),
+            path: edge.from_path.clone(),
+            line: edge.line,
+        },
     );
+
+    let mut paths = BTreeSet::new();
+    paths.insert(declared_in.clone());
+    paths.extend(caller_sites.iter().map(|site| site.path.clone()));
+    paths.extend(test_sites.iter().map(|site| site.path.clone()));
+
     let steps: Vec<Step> = if history == 0 {
         Vec::new()
     } else {
-        collect_steps(&repo, &symbol.name, rev, Some(&declared_in), history)?.2
+        collect_steps(repo, &symbol.name, rev, Some(&declared_in), history)?.2
     };
 
-    if json_output {
-        json::emit(&json::value(
-            "context",
-            json!({
-                "symbol": {
-                    "name": symbol.name,
-                    "kind": symbol.kind.as_str(),
-                    "path": declared_in,
-                    "start_line": symbol.start_line,
-                    "end_line": symbol.end_line,
-                    "signature": symbol.signature,
-                },
-                "revision": commit.to_hex(),
-                "definition": definition,
-                "callers": callers.to_json(),
-                "calls": calls.to_json(),
-                "tests": tests.to_json(),
-                "history": {
-                    "items": steps
-                        .iter()
-                        .map(|step| json!({
-                            "commit": step.commit().to_hex(),
-                            "detail": detail(step),
-                        }))
-                        .collect::<Vec<_>>(),
-                    "total": steps.len(),
-                    "truncated": false,
-                },
-            }),
-        ))?;
-        return Ok(());
-    }
-
-    println!(
-        "symbol {} ({}) at {}:{}-{}",
-        symbol.name,
-        symbol.kind.as_str(),
-        declared_in,
-        symbol.start_line,
-        symbol.end_line
-    );
-    println!("signature {}", symbol.signature);
-    if let Some(definition) = &definition {
-        println!("definition");
-        for line in definition.lines() {
-            println!("  {line}");
-        }
-    }
-    print_list("callers", &callers);
-    print_list("calls", &calls);
-    print_list("tests", &tests);
-    if history > 0 {
-        println!("history ({}):", steps.len());
-        for step in &steps {
-            println!("  {} {}", short(step.commit()), detail(step));
-        }
-    }
-    // The revision is the only field that moves when an unrelated commit lands, so
-    // it goes last: everything before it is a cacheable prefix.
-    println!("revision {}", commit.to_hex());
-    Ok(())
+    Ok(Slice {
+        commit,
+        symbol,
+        path: declared_in,
+        definition,
+        callers: List::truncate(caller_sites, budget.callers),
+        calls: List::truncate(call_sites, budget.calls),
+        tests: List::truncate(test_sites, budget.tests),
+        steps,
+        history,
+        paths,
+    })
 }
 
 /// Collects the sites the matching edges name, sorted and deduplicated.
@@ -253,14 +327,14 @@ fn sites(edges: &[Edge], keep: impl Fn(&Edge) -> bool, place: impl Fn(&Edge) -> 
         .collect()
 }
 
-fn print_list(title: &str, list: &List) {
+fn write_list(text: &mut String, title: &str, list: &List) {
     if list.truncated() {
-        println!("{title} ({} of {}):", list.items.len(), list.total);
+        let _ = writeln!(text, "{title} ({} of {}):", list.items.len(), list.total);
     } else {
-        println!("{title} ({}):", list.total);
+        let _ = writeln!(text, "{title} ({}):", list.total);
     }
     for site in &list.items {
-        println!("  {}  {}:{}", site.symbol, site.path, site.line);
+        let _ = writeln!(text, "  {}  {}:{}", site.symbol, site.path, site.line);
     }
 }
 

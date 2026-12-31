@@ -31,6 +31,7 @@ mod stage;
 mod stash;
 mod switch;
 mod sync;
+mod task;
 mod update;
 mod workspace;
 
@@ -125,6 +126,39 @@ pub enum LeaseAction {
     Release {
         /// Lease token.
         token: String,
+    },
+}
+
+/// What to do with a task.
+#[derive(Subcommand)]
+pub enum TaskAction {
+    /// Open a task around one symbol: workspace, claims and context.
+    Open {
+        /// Symbol name, bare or qualified (`Parser::parse`).
+        symbol: String,
+        /// Agent that owns the task; defaults to ETYMON_AGENT.
+        #[arg(long)]
+        agent: Option<String>,
+        /// Branch the workspace commits to; defaults to the current branch.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Claim lifetime in seconds.
+        #[arg(long, default_value_t = 3600)]
+        ttl: u64,
+        /// Fail when a claim overlaps instead of reporting it.
+        #[arg(long)]
+        strict: bool,
+        /// Revision to open on; defaults to HEAD.
+        #[arg(long, default_value = "HEAD")]
+        rev: String,
+    },
+    /// Close a task: remove its workspace and release its claims.
+    Close {
+        /// Task identifier.
+        id: String,
+        /// Close even when the workspace has uncommitted changes.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -1179,6 +1213,12 @@ enum Command {
         #[command(subcommand)]
         action: ClaimAction,
     },
+    /// Open or close a task: a workspace, its claims and its context.
+    Task {
+        /// Operation to perform.
+        #[command(subcommand)]
+        action: TaskAction,
+    },
     /// List or remove workspaces.
     Workspace {
         /// Operation to perform.
@@ -1526,6 +1566,7 @@ fn run_json(command: Command) -> Result<()> {
             recursive,
         } => fsck::run(limit, &audit_key, recursive, true),
         Command::Doctor { deep } => doctor::run(deep, true),
+        Command::Task { action } => task::run(action, true),
         Command::Backup {
             target,
             stop_daemon,
@@ -2159,6 +2200,7 @@ fn run_human(command: Command) -> Result<()> {
         } => remote::daemon(stop, listen, tls_cert, tls_key),
         Command::Lease { action } => remote::lease(action),
         Command::Claim { action } => remote::claim(action),
+        Command::Task { action } => task::run(action, false),
         Command::Workspace { action } => workspace::workspace(action),
         Command::Checkout {
             reference,

@@ -1,7 +1,7 @@
 //! End-to-end tests of the `etymon` binary.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
@@ -1532,6 +1532,153 @@ fn context_refuses_an_ambiguous_name_and_honours_path() {
 
     let chosen = stdout(&run(root, &["context", "helper", "--path", "src/b.rs"]));
     assert!(chosen.contains("at src/b.rs:1"), "{chosen}");
+}
+
+#[test]
+fn task_open_materialises_a_workspace_and_writes_its_context() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input) * 2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let base = head_oid(root);
+
+    let json = json_stdout(&run(
+        root,
+        &[
+            "--json", "task", "open", "parse", "--agent", "alice", "--branch", "feature",
+        ],
+    ));
+    assert_eq!(json["command"], "task");
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["base"], base);
+    assert_eq!(json["branch"], "feature");
+    assert_eq!(json["symbol"]["name"], "parse");
+    assert_eq!(json["symbol"]["path"], "src/lib.rs");
+    assert_eq!(json["claims_skipped"], "no daemon");
+    assert_eq!(json["claims"].as_array().map(Vec::len), Some(0));
+    assert_eq!(json["env"]["ETYMON_AGENT"], "alice");
+    assert_eq!(json["env"]["ETYMON_BASE"], base);
+
+    let id = json["task"].as_str().expect("task").to_string();
+    let workspace = PathBuf::from(json["root"].as_str().expect("root"));
+    assert!(workspace.join("src/lib.rs").is_file());
+    assert!(workspace.join(".etymon-workspace").is_file());
+
+    let context = PathBuf::from(json["context"].as_str().expect("context"));
+    let written = fs::read_to_string(&context).expect("context");
+    let rendered = stdout(&run(root, &["context", "parse", "--rev", &base]));
+    assert_eq!(written, rendered, "the context file is not the slice");
+
+    assert!(stdout(&run(root, &["workspace", "list"])).contains(&id));
+
+    let closed = run(root, &["task", "close", &id]);
+    assert!(
+        closed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    assert!(stdout(&closed).contains("released 0"));
+    assert!(!workspace.exists(), "the task directory survived close");
+    assert!(stdout(&run(root, &["workspace", "list"])).contains("no workspaces"));
+}
+
+#[test]
+fn task_open_reports_a_claim_overlap_and_strict_refuses_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let daemon = start_daemon(root);
+
+    let alice = json_stdout(&run(
+        root,
+        &["--json", "task", "open", "tokenize", "--agent", "alice"],
+    ));
+    assert_eq!(alice["claims"].as_array().map(Vec::len), Some(1), "{alice}");
+    assert_eq!(alice["conflicts"].as_array().map(Vec::len), Some(0));
+
+    let bob = json_stdout(&run(
+        root,
+        &["--json", "task", "open", "tokenize", "--agent", "bob"],
+    ));
+    assert_eq!(bob["conflicts"][0]["prefix"], "src/lib.rs", "{bob}");
+    assert_eq!(bob["conflicts"][0]["holder"], "alice", "{bob}");
+    assert_eq!(bob["claims"].as_array().map(Vec::len), Some(0));
+
+    let strict = run(
+        root,
+        &["task", "open", "tokenize", "--agent", "carol", "--strict"],
+    );
+    assert!(!strict.status.success());
+    let error = String::from_utf8_lossy(&strict.stderr);
+    assert!(error.contains("claims overlap"), "{error}");
+    assert!(error.contains("alice"), "{error}");
+
+    let id = alice["task"].as_str().expect("task");
+    let closed = run(root, &["task", "close", id]);
+    assert!(
+        closed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    assert!(stdout(&closed).contains("released 1"));
+    assert!(stdout(&run(root, &["claim", "list"])).contains("no claims"));
+    drop(daemon);
+}
+
+#[test]
+fn task_close_refuses_a_dirty_workspace_without_force() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let json = json_stdout(&run(
+        root,
+        &["--json", "task", "open", "tokenize", "--agent", "alice"],
+    ));
+    let id = json["task"].as_str().expect("task").to_string();
+    let workspace = PathBuf::from(json["root"].as_str().expect("root"));
+    fs::write(
+        workspace.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.chars().count()\n}\n",
+    )
+    .expect("write");
+
+    let refused = run(root, &["task", "close", &id]);
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("uncommitted changes"), "{error}");
+    assert!(error.contains("src/lib.rs"), "{error}");
+
+    assert!(
+        run(root, &["task", "close", &id, "--force"])
+            .status
+            .success()
+    );
+    assert!(!workspace.exists());
+
+    let unknown = run(root, &["task", "close", &"0".repeat(32)]);
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown task"));
 }
 
 #[test]

@@ -28,6 +28,28 @@ The marker tells `etymon` that this directory is a workspace and which
 repository it belongs to. A workspace may live outside the repository; the marker
 is then the only way to find it.
 
+## Tasks
+
+`etymon task open <symbol>` is the four steps an agent runs before it edits, in
+one command: it creates a workspace under `.etymon/tasks/<id>`, claims the file
+that declares the symbol plus the files of its callers and tests, and writes the
+`etymon context` slice to `.etymon/workspaces/<id>/context.md`.
+
+```sh
+etymon task open Parser::parse --agent alice
+etymon task close 01a2cca2141c761383c18e15e9c023cf
+```
+
+`open` prints the workspace, the branch, the base commit, the claims and the
+environment a runner should set (`ETYMON_WORKSPACE`, `ETYMON_AGENT`,
+`ETYMON_BASE`, `ETYMON_BRANCH`, `ETYMON_TASK_SYMBOL`). It never writes the log.
+
+A claim that overlaps another holder is reported with the holder, and is not an
+error unless `--strict` is given. Without a daemon the claims are skipped and the
+answer says so. `close` refuses a workspace with uncommitted changes unless
+`--force`, releases every claim token it recorded, and leaves the branch alone:
+committing or discarding it stays an explicit choice.
+
 ## Commit from one
 
 ```sh

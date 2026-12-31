@@ -8,6 +8,13 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon task open <symbol>` collapses the four steps an agent runs before it
+  edits into one: a workspace under `.etymon/tasks/<id>`, the claims on the
+  declaring file and on its callers and tests, and the `context` slice written to
+  `.etymon/workspaces/<id>/context.md`. It prints the environment a runner
+  should set and never writes the log; an overlapping claim names its holder and
+  only fails with `--strict`. `etymon task close <id>` refuses a dirty workspace
+  without `--force`, releases the claim tokens and leaves the branch alone (#69).
 - `etymon context <symbol>` prints one canonical slice around a symbol for an
   agent to read before editing: the declaration and signature, direct callers,
   direct calls, the tests that reach it, and with `--body` and `--history N` the
