@@ -46,6 +46,14 @@ Those are refused or reported, never guessed. A ref whose object cannot be
 resolved from a loose object, a local pack or an alternate is listed in the
 report; the command exits with an error when no ref could be imported.
 
+## Living next to `.git`
+
+`etymon init` in a Git checkout writes `.etymon` beside `.git`, and the scan skips
+a `.git` directory or file at any depth, so the Git database is never recorded as
+repository content. Git never tracks it either. A `.git` file is the pointer a
+checked-out submodule carries: it is metadata, and the submodule itself is
+imported as a child repository.
+
 ## Submodules
 
 A gitlink stays a gitlink in the parent tree, and `.gitmodules` is imported as

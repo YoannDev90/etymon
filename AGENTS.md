@@ -427,7 +427,9 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   in the scan's second is not trusted, and dropping one file drops every ancestor
   directory's listing: otherwise a cached parent would hide that file.
 - Scanning skips anything that is not a regular file or a symlink, so a FIFO cannot
-  block a commit, and skips `.etymon` and `.etymon-workspace` at any depth. A
+  block a commit, and skips `.etymon`, `.etymon-workspace` and `.git` at any depth.
+  The Git database is metadata, as Git itself treats it, so `etymon init` in a Git
+  checkout cannot record it. A
   nested workspace is content of its own, never content of its parent. A file
   larger than `ETYMON_MAX_OBJECT_BYTES` is rejected from its metadata before it
   is read, and the error names the path; `Repo::discover` refuses a directory

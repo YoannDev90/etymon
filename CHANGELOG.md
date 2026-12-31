@@ -8,6 +8,9 @@ header keeps its own major format version.
 
 ### Added
 
+- The scan skips `.git` at any depth, so `etymon init` in a Git checkout never
+  records the Git database, and a `.git` file (a submodule pointer) is metadata
+  too (#88).
 - `action/action.yml` is a composite action: it installs etymon through
   `install.sh`, optionally imports the Git checkout, and runs one command, so a
   workflow gates on `api-diff --check` without writing an install step (#84).

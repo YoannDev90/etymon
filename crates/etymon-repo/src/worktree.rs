@@ -335,6 +335,10 @@ fn walk(
         if name == b".etymon" {
             continue;
         }
+        // The Git database is metadata, as `.etymon` is: Git never tracks it either.
+        if name == b".git" {
+            continue;
+        }
         // The marker names a workspace; it is metadata, not content.
         if name == MARKER.as_bytes() {
             continue;

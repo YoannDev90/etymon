@@ -1736,6 +1736,31 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn a_commit_never_records_the_git_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::create_dir_all(root.join(".git/objects")).expect("mkdir");
+    fs::write(root.join(".git/HEAD"), b"ref: refs/heads/main\n").expect("write");
+    fs::write(root.join(".git/objects/blob"), b"junk\n").expect("write");
+    fs::write(root.join("lib.rs"), b"pub fn a() {}\n").expect("write");
+    assert!(run(root, &["init"]).status.success());
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let listing = stdout(&run(root, &["ls-files"]));
+    assert!(listing.contains("lib.rs"), "{listing}");
+    assert!(!listing.contains(".git"), "{listing}");
+
+    // A `.git` file, the pointer a checked-out submodule carries, is metadata too.
+    fs::remove_dir_all(root.join(".git")).expect("remove");
+    fs::write(root.join(".git"), b"gitdir: ../modules/sub\n").expect("write");
+    fs::write(root.join("other.rs"), b"pub fn b() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let listing = stdout(&run(root, &["ls-files"]));
+    assert!(listing.contains("other.rs"), "{listing}");
+    assert!(!listing.contains(".git"), "{listing}");
+}
+
+#[test]
 fn map_and_outline_honour_a_limit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
