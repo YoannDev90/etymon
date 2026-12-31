@@ -29,6 +29,7 @@ mod names;
 mod objects;
 mod origin;
 mod outline;
+mod plugin;
 mod plumbing;
 mod raft;
 mod remote;
@@ -153,9 +154,28 @@ pub enum LeaseAction {
     },
 }
 
+/// What to do with the plugins.
+#[derive(Subcommand)]
+enum PluginAction {
+    /// List the plugins this repository opts into.
+    List {
+        /// Extra plugin modules, by path.
+        #[arg(long = "plugin", value_name = "PATH")]
+        plugin: Vec<std::path::PathBuf>,
+    },
+    /// Run every plugin over the working tree.
+    Check {
+        /// Extra plugin modules, by path.
+        #[arg(long = "plugin", value_name = "PATH")]
+        plugin: Vec<std::path::PathBuf>,
+        /// Paths to check; the whole working tree when empty.
+        paths: Vec<String>,
+    },
+}
+
 /// What to do with the MCP server.
 #[derive(Subcommand)]
-pub enum McpAction {
+enum McpAction {
     /// Serve the read-only MCP server on stdin and stdout.
     Serve {
         /// Repository to answer about; defaults to the current directory.
@@ -1324,6 +1344,12 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         limit: usize,
     },
+    /// List and run the repository's check plugins.
+    Plugin {
+        /// What to do; `check` when omitted.
+        #[command(subcommand)]
+        action: Option<PluginAction>,
+    },
     /// Serve the read-only MCP server for agents.
     Mcp {
         /// Operation to perform.
@@ -1718,6 +1744,7 @@ fn run_json(command: Command) -> Result<()> {
             max_bytes,
             limit,
         } => outline::run(&rev, path.as_deref(), max_bytes, limit, true),
+        Command::Plugin { action } => run_plugin(action, true),
         Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, true),
         Command::Backup {
             target,
@@ -2142,6 +2169,7 @@ fn run_human(command: Command) -> Result<()> {
             names::run(&rev, prefix.as_deref(), path.as_deref())
         }
         Command::DeadCode { rev, path } => dead_code::run(&rev, path.as_deref(), false),
+        Command::Plugin { action } => run_plugin(action, false),
         Command::Git { action } => git::run(action, false),
         Command::Index { action } => index::run(action, false),
         Command::Raft { action } => raft::run(action, false),
@@ -2583,6 +2611,20 @@ fn identity_from_env() -> Result<Identity> {
 
 fn actor() -> String {
     format!("uid:{}", etymon_auth::current_uid())
+}
+
+/// Lists or runs the repository's check plugins.
+fn run_plugin(action: Option<PluginAction>, json_output: bool) -> Result<()> {
+    let repo = discover()?;
+    match action.unwrap_or(PluginAction::Check {
+        plugin: Vec::new(),
+        paths: Vec::new(),
+    }) {
+        PluginAction::List { plugin } => plugin::list(repo.root(), &plugin, json_output),
+        PluginAction::Check { plugin, paths } => {
+            plugin::check(repo.root(), &plugin, &paths, json_output)
+        }
+    }
 }
 
 fn discover() -> Result<etymon_repo::Repo> {

@@ -313,6 +313,22 @@ disambiguates. The claim underneath is still a path prefix, so the overlap rule
 stays component-based and a symbol claim does not exclude another symbol in the
 same file; `docs/DAEMON.md` is the protocol reference.
 
+## Plugins
+
+`etymon plugin list` prints each module in `.etymon/plugins/`: its name, kind, ABI,
+version and path. `etymon plugin check [PATH...]` runs every checker over the
+working tree, prints `path:line: severity code: message (plugin)`, and exits
+non-zero when one reported an error. `--plugin PATH` adds a module that is not in
+the directory, `--json` answers with the usual envelope, and `PATH...` narrows the
+walk the way `status` does.
+
+A plugin is a WebAssembly module with four exports: `memory`,
+`etymon_alloc(len) -> ptr`, `etymon_manifest() -> ptr_len` and
+`etymon_run(ptr, len) -> ptr_len`, the 64-bit answer packing `(ptr << 32) | len`.
+The host links nothing, so the guest has no clock, no randomness, no filesystem
+and no network; fuel, memory and request size are bounded. The module is local
+metadata: never cloned, exported or backed up. `docs/PLUGINS.md` is the reference.
+
 ## Plumbing
 
 `rev-parse` resolves `HEAD`, branches, tags, `refs/remotes/*` and full

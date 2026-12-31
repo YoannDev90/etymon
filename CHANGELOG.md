@@ -12,6 +12,13 @@ header keeps its own major format version.
   rejects (`--locked` is a top-level flag), so the scheduled job had been red
   since it moved. Both workflows now run `cargo deny --locked check`, and CI
   passes the flag too, so a run can never update `Cargo.lock` silently (#66).
+- `etymon plugin list|check` runs checkers written as WebAssembly modules from
+  `.etymon/plugins/`. The host (`etymon-plugin`) instantiates a guest with an empty
+  import set, so determinism is a property of the linker: no clock, no randomness,
+  no filesystem, no network. Fuel, memory and request size are bounded, the start
+  function is refused, and the ABI is four exports over JSON in linear memory. A
+  problem prints as `path:line: severity code: message (plugin)` and an error
+  fails the run. Plugins are local metadata, never cloned or backed up (#90).
 - `docs/MIGRATION.md` is the adoption path: init beside `.git`, import, work,
   export back with `--pack`, verify with `git fsck --strict`, and roll back by
   removing `.etymon`. Every command on it was run against a scratch checkout

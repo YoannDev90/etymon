@@ -6703,3 +6703,174 @@ fn revision_syntax_follows_merge_parents() {
     let second = stdout(&run(root, &["semantic-diff", "main^2", "main"]));
     assert!(second.contains("modified"), "{second}");
 }
+
+/// A checker written in the text format, answering a fixed body.
+fn plugin_source(answer: &str) -> String {
+    let manifest = r#"{"abi":1,"name":"no-todo","kind":"check","version":"1"}"#;
+    let (mlen, alen) = (manifest.len(), answer.len());
+    let manifest = manifest.replace('"', "\\\"");
+    let answer = answer.replace('"', "\\\"");
+    format!(
+        r#"(module
+  (memory (export "memory") 2)
+  (global $next (mut i32) (i32.const 8192))
+  (data (i32.const 16) "{manifest}")
+  (data (i32.const 4096) "{answer}")
+  (func (export "etymon_alloc") (param $len i32) (result i32)
+    (local $p i32)
+    (local.set $p (global.get $next))
+    (global.set $next (i32.add (local.get $p) (local.get $len)))
+    (local.get $p))
+  (func (export "etymon_manifest") (result i64)
+    (i64.or (i64.shl (i64.const 16) (i64.const 32)) (i64.const {mlen})))
+  (func (export "etymon_run") (param i32 i32) (result i64)
+    (i64.or (i64.shl (i64.const 4096) (i64.const 32)) (i64.const {alen}))))"#
+    )
+}
+
+fn install_plugin(root: &Path, name: &str, source: &str) {
+    let directory = root.join(".etymon/plugins");
+    fs::create_dir_all(&directory).expect("plugins dir");
+    fs::write(directory.join(name), source).expect("write plugin");
+}
+
+#[test]
+fn plugin_list_names_what_the_repository_opts_into() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    install_plugin(root.path(), "no-todo.wasm", &plugin_source("{}"));
+
+    let listed = run(root.path(), &["plugin", "list"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let text = stdout(&listed);
+    assert!(text.contains("no-todo"), "{text}");
+    assert!(text.contains("check"), "{text}");
+    assert!(text.contains("abi 1"), "{text}");
+
+    let json = json_stdout(&run(root.path(), &["plugin", "list", "--json"]));
+    assert_eq!(json["plugins"][0]["name"], "no-todo");
+    assert_eq!(json["plugins"][0]["abi"], 1);
+}
+
+#[test]
+fn plugin_check_reports_a_problem_and_fails() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    fs::create_dir_all(root.path().join("src")).expect("src");
+    fs::write(root.path().join("src/lib.rs"), b"fn a() {}\n").expect("write");
+    let answer = r#"{"problems":[{"path":"src/lib.rs","line":1,"severity":"error","code":"no-todo","message":"no TODO markers"}]}"#;
+    install_plugin(root.path(), "no-todo.wasm", &plugin_source(answer));
+
+    let checked = run(root.path(), &["plugin", "check"]);
+    assert!(!checked.status.success());
+    let text = stdout(&checked);
+    assert!(
+        text.contains("src/lib.rs:1: error no-todo: no TODO markers (no-todo)"),
+        "{text}"
+    );
+
+    let json = json_stdout(&run(root.path(), &["plugin", "check", "--json"]));
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["problems"][0]["plugin"], "no-todo");
+    assert_eq!(json["problems"][0]["severity"], "error");
+    assert_eq!(json["files"], 1);
+}
+
+#[test]
+fn plugin_check_succeeds_when_nothing_is_reported() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    fs::write(root.path().join("a.rs"), b"fn a() {}\n").expect("write");
+    install_plugin(
+        root.path(),
+        "quiet.wasm",
+        &plugin_source(r#"{"problems":[]}"#),
+    );
+
+    let checked = run(root.path(), &["plugin", "check"]);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(
+        stdout(&checked).contains("nothing to report"),
+        "{}",
+        stdout(&checked)
+    );
+}
+
+#[test]
+fn plugin_check_without_plugins_says_so() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    let checked = run(root.path(), &["plugin", "check"]);
+    assert!(checked.status.success());
+    assert!(
+        stdout(&checked).contains("no plugins"),
+        "{}",
+        stdout(&checked)
+    );
+}
+
+#[test]
+fn a_plugin_that_wants_an_import_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    install_plugin(
+        root.path(),
+        "greedy.wasm",
+        r#"(module
+  (import "env" "clock" (func $clock (result i64)))
+  (memory (export "memory") 1))"#,
+    );
+    let listed = run(root.path(), &["plugin", "list"]);
+    assert!(!listed.status.success());
+    let text = String::from_utf8_lossy(&listed.stderr).to_string();
+    assert!(text.contains("env::clock"), "{text}");
+}
+
+#[test]
+fn plugin_check_honours_a_pathspec() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    fs::create_dir_all(root.path().join("src")).expect("src");
+    fs::write(root.path().join("src/lib.rs"), b"fn a() {}\n").expect("write");
+    fs::write(root.path().join("src/other.rs"), b"fn b() {}\n").expect("write");
+    install_plugin(
+        root.path(),
+        "quiet.wasm",
+        &plugin_source(r#"{"problems":[]}"#),
+    );
+
+    let json = json_stdout(&run(
+        root.path(),
+        &["plugin", "check", "src/lib.rs", "--json"],
+    ));
+    assert_eq!(json["files"], 1, "{json}");
+}
+
+#[test]
+fn a_plugin_that_never_returns_runs_out_of_fuel() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    fs::write(root.path().join("a.rs"), b"fn a() {}\n").expect("write");
+    let source = plugin_source("{}").replace(
+        r#"(i64.or (i64.shl (i64.const 4096) (i64.const 32)) (i64.const 2))"#,
+        "(loop $l (br $l)) (i64.const 0)",
+    );
+    install_plugin(root.path(), "spin.wasm", &source);
+
+    let checked = run_env(
+        root.path(),
+        &["plugin", "check"],
+        &[("ETYMON_PLUGIN_FUEL", "10000")],
+    );
+    assert!(!checked.status.success());
+    let text = String::from_utf8_lossy(&checked.stderr).to_string();
+    assert!(text.contains("ran out of fuel"), "{text}");
+}

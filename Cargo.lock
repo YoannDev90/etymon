@@ -643,6 +643,7 @@ dependencies = [
  "etymon-index",
  "etymon-log",
  "etymon-odb",
+ "etymon-plugin",
  "etymon-refs",
  "etymon-repo",
  "etymon-review",
