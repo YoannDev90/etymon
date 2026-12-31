@@ -1736,6 +1736,41 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn dead_code_reports_the_function_nothing_calls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(
+        root.join("lib.rs"),
+        b"pub fn used() -> usize {\n    helper()\n}\n\nfn helper() -> usize {\n    1\n}\n\nfn orphan() -> usize {\n    2\n}\n\npub fn _ignored() -> usize {\n    3\n}\n\nfn main() {\n    used();\n}\n\nmod tests {\n    fn checks_the_orphan() {}\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    // Only the function no resolved edge reaches: not the callee, not `main`,
+    // not a name starting with `_`, not an in-file test module.
+    let text = stdout(&run(root, &["dead-code"]));
+    assert!(text.contains("orphan"), "{text}");
+    for absent in ["helper", "_ignored", "checks_the_orphan", "used"] {
+        assert!(
+            !text.contains(absent),
+            "{absent} should not be listed: {text}"
+        );
+    }
+    let json = json_stdout(&run(root, &["--json", "dead-code"]));
+    assert_eq!(json["schema"], 1);
+    let candidates = json["candidates"].as_array().expect("candidates");
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["name"], "orphan");
+    assert_eq!(candidates[0]["line"], 9);
+    assert_eq!(candidates[0]["path"], "lib.rs");
+
+    // A path filter that matches nothing says so.
+    let empty = stdout(&run(root, &["dead-code", "--path", "nothing/"]));
+    assert!(empty.contains("no function without a caller"), "{empty}");
+}
+
+#[test]
 fn names_lists_symbols_and_completion_can_use_them() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

@@ -74,6 +74,7 @@ some commands implement it; those emit the versioned envelope described in
 | `risk` | Score how risky a change to a symbol or a file is |
 | `outline` | Print a bounded skeleton of the public declarations |
 | `api-diff` | Report how the public surface moved between two revisions |
+| `dead-code` | List the functions and methods nothing calls |
 | `names` | Print the symbol names of a revision, one per line |
 | `origin` | Report the symbols whose bodies resemble the one named |
 | `impact` | List every symbol a change could reach |
@@ -440,6 +441,19 @@ and owner, one line each, and never a body. Visibility is read from the
 declaration signature the extractor keeps; a language whose signatures carry no
 marker is reported `all-visible` instead of being guessed at. `--max-bytes` stops
 at a declaration boundary and appends `# truncated: N declarations omitted`.
+
+### `etymon dead-code`
+
+```sh
+etymon dead-code
+etymon dead-code HEAD~10 --path crates/etymon-diff
+```
+
+Lists the functions and methods no resolved call edge reaches. The call graph is
+the same one `etymon map` draws, so the answer is exactly as good as it is: a
+function called through a trait object, a macro or another crate has no edge and
+appears here anyway. Treat it as a candidate list to read, not as a verdict.
+`main`, names starting with `_` and an in-file `tests` module are never listed.
 
 ### `etymon names` and symbol completion
 

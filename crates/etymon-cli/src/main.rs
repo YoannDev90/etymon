@@ -9,6 +9,7 @@ mod completion;
 mod config;
 mod context;
 mod credentials;
+mod dead_code;
 mod diff;
 mod doctor;
 mod fsck;
@@ -1257,6 +1258,15 @@ enum Command {
         #[command(subcommand)]
         action: ClaimAction,
     },
+    /// List the functions and methods nothing calls.
+    DeadCode {
+        /// Revision to read; `HEAD` by default.
+        #[arg(default_value = "HEAD")]
+        rev: String,
+        /// Keep only paths under this prefix.
+        #[arg(long)]
+        path: Option<String>,
+    },
     /// Print the symbol names of a revision, one per line.
     Names {
         /// Revision to read; `HEAD` by default.
@@ -1691,6 +1701,7 @@ fn run_json(command: Command) -> Result<()> {
             threshold,
             limit,
         } => origin::run(&symbol, &rev, threshold, limit, true),
+        Command::DeadCode { rev, path } => dead_code::run(&rev, path.as_deref(), true),
         Command::Outline {
             rev,
             path,
@@ -2119,6 +2130,7 @@ fn run_human(command: Command) -> Result<()> {
         Command::Names { rev, prefix, path } => {
             names::run(&rev, prefix.as_deref(), path.as_deref())
         }
+        Command::DeadCode { rev, path } => dead_code::run(&rev, path.as_deref(), false),
         Command::Git { action } => git::run(action, false),
         Command::Index { action } => index::run(action, false),
         Command::Raft { action } => raft::run(action, false),

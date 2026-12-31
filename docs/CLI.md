@@ -145,6 +145,11 @@ HEAD tree.
   rather than guessed at. `--max-bytes` stops at a declaration boundary and
   appends `# truncated: N declarations omitted`, and JSON adds `truncated` and
   `omitted` beside a per-module flag.
+- `etymon dead-code [REV] [--path PREFIX]` lists the functions and methods no
+  resolved call edge reaches, with path, line and kind. It is a candidate list and
+  says so: a function called through a trait object, a macro or another crate has
+  no edge here. `main`, names starting with `_` and an in-file `tests` module are
+  never listed.
 - `etymon names [REV] [--prefix TEXT] [--path PREFIX]` prints the symbol names of a
   revision, sorted and deduplicated. `completion <shell> --symbols` appends a block
   that completes the first argument of `context`, `risk`, `history`, `origin` and

@@ -8,6 +8,8 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon dead-code` lists the functions and methods no resolved call edge reaches,
+  as a candidate list that names its own blind spots (#83).
 - `claim take --symbol NAME` claims the file that declares a symbol, resolving the
   name through the semantic index instead of asking the caller for a path (#82).
 - `etymon names` prints the symbol names of a revision, and
