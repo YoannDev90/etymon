@@ -130,8 +130,16 @@ another try — and `integrate --all` marks it again if it stops again.
 The list lives in `.etymon/ready`, one line per entry:
 
 ```
-<commit hex> <branch> [blocked]
+<commit hex> <branch> [flags]
 ```
+
+`flags` is empty, `blocked`, `approved-by=<actor>`, or both separated by a comma
+(`blocked,approved-by=uid:1000`). The approver is the actor `etymon approve` ran
+as, which is the same string the log records, and it is what an `OWNERS.toml`
+rule that asks for review is checked against (`docs/OWNERS.md`). A line written
+before this field existed carries no approver, and an older binary reading a new
+line drops the flags it does not know when it rewrites the file — an approval
+that is lost, never one that is invented.
 
 The commit is recorded, not only the name, because an approval is about a change. A
 branch that moves after it was marked is not approved any more: `integrate --all` says

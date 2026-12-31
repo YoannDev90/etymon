@@ -1130,11 +1130,13 @@ pub fn approve(reference: &str, drop: bool, json_output: bool) -> Result<()> {
         Some(at) => {
             ready[at].commit = tip;
             ready[at].blocked = false;
+            ready[at].approver = Some(crate::actor());
         }
         None => ready.push(Ready {
             commit: tip,
             branch: branch.clone(),
             blocked: false,
+            approver: Some(crate::actor()),
         }),
     }
     repo.write_ready(&ready)?;

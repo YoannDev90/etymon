@@ -219,6 +219,10 @@ pub struct Ready {
     /// Whether the last attempt to integrate it stopped on a merge conflict, which is
     /// what a reviewer has to look at before anything else.
     pub blocked: bool,
+    /// The actor that approved this commit, when the approval came from a person or
+    /// an agent rather than from an older file with no such field. An `OWNERS.toml`
+    /// rule that asks for review is satisfied by a listed owner among these.
+    pub approver: Option<String>,
 }
 
 /// A shared or exclusive guard against collection.
@@ -458,6 +462,11 @@ impl Repo {
             if entry.blocked {
                 bytes.extend_from_slice(b" blocked");
             }
+            if let Some(approver) = &entry.approver {
+                bytes.push(if entry.blocked { b',' } else { b' ' });
+                bytes.extend_from_slice(b"approved-by=");
+                bytes.extend_from_slice(approver.as_bytes());
+            }
             bytes.push(b'\n');
         }
         atomic_write(&self.ready_path(), &bytes)?;
@@ -553,11 +562,29 @@ fn parse_ready_line(line: &str) -> Option<Ready> {
     if branch.is_empty() {
         return None;
     }
+    let mut blocked = false;
+    let mut approver = None;
+    for token in state.split(',').filter(|token| !token.is_empty()) {
+        match token {
+            "blocked" => blocked = true,
+            _ => match token.strip_prefix("approved-by=") {
+                Some(actor) if valid_actor(actor) => approver = Some(actor.to_string()),
+                _ => return None,
+            },
+        }
+    }
     Some(Ready {
         commit,
         branch: branch.to_string(),
-        blocked: state == "blocked",
+        blocked,
+        approver,
     })
+}
+
+/// An actor is one token: the log's own names are `uid:1000`, a principal id or
+/// `git-import`, and none of them holds a comma or a space.
+fn valid_actor(actor: &str) -> bool {
+    !actor.is_empty() && !actor.contains([',', ' ', '\n', '\t'])
 }
 
 fn now_seconds() -> i64 {

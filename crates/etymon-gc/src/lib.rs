@@ -649,6 +649,7 @@ mod roots_tests {
             commit: ready,
             branch: "refs/heads/topic".to_string(),
             blocked: false,
+            approver: None,
         }])
         .expect("ready");
         let offline_change = ChangeId::now();

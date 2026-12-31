@@ -85,15 +85,28 @@ fn a_ready_list_survives_a_round_trip_and_ignores_junk() {
             commit: one,
             branch: "feature-a".to_string(),
             blocked: false,
+            approver: Some("uid:1000".to_string()),
         },
         etymon_repo::Ready {
             commit: two,
             branch: "feature-b".to_string(),
             blocked: true,
+            approver: None,
         },
     ];
     repo.write_ready(&ready).expect("write");
     assert_eq!(repo.read_ready().expect("read"), ready);
+
+    // A blocked entry and an approval on the same line stay two flags.
+    let text = std::fs::read_to_string(repo.ready_path()).expect("read file");
+    assert!(
+        text.contains(&format!("{} feature-b blocked", two.to_hex())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{} feature-a approved-by=uid:1000", one.to_hex())),
+        "{text}"
+    );
 
     // A line nobody can parse costs that line, not the list.
     let mut bytes = std::fs::read(repo.ready_path()).expect("read file");

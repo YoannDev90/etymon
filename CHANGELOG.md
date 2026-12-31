@@ -8,6 +8,10 @@ header keeps its own major format version.
 
 ### Added
 
+- `.etymon/ready` records the actor that approved a branch (`approved-by=<actor>`
+  next to `blocked`), because an `OWNERS.toml` `review` rule needs to know *who*
+  approved, and the file never held it. `etymon approve` writes it, an older line
+  keeps working, and `docs/REVIEW.md` has the format (#92).
 - `etymon owners list|check|who` reads the tracked `OWNERS.toml` and judges what
   a revision changed: `path`, `symbol` and `signature` globs, first match wins,
   `auto`/`review`/`forbidden`, and the actor the log records as the subject. A
