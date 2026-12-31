@@ -6874,3 +6874,50 @@ fn a_plugin_that_never_returns_runs_out_of_fuel() {
     let text = String::from_utf8_lossy(&checked.stderr).to_string();
     assert!(text.contains("ran out of fuel"), "{text}");
 }
+
+/// The example plugin that ships with the repository, so the shipped text is what
+/// the tests exercise.
+const NO_UNWRAP: &str = include_str!("../../../examples/plugins/no-unwrap.wat");
+
+#[test]
+fn the_example_plugin_reads_the_request_it_is_given() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    fs::create_dir_all(root.path().join("src")).expect("src");
+    fs::write(
+        root.path().join("src/clean.rs"),
+        b"pub fn a() -> u32 {\n    1\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.path().join("src/risky.rs"),
+        b"pub fn b() -> u32 {\n    let value = Some(1u32);\n    value.unwrap()\n}\n",
+    )
+    .expect("write");
+    install_plugin(root.path(), "no-unwrap.wasm", NO_UNWRAP);
+
+    let checked = run(root.path(), &["plugin", "check"]);
+    assert!(!checked.status.success());
+    let text = stdout(&checked);
+    assert!(
+        text.contains("src/risky.rs: error no-unwrap: do not call unwrap() (no-unwrap)"),
+        "{text}"
+    );
+    assert!(!text.contains("src/clean.rs"), "{text}");
+}
+
+#[test]
+fn the_example_plugin_is_quiet_when_nothing_calls_unwrap() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert!(run(root.path(), &["init"]).status.success());
+    fs::write(root.path().join("a.rs"), b"pub fn a() -> u32 {\n    1\n}\n").expect("write");
+    install_plugin(root.path(), "no-unwrap.wasm", NO_UNWRAP);
+
+    let checked = run(root.path(), &["plugin", "check"]);
+    assert!(
+        checked.status.success(),
+        "{}{}",
+        stdout(&checked),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
