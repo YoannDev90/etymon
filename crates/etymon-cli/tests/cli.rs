@@ -1682,6 +1682,33 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn blame_is_not_taken_by_a_commit_that_only_reformats() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.rs"), b"pub fn one() -> usize {\n    1\n}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "real"]).status.success());
+    let first = json_stdout(&run(root, &["--json", "blame", "a.rs"]));
+    let author = first["symbols"][0]["commit"].clone();
+
+    // Blank lines and a comment: `cargo fmt` and a tidy-up, no token moved.
+    fs::write(
+        root.join("a.rs"),
+        b"// a note about the one\npub fn one() -> usize {\n\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "fmt"]).status.success());
+
+    // The walk compares fingerprints, so the reformat never takes the blame.
+    let second = json_stdout(&run(root, &["--json", "blame", "a.rs"]));
+    assert_eq!(second["symbols"][0]["commit"], author);
+    assert_eq!(second["symbols"][0]["change"], "added");
+
+    let history = json_stdout(&run(root, &["--json", "history", "one"]));
+    assert_eq!(history["steps"].as_array().expect("steps").len(), 1);
+}
+
+#[test]
 fn audit_journal_attributes_a_symbol_to_its_entries() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
