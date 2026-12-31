@@ -8,6 +8,11 @@ header keeps its own major format version.
 
 ### Added
 
+- `docs/OWNERS.md` settles ownership: a tracked `OWNERS.toml` evaluated against
+  the semantic index, with `path`, `symbol` and `signature` selectors, the log's
+  actor as the subject, `auto`/`review`/`forbidden` actions, first match wins, and
+  the checker in the core rather than in a plugin. Code follows in #91 and #92
+  (#73).
 - The dependency check ran `cargo deny check --locked`, which cargo-deny 0.22
   rejects (`--locked` is a top-level flag), so the scheduled job had been red
   since it moved. Both workflows now run `cargo deny --locked check`, and CI

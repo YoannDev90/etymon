@@ -30,6 +30,7 @@
 - [Repository hooks](Repository-hooks)
 - [Run a hosted server](Run-a-hosted-server)
 - [Migrate from Git](Migrate-from-Git)
+- [Ownership](Ownership)
 - [Check plugins](Check-plugins)
 
 ## Reference

@@ -55,6 +55,17 @@ are all closed; what remains is design detail to settle as the code lands.
       `for-each-ref`, `update-ref`, `symbolic-ref` and `check-ignore`.
 - [x] Embedded replicated log (`openraft`), with TCP peers and dynamic membership.
 - [x] Scope is the CLI and the daemon; the terminal review screen is implemented.
+- [x] **Ownership.** A tracked root `OWNERS.toml` evaluated against changed
+      symbols (`path`, `symbol`, `signature` globs), the log's actor as the
+      subject, `auto`/`review`/`forbidden`, first match wins, checker in the core
+      rather than a plugin. `docs/OWNERS.md` is the reference (#73).
+- [ ] **Self-approval.** Whether a `review` rule needs a subject other than the
+      author. Recommendation: yes, with `self = true` to allow it, once the
+      approver is recorded in `.etymon/ready` (#92).
+- [ ] **A protected ref.** Whether the daemon should refuse an append that
+      violates a `forbidden` rule for a protected ref. It needs the policy on the
+      daemon side and a decision on which refs are protected; the integration
+      gate is the prerequisite, not this.
 
 ## 1. Identity and format
 

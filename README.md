@@ -89,6 +89,8 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 - [docs/AUDIT.md](docs/AUDIT.md) — signed audit checkpoints.
 - [docs/HOOKS.md](docs/HOOKS.md) — repository hooks: which ones run, and how to
   skip them.
+- [docs/OWNERS.md](docs/OWNERS.md) — ownership that follows symbols: the tracked
+  `OWNERS.toml`, its selectors and where it is enforced.
 - [docs/PLUGINS.md](docs/PLUGINS.md) — check plugins as WebAssembly modules, the
   ABI, and why the host links nothing.
 - [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.

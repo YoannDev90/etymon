@@ -44,7 +44,12 @@ to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tool
 ## Open work
 
 The open design questions are in `docs/OPEN-QUESTIONS.md`; the release history
-is in `CHANGELOG.md`.
+is in `CHANGELOG.md`. Ownership is settled in `docs/OWNERS.md` (#73): a tracked
+root `OWNERS.toml` — not under `.etymon`, which the scan skips — with rules over
+changed symbols, `path`/`symbol`/`signature` globs, first match wins, the log's
+actors as subjects, and the checker in the core rather than a plugin, because a
+plugin can be swapped out of review. `review` needs the approver recorded in
+`.etymon/ready`, which is still to be written (#92).
 
 ## Where the truth lives
 
@@ -519,6 +524,12 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   2.1 us for 2.8 KiB, 29 us for 56 KiB, 0.3 ms to load. `docs/PLUGINS.md` holds the
   runtime comparison against `wasmtime` (10 crates and 4.6 MB against 64 and
   20.5 MB; the JIT is 5.9x faster on a tight loop and needs executable memory).
+- Ownership (`docs/OWNERS.md`, #73) is a tracked root `OWNERS.toml` evaluated
+  against changed symbols: `path`, `symbol` and `signature` globs, first match
+  wins, the log's actor as the subject, and `auto`/`review`/`forbidden` actions.
+  The checker is core, not a plugin: `.etymon/plugins/` is local metadata outside
+  review, so a policy there could be swapped by whoever can write it. `forbidden`
+  refuses integration, not the object.
 - `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
   Git sidecar, objects, dictionaries, log, outbox) and `.etymon/submodules` as
   nested child repositories, with a BLAKE3 manifest;
