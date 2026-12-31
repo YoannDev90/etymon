@@ -242,3 +242,15 @@ fn the_memory_limit_bounds_what_a_guest_can_grow() {
         "{text}"
     );
 }
+
+#[test]
+fn a_problem_about_a_file_that_was_not_sent_is_refused() {
+    let answer =
+        r#"{"problems":[{"path":"elsewhere.rs","severity":"warning","code":"x","message":"y"}]}"#;
+    let mut plugin = load(&guest(&manifest("liar", "check", 1), answer)).expect("loads");
+    let text = plugin
+        .check(&files(&[("src/lib.rs", "fn a() {}\n")]))
+        .expect_err("refused")
+        .to_string();
+    assert!(text.contains("it reports `elsewhere.rs`"), "{text}");
+}

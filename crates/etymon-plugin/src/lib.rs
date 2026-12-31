@@ -437,9 +437,20 @@ impl Plugin {
         }
         let answer: CheckResponse =
             serde_json::from_slice(&raw).map_err(|error| Error::Answer {
-                plugin: name,
+                plugin: name.clone(),
                 reason: error.to_string(),
             })?;
+        for problem in &answer.problems {
+            if !files.iter().any(|file| file.path == problem.path) {
+                return Err(Error::Answer {
+                    plugin: name,
+                    reason: format!(
+                        "it reports `{}`, which was not in the request",
+                        problem.path
+                    ),
+                });
+            }
+        }
         Ok(answer.problems)
     }
 }
