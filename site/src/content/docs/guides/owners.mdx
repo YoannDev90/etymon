@@ -69,12 +69,37 @@ $ etymon owners check
 src/api.rs: parse_config: review: `parse_config` needs an owner's approval (public-api)
 ```
 
+## Approving
+
+`review` is answered by the ready file, so an approval names the commit it is
+about:
+
+```console
+$ etymon approve feature
+$ etymon integrate feature
+```
+
+The approver is the actor the log would record, so a rule listing `uid:1000` is
+satisfied by `etymon approve` run as that uid and by nobody else. A branch that
+moves after it was approved is a different commit, and needs a new approval: the
+old one was about code nobody will merge.
+
 ## Where it is enforced
 
-One function, called from two places: `etymon commit` refuses a `forbidden`
-change early (`--no-verify` skips that, like the hooks), and `etymon integrate`
-is the gate that counts — it refuses `forbidden`, and refuses `review` unless the
-commit was approved by a listed owner.
+One evaluator, three callers:
+
+- `etymon commit` refuses a `forbidden` change early and names the rule. That is
+  fast feedback; `--no-verify` skips it, like the hooks.
+- `etymon integrate` and `integrate --all` are the gate that counts. They judge
+  what the branch brings, before the fast-forward shortcut, so a fast-forward is
+  judged too, and they refuse `forbidden` and unapproved `review`. `--force` is
+  about conflicts and never overrides a rule.
+- `etymon review`'s queue says which rule would refuse a branch (`⚖ policy`), so a
+  reviewer sees the obstacle before pressing `a` rather than after.
+
+A change that deletes `OWNERS.toml` is judged by the file it deleted: the policy
+is read from the result first and from what it replaces second, so removing the
+policy is not a way to leave it.
 
 A plugin is the wrong place for this. `docs/PLUGINS.md` gives a plugin no
 filesystem and keeps `.etymon/plugins/` out of review, so a policy living there
