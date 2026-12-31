@@ -322,6 +322,25 @@ non-zero when one reported an error. `--plugin PATH` adds a module that is not i
 the directory, `--json` answers with the usual envelope, and `PATH...` narrows the
 walk the way `status` does.
 
+## Ownership
+
+`etymon owners list` prints the rules of `OWNERS.toml` in the order the evaluator
+reads them, with the default action last. `etymon owners check [REV]` judges what
+`REV` changed against its first parent — or `--base`, or `--worktree` for the
+working tree — and prints `path: symbol: action: reason (rule)`, exits non-zero
+when a `forbidden` change is found, and reports `review` without failing. `--json`
+answers with the usual envelope plus `violations` and `blocked`, and `--limit`
+bounds the list. `etymon owners who PATH [SYMBOL]` names the rules that apply,
+which is the question `CODEOWNERS` answers best. `docs/OWNERS.md` is the
+reference.
+
+A rule matches a changed symbol through three optional globs — the path, the
+qualified name and the normalized signature — and the first match wins. A file
+the extractor finds no symbol in is judged by its path alone, so `path =
+"vendor/**"` still speaks about a generated directory. The subject is the actor
+the log records (`uid:1000`, a daemon principal, `git-import`), and a rule's
+`owners` list trusts subjects, with `uid:*` as a prefix and `*` as anybody.
+
 A plugin is a WebAssembly module with four exports: `memory`,
 `etymon_alloc(len) -> ptr`, `etymon_manifest() -> ptr_len` and
 `etymon_run(ptr, len) -> ptr_len`, the 64-bit answer packing `(ptr << 32) | len`.

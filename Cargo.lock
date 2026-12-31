@@ -654,8 +654,10 @@ dependencies = [
  "etymon-workspace",
  "libc",
  "rcgen",
+ "serde",
  "serde_json",
  "tempfile",
+ "toml",
  "unicode-normalization",
 ]
 

@@ -798,23 +798,47 @@ struct Comparison<'a> {
     worktree: bool,
 }
 
-fn diff_trees(repo: &Repo, cache: &Cache, comparison: &Comparison<'_>) -> Result<()> {
-    let before = symbols_of(&collect_files_tree(
-        repo,
-        cache,
-        comparison.old_tree,
-        module_of,
-        None,
-    )?);
-    let after = symbols_of(&collect_files_tree(
-        repo,
-        cache,
-        comparison.new_tree,
-        module_of,
-        None,
-    )?);
+/// The paths that differ between two trees. A missing old tree means every path
+/// of the newer one is new, which is what a root commit carries.
+pub(crate) fn changed_path_names(
+    repo: &Repo,
+    old_tree: Option<Oid>,
+    new_tree: Oid,
+) -> Result<Vec<String>> {
+    let paths = match old_tree {
+        Some(old) => changed_paths_between(repo, old, new_tree, &mut HashMap::new())?,
+        None => {
+            let trees = tree_cache_for(repo)?;
+            trees
+                .flatten(new_tree, repo.objects())?
+                .into_keys()
+                .collect()
+        }
+    };
+    Ok(paths
+        .into_iter()
+        .map(|path| String::from_utf8_lossy(&path).into_owned())
+        .collect())
+}
 
-    let changes = etymon_semantic::compare(&before, &after);
+/// What changed between two trees, in symbols. A missing old tree means the
+/// newer one is the whole change, which is what a root commit carries.
+pub(crate) fn changes_between(
+    repo: &Repo,
+    cache: &Cache,
+    old_tree: Option<Oid>,
+    new_tree: Oid,
+) -> Result<Vec<Change>> {
+    let before = match old_tree {
+        Some(tree) => symbols_of(&collect_files_tree(repo, cache, tree, module_of, None)?),
+        None => Symbols::new(),
+    };
+    let after = symbols_of(&collect_files_tree(repo, cache, new_tree, module_of, None)?);
+    Ok(etymon_semantic::compare(&before, &after))
+}
+
+fn diff_trees(repo: &Repo, cache: &Cache, comparison: &Comparison<'_>) -> Result<()> {
+    let changes = changes_between(repo, cache, Some(comparison.old_tree), comparison.new_tree)?;
     let noise = if comparison.noise {
         noise_files_trees(repo, comparison.old_tree, comparison.new_tree)?
     } else {
@@ -935,7 +959,7 @@ fn diff_trees(repo: &Repo, cache: &Cache, comparison: &Comparison<'_>) -> Result
 }
 
 /// The tree pair a `--worktree` comparison reads.
-fn worktree_trees(repo: &Repo, base: Option<&str>) -> Result<(Oid, Oid, Oid)> {
+pub(crate) fn worktree_trees(repo: &Repo, base: Option<&str>) -> Result<(Oid, Oid, Oid)> {
     if let Some(mut workspace) = Workspace::find(&std::env::current_dir()?)? {
         if base.is_some() {
             bail!(

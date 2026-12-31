@@ -76,6 +76,7 @@ some commands implement it; those emit the versioned envelope described in
 | `dead-code` | List the functions and methods nothing calls |
 | `names` | Print the symbol names of a revision, one per line |
 | `plugin` | List and run the repository's check plugins |
+| `owners` | Report who owns what, and what a change violates |
 | `origin` | Report the symbols whose bodies resemble the one named |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
@@ -457,6 +458,24 @@ filesystem and no network; fuel, memory and request size are bounded. A problem
 prints as `path:line: severity code: message (plugin)` and an error fails the
 command. `docs/PLUGINS.md` is the reference, and the guide is
 [Check plugins](/guides/plugins/).
+
+### `etymon owners`
+
+```sh
+etymon owners list
+etymon owners check
+etymon owners check HEAD~1 --json
+etymon owners check --worktree --limit 20
+etymon owners who src/api.rs parse_config
+```
+
+Reads the tracked `OWNERS.toml` and judges what a revision changed. A rule
+matches a changed symbol through three optional globs — `path`, `symbol` and
+`signature` — the first match wins, and the actions are `auto`, `review` and
+`forbidden`. `check` exits non-zero on a `forbidden` change and reports `review`
+without failing; a file with no symbol in it is judged by its path alone, so a
+vendored directory is still covered. `docs/OWNERS.md` is the reference and
+[Ownership](/guides/owners/) is the guide.
 
 ### `etymon dead-code`
 

@@ -29,6 +29,7 @@ mod names;
 mod objects;
 mod origin;
 mod outline;
+mod owners;
 mod plugin;
 mod plumbing;
 mod raft;
@@ -170,6 +171,42 @@ enum PluginAction {
         plugin: Vec<std::path::PathBuf>,
         /// Paths to check; the whole working tree when empty.
         paths: Vec<String>,
+    },
+}
+
+/// What to do with `OWNERS.toml`.
+#[derive(Subcommand)]
+enum OwnersAction {
+    /// List the rules in the order the evaluator reads them.
+    List {
+        /// Revision holding the policy.
+        #[arg(default_value = "HEAD")]
+        rev: String,
+    },
+    /// Report the violations a revision carries.
+    Check {
+        /// Revision to judge.
+        #[arg(default_value = "HEAD")]
+        rev: String,
+        /// Revision to compare with; the first parent by default.
+        #[arg(long)]
+        base: Option<String>,
+        /// Judge the working tree instead of a revision.
+        #[arg(long)]
+        worktree: bool,
+        /// Stop after this many violations; 0 lists them all.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
+    },
+    /// Say which rules apply to a path, and to one of its symbols.
+    Who {
+        /// Path to ask about.
+        path: String,
+        /// Symbol in that path.
+        symbol: Option<String>,
+        /// Revision holding the policy.
+        #[arg(default_value = "HEAD")]
+        rev: String,
     },
 }
 
@@ -1350,6 +1387,12 @@ enum Command {
         #[command(subcommand)]
         action: Option<PluginAction>,
     },
+    /// Report who owns what, and what a change violates.
+    Owners {
+        /// What to do; `list` when omitted.
+        #[command(subcommand)]
+        action: Option<OwnersAction>,
+    },
     /// Serve the read-only MCP server for agents.
     Mcp {
         /// Operation to perform.
@@ -1745,6 +1788,7 @@ fn run_json(command: Command) -> Result<()> {
             limit,
         } => outline::run(&rev, path.as_deref(), max_bytes, limit, true),
         Command::Plugin { action } => run_plugin(action, true),
+        Command::Owners { action } => run_owners(action, true),
         Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, true),
         Command::Backup {
             target,
@@ -2170,6 +2214,7 @@ fn run_human(command: Command) -> Result<()> {
         }
         Command::DeadCode { rev, path } => dead_code::run(&rev, path.as_deref(), false),
         Command::Plugin { action } => run_plugin(action, false),
+        Command::Owners { action } => run_owners(action, false),
         Command::Git { action } => git::run(action, false),
         Command::Index { action } => index::run(action, false),
         Command::Raft { action } => raft::run(action, false),
@@ -2611,6 +2656,24 @@ fn identity_from_env() -> Result<Identity> {
 
 fn actor() -> String {
     format!("uid:{}", etymon_auth::current_uid())
+}
+
+/// Reports who owns what, and what a change violates.
+fn run_owners(action: Option<OwnersAction>, json_output: bool) -> Result<()> {
+    match action.unwrap_or(OwnersAction::List {
+        rev: "HEAD".to_string(),
+    }) {
+        OwnersAction::List { rev } => owners::list(&rev, json_output),
+        OwnersAction::Check {
+            rev,
+            base,
+            worktree,
+            limit,
+        } => owners::check(&rev, base.as_deref(), worktree, limit, json_output),
+        OwnersAction::Who { path, symbol, rev } => {
+            owners::who(&path, symbol.as_deref(), &rev, json_output)
+        }
+    }
 }
 
 /// Lists or runs the repository's check plugins.

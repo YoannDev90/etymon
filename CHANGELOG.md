@@ -8,6 +8,13 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon owners list|check|who` reads the tracked `OWNERS.toml` and judges what
+  a revision changed: `path`, `symbol` and `signature` globs, first match wins,
+  `auto`/`review`/`forbidden`, and the actor the log records as the subject. A
+  file the extractor finds no symbol in is judged by its path alone, so
+  `path = "vendor/**"` covers generated data as well as functions. `check` fails
+  on a `forbidden` change and reports `review` without failing. The commit and
+  integration gates follow in #92 (#91).
 - `docs/OWNERS.md` settles ownership: a tracked `OWNERS.toml` evaluated against
   the semantic index, with `path`, `symbol` and `signature` selectors, the log's
   actor as the subject, `auto`/`review`/`forbidden` actions, first match wins, and

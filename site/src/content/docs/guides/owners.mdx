@@ -63,10 +63,10 @@ are is the transport's question.
 
 ```console
 $ etymon owners who src/api.rs parse_config
-public-api (review) — owners: uid:1000
+src/api.rs parse_config: public-api (review) — owners: uid:1000
 
-$ etymon owners check main
-src/api.rs: parse_config: review: public API needs an owner's approval (public-api)
+$ etymon owners check
+src/api.rs: parse_config: review: `parse_config` needs an owner's approval (public-api)
 ```
 
 ## Where it is enforced

@@ -529,7 +529,11 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   wins, the log's actor as the subject, and `auto`/`review`/`forbidden` actions.
   The checker is core, not a plugin: `.etymon/plugins/` is local metadata outside
   review, so a policy there could be swapped by whoever can write it. `forbidden`
-  refuses integration, not the object.
+  refuses integration, not the object. `etymon owners list|check|who` is in
+  `crates/etymon-cli/src/owners.rs`; `check` compares a revision with its first
+  parent (or `--base`, or `--worktree`) through `semantic::changes_between` and
+  `semantic::changed_path_names`, and fails only on `forbidden`. The commit and
+  integration gates are still #92.
 - `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
   Git sidecar, objects, dictionaries, log, outbox) and `.etymon/submodules` as
   nested child repositories, with a BLAKE3 manifest;
