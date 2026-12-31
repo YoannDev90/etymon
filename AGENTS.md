@@ -147,6 +147,38 @@ first-parent chain. `remote` manages `.etymon/remotes`; `push -u` records
 remote ref, `fetch --prune` drops stale tracking refs and `pull --rebase`
 replays onto the fetched branch. The tests are `tests/git_compat.rs`.
 
+## The agent backplane
+
+Six commands answer the questions an agent asks before it edits, each with the
+versioned `--json` envelope and one entry in `docs/CLI.md`:
+
+- `etymon doctor [--deep]` is the cheap health answer: header, HEAD, refs, log
+  tail and chain, snapshot, object counter, dictionary pointer, outbox,
+  workspaces, daemon, semantic cache and collection lock, each `ok`/`warn`/`fail`.
+  Only `fail` sets the exit status and it never repairs.
+- `etymon context <symbol>` is one canonical slice: declaration and signature,
+  callers, calls, tests, optionally the body and the lineage. Every list is
+  sorted and bounded, JSON carries `total` and `truncated`, and the revision is
+  the last line so an unrelated commit changes nothing before it.
+- `etymon task open <symbol>` / `task close <id>` is the four steps before an
+  edit in one command: a workspace under `.etymon/tasks/<id>`, claims on the
+  declaring file and its callers and tests, and the `context` slice written to
+  `.etymon/workspaces/<id>/context.md`. It prints the environment a runner sets
+  and never writes the log; `close` refuses a dirty workspace without `--force`
+  and releases the claim tokens.
+- `etymon outline` is the skeleton: public declarations only, one line each, no
+  bodies, `--max-bytes` stopping at a declaration boundary. Visibility is read
+  from the signature the extractor keeps, and a language without a marker is
+  reported `all-visible` rather than guessed at.
+- `etymon risk <symbol|path>` is a deterministic score with named factors and
+  documented weights; `docs/RISK.md` states the weights and caps.
+- `etymon mcp serve` is the read-only MCP transport over the queries above;
+  `docs/MCP.md` is the reference.
+
+`context`, `task` and `risk` share the semantic helpers in `semantic.rs`
+(`collect`, `collect_tests`, `graph`, `resolve`, `changed_paths_between`,
+`tree_cache_for`); a new query belongs there rather than in a copy.
+
 ## Conventions
 
 - Every non-trivial change starts as a GitHub issue and references it in the
