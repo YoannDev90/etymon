@@ -20,14 +20,18 @@ pub fn run(action: GitAction, json_output: bool) -> Result<()> {
                     .with_context(|| format!("fetch submodules in {}", path.display()))?;
             }
             let repo = discover()?;
-            let report = if strict {
-                etymon_git::import_lfs_strict(&repo, &path)
-            } else if lfs {
-                etymon_git::import_lfs(&repo, &path)
-            } else {
-                etymon_git::import(&repo, &path)
-            }
-            .with_context(|| format!("import {}", path.display()))?;
+            let options = etymon_git::Options {
+                lfs: lfs || strict,
+                strict_lfs: strict,
+            };
+            // The daemon holds the log writer for its lifetime, so an import that
+            // took it itself would be refused whenever anything had committed.
+            let mut append = |repo: &etymon_repo::Repo, entry: etymon_log::Entry| {
+                crate::remote::append_to(repo, entry)
+                    .map_err(|error| etymon_git::Error::Refused(error.to_string()))
+            };
+            let report = etymon_git::import_through(&repo, &path, options, &mut append)
+                .with_context(|| format!("import {}", path.display()))?;
             emit("git-import", &report, json_output)
         }
         GitAction::Export { path, pack } => {

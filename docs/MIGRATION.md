@@ -72,14 +72,13 @@ that moved and deletes the ones recorded in `.etymon/git` that disappeared:
 
 ```sh
 git -C path/to/checkout pull --ff-only
-etymon daemon --stop
 etymon git import path/to/checkout/.git
 ```
 
-`import` takes the log writer lock for the whole translation, and a running
-`etyemond` holds it for its lifetime, so stop the daemon first; the next commit
-starts one again. Without a daemon the import is refused with `another writer
-holds the log`, which names the problem rather than waiting.
+The import needs no `etymon daemon --stop`. It translates the objects itself and
+sends its single `ref.updated` entry to the daemon when one answers, so a
+repository that has been committed to keeps working. Without a daemon it appends
+under the segment lock as before.
 
 Objects already translated are translated again into the same content-addressed
 identifiers, so nothing is duplicated and a rerun after a crash is safe. Import

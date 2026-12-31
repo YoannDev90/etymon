@@ -46,9 +46,13 @@ Those are refused or reported, never guessed. A ref whose object cannot be
 resolved from a loose object, a local pack or an alternate is listed in the
 report; the command exits with an error when no ref could be imported.
 
-Import holds the log writer lock for the whole translation, so stop a running
-daemon first (`etymon daemon --stop`); the next commit starts one again. A daemon
-that answers makes `git import` fail with `another writer holds the log`.
+Import translates objects itself and then appends its single `ref.updated`
+entry, so it never takes the log writer lock while a daemon is running: it sends
+the entry to the daemon when one answers, as a commit does, and appends under the
+segment lock itself when none does. It does not start a daemon, because a
+migration has no index to build and should not leave a process behind. The one
+visible difference is the actor the daemon records: it names the authenticated
+principal rather than `git-import`.
 
 ## Living next to `.git`
 

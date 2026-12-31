@@ -182,6 +182,46 @@ pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
     }
 }
 
+/// Appends an entry for a repository this process does not hold a log open for.
+///
+/// Unlike [`append`], this does not start a daemon: a caller like `git import`
+/// has no index to build, and a migration should not leave a process behind. A
+/// daemon that already answers is used, because it holds the writer lock for its
+/// lifetime and the alternative is refusing to write at all.
+pub fn append_to(repo: &etymon_repo::Repo, entry: Entry) -> Result<()> {
+    let socket = repo.socket_path();
+    if UnixStream::connect(&socket).is_err() {
+        let mut log = Log::open_writer(repo.log_dir())?;
+        log.append_exclusive(entry)?;
+        crate::audit::maybe_checkpoint(&mut log)?;
+        return Ok(());
+    }
+
+    let bytes = entry.encode()?;
+    let request = Request::Append {
+        token: std::env::var("ETYMON_LEASE").ok(),
+        entry: bytes.clone(),
+    };
+    match etymon_daemon::call(&socket, &request) {
+        Ok(Response::Appended) => Ok(()),
+        Ok(Response::Error(message)) => bail!("{message}"),
+        Ok(other) => bail!("unexpected response from the daemon: {other:?}"),
+        Err(etymon_daemon::Error::Io(error))
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            eprintln!("etymon: the daemon is gone; appending locally");
+            let mut log = Log::open_writer(repo.log_dir())?;
+            log.append_exclusive(Entry::decode(&bytes)?)?;
+            crate::audit::maybe_checkpoint(&mut log)?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Writes a snapshot and compacts the log, through the daemon when one is running.
 pub fn snapshot(json_output: bool) -> Result<()> {
     let repo = discover()?;

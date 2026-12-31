@@ -149,6 +149,15 @@ header keeps its own major format version.
 
 ### Fixed
 
+- `etymon git import` reaches the log through a running daemon, so taking Git
+  changes in after a commit no longer needs `etymon daemon --stop`. The bridge
+  translates objects and hands its single `ref.updated` entry to a sink: the
+  daemon when one answers, the segment lock otherwise. It does not start a daemon,
+  and the entry it appends through the daemon records the authenticated principal
+  rather than `git-import` (#89).
+- The example plugin `no-unwrap.wat` grows its memory for a batch larger than its
+  pages, and its backward search stays inside the request, so `plugin check` works
+  on a repository of any size (#90).
 - `etymon semantic-diff --noise` also compares the parse-tree shape, so moving a
   statement into a block in an indentation-sensitive language is an edit, not
   whitespace.

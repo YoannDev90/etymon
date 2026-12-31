@@ -5784,6 +5784,84 @@ fn dictionary_train_apply_and_prune_round_trip() {
 }
 
 #[test]
+fn an_import_reaches_the_log_of_a_running_daemon() {
+    let source = tempfile::tempdir().expect("tempdir");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(source.path())
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Etymon Test"]);
+    git(&["config", "user.email", "etymon@example.test"]);
+    fs::write(source.path().join("file.txt"), b"hello\n").expect("write");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+
+    // A migration: import once, work in Etymon, then take Git changes in later.
+    let etymon = tempfile::tempdir().expect("tempdir");
+    assert!(run(etymon.path(), &["init"]).status.success());
+    let first = run(
+        etymon.path(),
+        &["git", "import", source.path().to_str().expect("path")],
+    );
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    fs::write(etymon.path().join("local.txt"), b"ours\n").expect("write");
+    let committed = alone(etymon.path(), &["commit", "-m", "ours"]);
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+    assert!(
+        etymon.path().join(".etymon/etyemond.sock").exists(),
+        "the commit should have started a daemon"
+    );
+
+    fs::write(source.path().join("file.txt"), b"hello again\n").expect("write");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "theirs"]);
+
+    // The daemon holds the log writer, so this used to fail with
+    // "another writer holds the log".
+    let second = alone(
+        etymon.path(),
+        &["git", "import", source.path().to_str().expect("path")],
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    // The import moves main onto the Git tip, so the local commit is no longer
+    // reachable; the log still holds one entry per write.
+    let log = stdout(&run(etymon.path(), &["log", "--oneline"]));
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.contains("theirs"), "{log}");
+    let reflog = stdout(&run(etymon.path(), &["reflog"]));
+    assert_eq!(
+        reflog.lines().count(),
+        3,
+        "each write moves main once: {reflog}"
+    );
+    assert!(run(etymon.path(), &["fsck"]).status.success());
+}
+
+#[test]
 fn git_import_and_export_round_trip() {
     let source = tempfile::tempdir().expect("tempdir");
     let git = |args: &[&str]| {

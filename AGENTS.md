@@ -666,7 +666,12 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
 - Import translates Git objects into Etymon objects and appends a single
   `ref.updated` log entry; it never writes a commit into the log directly. Export
   rebuilds Git bytes from Etymon objects, so there is no side table to keep in
-  sync.
+  sync. The bridge never opens the log for writing: `import_through` hands the
+  entry to an `Append` sink, the CLI passes one that talks to a running daemon
+  (`remote::append_to`) and falls back to the segment lock, and the plain
+  `import*` functions pass `append_exclusive`. An import therefore works while a
+  daemon holds the writer, and the actor the daemon records is the principal, not
+  `git-import`.
 - Git commit and tag headers outside Etymon's model live in `Commit::extra` and
   `Tag::extra`. Export writes them after the standard headers; this is exact for
   Git's canonical order and is the known normalisation otherwise.

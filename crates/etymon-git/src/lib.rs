@@ -117,6 +117,9 @@ pub enum Error {
     /// An LFS pointer could not be expanded in a strict import.
     #[error("Git LFS: {0}")]
     Lfs(String),
+    /// The sink that owns the log refused the entry.
+    #[error("{0}")]
+    Refused(String),
     /// The target already holds something the bridge must not overwrite.
     #[error("target is not empty: {0}")]
     NotEmpty(PathBuf),
@@ -296,6 +299,30 @@ pub fn fetch_submodules(worktree: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Where an import's single `ref.updated` entry goes.
+///
+/// The bridge never opens the log for writing itself: it translates objects, then
+/// hands one entry to this sink. A caller that has a daemon running passes one
+/// that appends through it, because the daemon holds the writer lock for its whole
+/// lifetime; the plain [`import`] functions pass [`append_exclusive`].
+pub type Append<'a> = &'a mut dyn FnMut(&Repo, Entry) -> Result<(), Error>;
+
+/// Appends under the segment lock, for a caller with no daemon to talk to.
+pub fn append_exclusive(repo: &Repo, entry: Entry) -> Result<(), Error> {
+    let mut log = Log::open_writer(repo.log_dir())?;
+    log.append_exclusive(entry)?;
+    Ok(())
+}
+
+/// What an import reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// Expand Git LFS pointer blobs from `.git/lfs/objects`.
+    pub lfs: bool,
+    /// Fail on a missing or invalid LFS object instead of leaving the pointer.
+    pub strict_lfs: bool,
+}
+
 /// Imports every Git object reachable from a ref into `repo`.
 ///
 /// `worktree` may be a Git worktree (containing `.git`) or a bare repository
@@ -303,7 +330,7 @@ pub fn fetch_submodules(worktree: &Path) -> Result<(), Error> {
 /// update the refs of the same object format. Objects are content-addressed, so
 /// rerunning an interrupted import resumes at the objects that are still missing.
 pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
-    import_with(repo, worktree, false, false, &[])
+    import_through(repo, worktree, Options::default(), &mut append_exclusive)
 }
 
 /// Imports while expanding Git LFS pointer blobs from `.git/lfs/objects`.
@@ -312,17 +339,36 @@ pub fn import(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
 /// note to the report. Expansion is lossy for export: Git receives the content,
 /// not the pointer.
 pub fn import_lfs(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
-    import_with(repo, worktree, true, false, &[])
+    let options = Options {
+        lfs: true,
+        strict_lfs: false,
+    };
+    import_through(repo, worktree, options, &mut append_exclusive)
 }
 
 /// Like [`import_lfs`], but a missing or invalid LFS object fails the import.
 pub fn import_lfs_strict(repo: &Repo, worktree: &Path) -> Result<Report, Error> {
-    import_with(repo, worktree, true, true, &[])
+    let options = Options {
+        lfs: true,
+        strict_lfs: true,
+    };
+    import_through(repo, worktree, options, &mut append_exclusive)
+}
+
+/// Imports, handing the one `ref.updated` entry to `append`.
+pub fn import_through(
+    repo: &Repo,
+    worktree: &Path,
+    options: Options,
+    append: Append<'_>,
+) -> Result<Report, Error> {
+    import_with(repo, worktree, options, &[], append)
 }
 
 struct ImportContext<'a> {
     stack: &'a mut Vec<PathBuf>,
     urls: &'a mut Vec<String>,
+    append: Append<'a>,
     depth: usize,
     lfs: bool,
     strict_lfs: bool,
@@ -331,18 +377,19 @@ struct ImportContext<'a> {
 fn import_with(
     repo: &Repo,
     worktree: &Path,
-    lfs: bool,
-    strict_lfs: bool,
+    options: Options,
     extra_commits: &[GitOid],
+    append: Append<'_>,
 ) -> Result<Report, Error> {
     let mut stack = Vec::new();
     let mut urls = Vec::new();
     let mut context = ImportContext {
         stack: &mut stack,
         urls: &mut urls,
+        append,
         depth: 0,
-        lfs,
-        strict_lfs,
+        lfs: options.lfs,
+        strict_lfs: options.strict_lfs,
     };
     import_with_context(repo, worktree, extra_commits, &mut context)
 }
@@ -379,7 +426,7 @@ fn import_inner(
 ) -> Result<Report, Error> {
     let git_dir = resolve_git_dir(worktree)?;
     let hash = read_git_hash(&git_dir)?;
-    let mut log = Log::open_writer(repo.log_dir())?;
+    let log = Log::open(repo.log_dir())?;
     let existing = log.state().sequence != 0;
     let sidecar_file = Repo::metadata_dir(repo.root()).join("git");
     let sidecar = if existing {
@@ -503,7 +550,7 @@ fn import_inner(
             time: now_seconds(),
             operations,
         };
-        log.append_exclusive(entry)?;
+        (context.append)(repo, entry)?;
     }
     importer.report.refs = imported_refs.len();
 
