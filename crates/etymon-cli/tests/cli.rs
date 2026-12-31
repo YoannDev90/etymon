@@ -1682,6 +1682,73 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn risk_scores_a_busy_symbol_above_a_lonely_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::create_dir(root.join("tests")).expect("mkdir");
+    let mut library = String::from(
+        "pub fn lonely() -> usize {\n    1\n}\n\npub fn busy() -> usize {\n    2\n}\n",
+    );
+    for index in 0..10 {
+        library.push_str(&format!(
+            "\npub fn caller{index}() -> usize {{\n    busy()\n}}\n"
+        ));
+    }
+    fs::write(root.join("src/lib.rs"), library).expect("write");
+    fs::write(
+        root.join("tests/check.rs"),
+        b"use crate::lonely;\n\n#[test]\nfn lonely_works() {\n    assert_eq!(lonely(), 1);\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let lonely = json_stdout(&run(root, &["--json", "risk", "lonely"]));
+    let busy = json_stdout(&run(root, &["--json", "risk", "busy"]));
+    assert_eq!(lonely["schema"], 1);
+    assert_eq!(lonely["mode"], "symbol");
+    assert!(
+        busy["score"].as_i64().expect("score") > lonely["score"].as_i64().expect("score"),
+        "busy {busy} did not score above lonely {lonely}"
+    );
+
+    let factors = lonely["factors"].as_array().expect("factors");
+    let names = factors
+        .iter()
+        .map(|factor| factor["name"].as_str().expect("name"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        ["fan-in", "reach", "exported", "untested", "churn", "young"]
+    );
+    let factor = |json: &serde_json::Value, name: &str| {
+        json["factors"]
+            .as_array()
+            .expect("factors")
+            .iter()
+            .find(|factor| factor["name"] == name)
+            .cloned()
+            .expect(name)
+    };
+    assert_eq!(factor(&busy, "fan-in")["value"], 10);
+    assert_eq!(factor(&lonely, "untested")["points"], 0, "{lonely}");
+    assert_eq!(factor(&busy, "untested")["points"], 25, "{busy}");
+
+    // The same revision and flags give the same answer.
+    let once = stdout(&run(root, &["risk", "busy"]));
+    let twice = stdout(&run(root, &["risk", "busy"]));
+    assert_eq!(once, twice);
+
+    let file = json_stdout(&run(root, &["--json", "risk", "src/lib.rs"]));
+    assert_eq!(file["mode"], "file", "{file}");
+
+    let unknown = run(root, &["risk", "no_such_thing"]);
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("no symbol or file named"));
+}
+
+#[test]
 fn affected_tests_lists_tests_reached_by_a_change() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

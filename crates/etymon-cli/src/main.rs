@@ -26,6 +26,7 @@ mod raft;
 mod remote;
 mod remote_url;
 mod reset;
+mod risk;
 mod semantic;
 mod stage;
 mod stash;
@@ -1213,6 +1214,17 @@ enum Command {
         #[command(subcommand)]
         action: ClaimAction,
     },
+    /// Score how risky a change to a symbol or a file is.
+    Risk {
+        /// Symbol name, or a path to score the whole file.
+        target: String,
+        /// Revision to score at.
+        #[arg(default_value = "HEAD")]
+        rev: String,
+        /// How many commits the churn factor looks back.
+        #[arg(long, default_value_t = 50)]
+        churn: usize,
+    },
     /// Open or close a task: a workspace, its claims and its context.
     Task {
         /// Operation to perform.
@@ -1567,6 +1579,7 @@ fn run_json(command: Command) -> Result<()> {
         } => fsck::run(limit, &audit_key, recursive, true),
         Command::Doctor { deep } => doctor::run(deep, true),
         Command::Task { action } => task::run(action, true),
+        Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, true),
         Command::Backup {
             target,
             stop_daemon,
@@ -2200,6 +2213,7 @@ fn run_human(command: Command) -> Result<()> {
         } => remote::daemon(stop, listen, tls_cert, tls_key),
         Command::Lease { action } => remote::lease(action),
         Command::Claim { action } => remote::claim(action),
+        Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, false),
         Command::Task { action } => task::run(action, false),
         Command::Workspace { action } => workspace::workspace(action),
         Command::Checkout {

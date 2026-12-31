@@ -137,6 +137,11 @@ HEAD tree.
   and `--tests` (ten each, zero for no limit), with `total` and `truncated` in
   JSON; the revision is the last line, so an unrelated commit changes nothing
   before it. A name declared twice is refused until `--path` picks one.
+- `etymon risk <symbol|path> [--rev REV] [--churn N]` scores how risky a change
+  is, from named factors with documented weights: fan-in, reach, exported,
+  untested, churn and young. A path wins over a symbol of the same name, and
+  `--json` carries the score with every factor. `docs/RISK.md` states the
+  weights and the caps.
 - `etymon doctor [--deep] [--json]` is the cheap health answer: it reads the
   header, `HEAD`, the ref projection, the log tail and its chain, the snapshot,
   the object store counter, the dictionary pointer, the outbox, the workspace

@@ -1354,7 +1354,7 @@ pub(crate) fn cache_for(repo: &Repo) -> Result<Cache> {
     )?)
 }
 
-fn tree_cache_for(repo: &Repo) -> Result<TreeCache> {
+pub(crate) fn tree_cache_for(repo: &Repo) -> Result<TreeCache> {
     Ok(TreeCache::open_with_artifacts(
         Repo::metadata_dir(repo.root()).join("trees-v1"),
         Some(repo.artifacts_dir()),

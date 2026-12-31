@@ -8,6 +8,10 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon risk <symbol|path>` scores how risky a change is with named factors and
+  documented weights: fan-in, reach, exported, untested, churn and young. The
+  answer names every factor and its contribution, so the number is auditable
+  rather than magic; `docs/RISK.md` states the weights and the caps (#71).
 - `etymon task open <symbol>` collapses the four steps an agent runs before it
   edits into one: a workspace under `.etymon/tasks/<id>`, the claims on the
   declaring file and on its callers and tests, and the `context` slice written to

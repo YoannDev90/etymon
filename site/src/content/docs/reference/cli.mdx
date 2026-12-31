@@ -71,6 +71,7 @@ some commands implement it; those emit the versioned envelope described in
 | `review` | Review a change by symbol, in a terminal |
 | `callers` | List the symbols that call a name |
 | `context` | Print one canonical slice around a symbol |
+| `risk` | Score how risky a change to a symbol or a file is |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
 | `doctor` | Check whether the repository is healthy |
@@ -408,6 +409,21 @@ etymon callers crate::parse::Parser::new HEAD --json
 ```
 
 Lists direct callers of a name at a revision.
+
+### `etymon risk`
+
+```sh
+etymon risk parse
+etymon risk src/lib.rs
+etymon risk parse --churn 100 --json
+```
+
+Scores how much a change to a symbol, or to a whole file, can break. Every point
+comes from a named factor with a documented weight: `fan-in` (3 per caller, 50
+callers), `reach` (1 per 10 symbols within two reverse call hops, 200 symbols),
+`exported` (20), `untested` (25), `churn` (2 per commit in the last `--churn`,
+capped at 20) and `young` (10). A path wins over a symbol of the same name.
+`docs/RISK.md` is the reference.
 
 ### `etymon context`
 
