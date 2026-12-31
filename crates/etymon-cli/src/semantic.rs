@@ -29,12 +29,13 @@ use crate::remote;
 use crate::{discover, now_seconds, parse_oid};
 
 /// A call, with both ends placed in the repository.
-struct Edge {
-    from_path: String,
-    from: String,
-    to_path: String,
-    to: String,
-    line: usize,
+pub(crate) struct Edge {
+    pub(crate) from_path: String,
+    pub(crate) from: String,
+    pub(crate) to_path: String,
+    pub(crate) to: String,
+    pub(crate) line: usize,
+    pub(crate) kind: EdgeKind,
 }
 
 /// Lists the symbols a source file declares.
@@ -1338,7 +1339,7 @@ fn is_test_path(path: &str) -> bool {
 }
 
 /// Whether a qualified name answers to a name typed by hand.
-fn is_named(qualified: &str, name: &str) -> bool {
+pub(crate) fn is_named(qualified: &str, name: &str) -> bool {
     qualified == name || qualified.ends_with(&format!("::{name}"))
 }
 
@@ -1361,7 +1362,11 @@ fn tree_cache_for(repo: &Repo) -> Result<TreeCache> {
 }
 
 /// Extracts every supported file of a commit, through the cache.
-fn collect(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Vec<(String, String, Extract)>> {
+pub(crate) fn collect(
+    repo: &Repo,
+    cache: &Cache,
+    commit: Oid,
+) -> Result<Vec<(String, String, Extract)>> {
     collect_files(repo, cache, commit, module_of, None)
 }
 
@@ -1488,7 +1493,10 @@ fn symbols_of_all(
 /// The map also holds imports and containment edges; those answer navigation
 /// questions, not "who calls this", so they are left out here. Candidate calls
 /// are not calls yet; the review screen only follows resolved targets.
-fn graph(files: &[(String, String, Extract)], tests: &[(String, String, Extract)]) -> Vec<Edge> {
+pub(crate) fn graph(
+    files: &[(String, String, Extract)],
+    tests: &[(String, String, Extract)],
+) -> Vec<Edge> {
     let map = Graph::build("repository", files, tests);
     map.edges()
         .iter()
@@ -1505,6 +1513,7 @@ fn graph(files: &[(String, String, Extract)], tests: &[(String, String, Extract)
                 to_path: to.path.clone()?,
                 to: to.name.clone(),
                 line: edge.line?,
+                kind: edge.kind,
             })
         })
         .collect()
@@ -1525,7 +1534,7 @@ fn write_html(path: &Path, document: &Value) -> Result<()> {
 /// Their symbols are not the library's, so they are not part of the symbol index;
 /// their calls into the library are, because a reviewer wants to know which tests a
 /// change reaches.
-fn collect_tests(
+pub(crate) fn collect_tests(
     repo: &Repo,
     cache: &Cache,
     commit: Oid,
@@ -2141,7 +2150,11 @@ fn ends(change: &Change) -> [(&str, &str); 2] {
 }
 
 /// Reads the sources of the files a comparison touches.
-fn sources(repo: &Repo, commit: Oid, paths: &BTreeSet<String>) -> Result<HashMap<String, String>> {
+pub(crate) fn sources(
+    repo: &Repo,
+    commit: Oid,
+    paths: &BTreeSet<String>,
+) -> Result<HashMap<String, String>> {
     let tree = match repo.read_object(commit)? {
         Object::Commit(commit) => commit.tree,
         _ => bail!("{commit} is not a commit"),

@@ -8,6 +8,12 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon context <symbol>` prints one canonical slice around a symbol for an
+  agent to read before editing: the declaration and signature, direct callers,
+  direct calls, the tests that reach it, and with `--body` and `--history N` the
+  body and the lineage. Lists are sorted and bounded by `--callers`, `--calls`
+  and `--tests`, JSON carries `total` and `truncated`, and the revision is the
+  last line so the prefix survives an unrelated commit (#68).
 - `etymon doctor [--deep]` answers whether a repository is healthy without
   walking every object: it reports the header, `HEAD`, the ref projection, the
   log tail and its chain, the snapshot, the object store counter, the dictionary

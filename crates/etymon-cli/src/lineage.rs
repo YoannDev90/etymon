@@ -30,6 +30,13 @@ enum StepKind {
     Moved,
 }
 
+impl Step {
+    /// Returns the commit this step happened in.
+    pub(crate) fn commit(&self) -> Oid {
+        self.commit
+    }
+}
+
 impl StepKind {
     fn as_str(self) -> &'static str {
         match self {
@@ -43,7 +50,7 @@ impl StepKind {
 
 /// One commit on the symbol's history.
 #[derive(Clone, Debug)]
-struct Step {
+pub(crate) struct Step {
     commit: Oid,
     author: Identity,
     change: StepKind,
@@ -65,13 +72,7 @@ pub fn history(
     json_output: bool,
 ) -> Result<()> {
     let repo = discover()?;
-    let cache = cache_for(&repo)?;
-    let commit = resolve(&repo, rev)?;
-    let tree = tree_of(&repo, commit)?;
-    let symbols = symbols_at_tree(&repo, &cache, tree)?;
-    let (path, symbol) = pick(&symbols, name, path, rev)?;
-    let mut shared = WalkCache::new();
-    let steps = walk(&repo, &cache, commit, path, symbol, limit, &mut shared)?;
+    let (commit, path, steps) = collect_steps(&repo, name, rev, path, limit)?;
 
     if json_output {
         let entries: Vec<Value> = steps.iter().map(step_json).collect();
@@ -103,6 +104,24 @@ pub fn history(
         println!("    {}", detail(step));
     }
     Ok(())
+}
+
+/// Collects the commits that changed a symbol, newest first.
+pub(crate) fn collect_steps(
+    repo: &Repo,
+    name: &str,
+    rev: &str,
+    path: Option<&str>,
+    limit: usize,
+) -> Result<(Oid, String, Vec<Step>)> {
+    let cache = cache_for(repo)?;
+    let commit = resolve(repo, rev)?;
+    let tree = tree_of(repo, commit)?;
+    let symbols = symbols_at_tree(repo, &cache, tree)?;
+    let (path, symbol) = pick(&symbols, name, path, rev)?;
+    let mut shared = WalkCache::new();
+    let steps = walk(repo, &cache, commit, path, symbol, limit, &mut shared)?;
+    Ok((commit, path.to_string(), steps))
 }
 
 /// Attributes every symbol of a file to the commit that last changed it.
@@ -485,7 +504,7 @@ fn label(symbol: &Symbol) -> String {
     format!("{} {}", symbol.kind.as_str(), symbol.name)
 }
 
-fn detail(step: &Step) -> String {
+pub(crate) fn detail(step: &Step) -> String {
     let mut text = match step.change {
         StepKind::Added => format!("added {} in {}", step.label, step.path),
         StepKind::Modified => format!("modified {} in {}", step.label, step.path),

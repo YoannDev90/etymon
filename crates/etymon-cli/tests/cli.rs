@@ -1394,6 +1394,147 @@ fn callers_and_impact_walk_the_call_graph() {
 }
 
 #[test]
+fn context_prints_a_sorted_slice_of_one_symbol() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::create_dir(root.join("tests")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input) * 2\n}\n\npub fn render(input: &str) -> usize {\n    parse(input) + 1\n}\n\nfn main() {\n    let _ = render(\"hello\");\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("tests/check.rs"),
+        b"use crate::tokenize;\n\n#[test]\nfn checks() {\n    let _ = tokenize(\"ab\");\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let text = stdout(&run(root, &["context", "parse"]));
+    assert!(
+        text.contains("symbol parse (function) at src/lib.rs:5-7"),
+        "{text}"
+    );
+    assert!(text.contains("signature pub fn $"), "{text}");
+    assert!(text.contains("callers (1):"), "{text}");
+    assert!(text.contains("  render  src/lib.rs:10"), "{text}");
+    assert!(text.contains("calls (1):"), "{text}");
+    assert!(text.contains("  tokenize  src/lib.rs:6"), "{text}");
+    assert!(text.contains("tests (0):"), "{text}");
+    assert!(!text.contains("definition"), "{text}");
+
+    let tests = stdout(&run(root, &["context", "tokenize"]));
+    assert!(tests.contains("tests (1):"), "{tests}");
+    assert!(tests.contains("  checks  tests/check.rs:5"), "{tests}");
+
+    let json = json_stdout(&run(root, &["--json", "context", "parse"]));
+    assert_eq!(json["command"], "context");
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["symbol"]["name"], "parse");
+    assert_eq!(json["symbol"]["path"], "src/lib.rs");
+    assert_eq!(json["callers"]["items"][0]["symbol"], "render");
+    assert_eq!(json["calls"]["items"][0]["symbol"], "tokenize");
+    assert_eq!(json["callers"]["truncated"], false);
+    assert_eq!(json["definition"], serde_json::Value::Null);
+}
+
+#[test]
+fn context_keeps_its_prefix_when_an_unrelated_commit_lands() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n\npub fn parse(input: &str) -> usize {\n    tokenize(input) * 2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let first = stdout(&run(root, &["context", "parse"]));
+    let again = stdout(&run(root, &["context", "parse"]));
+    assert_eq!(first, again, "two runs over one revision differ");
+
+    fs::write(root.join("src/other.rs"), b"pub fn other() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let second = stdout(&run(root, &["context", "parse"]));
+
+    let mut before: Vec<&str> = first.lines().collect();
+    let mut after: Vec<&str> = second.lines().collect();
+    let revision = after.pop().expect("revision line");
+    before.pop();
+    assert_eq!(before, after, "an unrelated commit changed the prefix");
+    assert!(revision.starts_with("revision "), "{revision}");
+}
+
+#[test]
+fn context_body_and_history_are_opt_in() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.len()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn tokenize(input: &str) -> usize {\n    input.chars().count()\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+
+    let plain = stdout(&run(root, &["context", "tokenize"]));
+    assert!(!plain.contains("history"), "{plain}");
+    assert!(!plain.contains("input.chars().count()"), "{plain}");
+
+    let full = stdout(&run(
+        root,
+        &["context", "tokenize", "--body", "--history", "5"],
+    ));
+    assert!(full.contains("definition"), "{full}");
+    assert!(full.contains("input.chars().count()"), "{full}");
+    assert!(full.contains("history (2):"), "{full}");
+    assert!(full.contains("added function tokenize"), "{full}");
+
+    let json = json_stdout(&run(
+        root,
+        &["--json", "context", "tokenize", "--body", "--history", "1"],
+    ));
+    assert!(
+        json["definition"]
+            .as_str()
+            .is_some_and(|body| body.contains("input.chars().count()")),
+        "{json}"
+    );
+    assert_eq!(json["history"]["total"], 1);
+}
+
+#[test]
+fn context_refuses_an_ambiguous_name_and_honours_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/a.rs"), b"pub fn helper() {}\n").expect("write");
+    fs::write(root.join("src/b.rs"), b"pub fn helper() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    let ambiguous = run(root, &["context", "helper"]);
+    assert!(!ambiguous.status.success());
+    let error = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(error.contains("src/a.rs:1"), "{error}");
+    assert!(error.contains("src/b.rs:1"), "{error}");
+
+    let chosen = stdout(&run(root, &["context", "helper", "--path", "src/b.rs"]));
+    assert!(chosen.contains("at src/b.rs:1"), "{chosen}");
+}
+
+#[test]
 fn affected_tests_lists_tests_reached_by_a_change() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

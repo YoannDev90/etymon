@@ -130,6 +130,13 @@ HEAD tree.
 - `etymon log` accepts `--oneline`, `--graph`, `--all`, `-p`, `--stat` and
   `--grep TEXT` in addition to `--limit`. `--all` walks every branch and tag;
   `--graph` draws lanes for merges.
+- `etymon context <symbol> [--rev REV] [--path FILE] [--body] [--history N]`
+  prints one canonical slice around a symbol: the declaration and signature,
+  direct callers, direct calls, the tests that reach it, and optionally the body
+  and the lineage. Every list is sorted and bounded by `--callers`, `--calls`
+  and `--tests` (ten each, zero for no limit), with `total` and `truncated` in
+  JSON; the revision is the last line, so an unrelated commit changes nothing
+  before it. A name declared twice is refused until `--path` picks one.
 - `etymon doctor [--deep] [--json]` is the cheap health answer: it reads the
   header, `HEAD`, the ref projection, the log tail and its chain, the snapshot,
   the object store counter, the dictionary pointer, the outbox, the workspace

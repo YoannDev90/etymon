@@ -159,5 +159,14 @@ builder is unit-tested with hand-written extracts.
 Version 1 is the full graph of one revision, as JSON and as a short human
 summary, plus a resolved call neighbourhood through `--around`, a changed
 overlay through `--changed` and a first self-contained rendered view through
-`--html`. Token budgets are a later phase. They change the query, not the node
-and edge model.
+`--html`.
+
+`etymon context <symbol>` is the per-symbol prompt view over the same graph: the
+declaration and its signature, direct callers, direct calls, the tests that
+reach it and, on request, the body and the lineage. Sections run from the most
+stable to the most volatile and every list is sorted, so the revision is the only
+line that moves when an unrelated commit lands. The per-list `--callers`,
+`--calls` and `--tests` budgets truncate a list and report `total` and
+`truncated`; `--history N` is off by default because it walks commits.
+
+## Building

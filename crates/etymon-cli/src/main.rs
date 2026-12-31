@@ -5,6 +5,7 @@ mod backup;
 mod bisect;
 mod cas;
 mod config;
+mod context;
 mod credentials;
 mod diff;
 mod doctor;
@@ -984,6 +985,32 @@ enum Command {
         #[arg(long, value_parser = ["impact", "changes", "queue"])]
         view: Option<String>,
     },
+    /// Print a canonical slice of the code around one symbol.
+    Context {
+        /// Symbol name, bare or qualified (`Parser::parse`).
+        symbol: String,
+        /// Revision to read (ref, oid, or HEAD~2^2).
+        #[arg(long, default_value = "HEAD")]
+        rev: String,
+        /// Disambiguate a name declared in more than one file.
+        #[arg(long)]
+        path: Option<String>,
+        /// Include the definition body.
+        #[arg(long)]
+        body: bool,
+        /// How many commits of history to include; zero means none.
+        #[arg(long, default_value_t = 0)]
+        history: usize,
+        /// Maximum callers to list; zero means no limit.
+        #[arg(long = "callers", default_value_t = 10)]
+        callers: usize,
+        /// Maximum calls to list; zero means no limit.
+        #[arg(long = "calls", default_value_t = 10)]
+        calls: usize,
+        /// Maximum tests to list; zero means no limit.
+        #[arg(long = "tests", default_value_t = 10)]
+        tests: usize,
+    },
     /// List the symbols that call a name.
     Callers {
         /// Name to look for, bare or qualified.
@@ -1441,6 +1468,28 @@ fn run_json(command: Command) -> Result<()> {
             view,
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), true),
         Command::Callers { name, rev } => semantic::callers(&name, &rev, true),
+        Command::Context {
+            symbol,
+            rev,
+            path,
+            body,
+            history,
+            callers,
+            calls,
+            tests,
+        } => context::run(
+            &symbol,
+            &rev,
+            path.as_deref(),
+            body,
+            history,
+            context::Budget {
+                callers,
+                calls,
+                tests,
+            },
+            true,
+        ),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, true),
         Command::AffectedTests {
             old,
@@ -2018,6 +2067,28 @@ fn run_human(command: Command) -> Result<()> {
             view,
         } => semantic::review(old.as_deref(), new.as_deref(), once, view.as_deref(), false),
         Command::Callers { name, rev } => semantic::callers(&name, &rev, false),
+        Command::Context {
+            symbol,
+            rev,
+            path,
+            body,
+            history,
+            callers,
+            calls,
+            tests,
+        } => context::run(
+            &symbol,
+            &rev,
+            path.as_deref(),
+            body,
+            history,
+            context::Budget {
+                callers,
+                calls,
+                tests,
+            },
+            false,
+        ),
         Command::Impact { name, rev } => semantic::impact(&name, &rev, false),
         Command::AffectedTests {
             old,

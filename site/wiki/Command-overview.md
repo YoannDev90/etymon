@@ -69,6 +69,7 @@ some commands implement it; those emit the versioned envelope described in
 | `conflicts` | Report what two branches did to the same symbols |
 | `review` | Review a change by symbol, in a terminal |
 | `callers` | List the symbols that call a name |
+| `context` | Print one canonical slice around a symbol |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
 | `doctor` | Check whether the repository is healthy |
@@ -384,6 +385,23 @@ etymon callers crate::parse::Parser::new HEAD --json
 ```
 
 Lists direct callers of a name at a revision.
+
+### `etymon context`
+
+```sh
+etymon context parse
+etymon context Parser::parse --body --history 5
+etymon context helper --path src/a.rs
+etymon context parse --callers 20 --calls 5 --tests 5 --json
+```
+
+Prints one canonical slice around a symbol: the declaration and its signature,
+direct callers, direct calls, the tests that reach it, and on request the body
+(`--body`) and the lineage (`--history N`, off by default because it walks
+commits). Lists are sorted and bounded; `--json` reports `total` and `truncated`
+per list. A name declared in more than one file is refused until `--path` picks
+one. The revision is the last line, so the text before it is stable when an
+unrelated commit lands.
 
 ### `etymon impact`
 
