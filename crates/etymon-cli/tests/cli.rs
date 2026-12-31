@@ -1682,6 +1682,49 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn api_diff_reports_only_the_public_surface() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn kept(x: usize) -> usize {\n    x\n}\n\npub fn grows(x: usize) -> usize {\n    x\n}\n\npub fn gone() -> usize {\n    1\n}\n\nfn hidden() -> usize {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    fs::write(
+        root.join("src/lib.rs"),
+        b"pub fn kept(x: usize) -> usize {\n    x + 1\n}\n\npub fn grows(x: usize, y: usize) -> usize {\n    x + y\n}\n\npub fn fresh() -> usize {\n    3\n}\n\nfn hidden() -> usize {\n    9\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+
+    let text = stdout(&run(root, &["api-diff", "HEAD~1", "HEAD"]));
+    assert!(text.contains("+ crate::fresh"), "{text}");
+    assert!(text.contains("- crate::gone"), "{text}");
+    assert!(text.contains("~ crate::grows"), "{text}");
+    // A body-only edit and a private helper are not the public surface.
+    assert!(!text.contains("kept"), "{text}");
+    assert!(!text.contains("hidden"), "{text}");
+    assert!(text.contains("1 added, 1 removed, 1 changed"), "{text}");
+
+    let json = json_stdout(&run(root, &["--json", "api-diff", "HEAD~1", "HEAD"]));
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["drift"], true);
+    assert_eq!(json["added"][0]["name"], "fresh");
+    assert_eq!(json["removed"][0]["name"], "gone");
+    assert_eq!(json["changed"][0]["name"], "grows");
+
+    // `--check` is the CI gate: it fails on drift and passes when nothing moved.
+    let drift = run(root, &["api-diff", "HEAD~1", "HEAD", "--check"]);
+    assert_eq!(drift.status.code(), Some(1));
+    let steady = run(root, &["api-diff", "HEAD", "HEAD", "--check"]);
+    assert!(steady.status.success());
+    assert!(stdout(&steady).contains("no change in the public surface"));
+}
+
+#[test]
 fn outline_prints_public_declarations_and_no_bodies() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

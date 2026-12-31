@@ -145,6 +145,10 @@ HEAD tree.
   rather than guessed at. `--max-bytes` stops at a declaration boundary and
   appends `# truncated: N declarations omitted`, and JSON adds `truncated` and
   `omitted` beside a per-module flag.
+- `etymon api-diff OLD NEW [--path PREFIX] [--check]` compares the public
+  skeleton of two revisions: `+` added, `-` removed, `~` signature moved. A
+  body-only edit is not drift. `--check` exits `1` when the surface moved, which
+  is what a CI gate wants; JSON carries `drift` beside the three lists.
 - `etymon risk <symbol|path> [--rev REV] [--churn N]` scores how risky a change
   is, from named factors with documented weights: fan-in, reach, exported,
   untested, churn and young. A path wins over a symbol of the same name, and

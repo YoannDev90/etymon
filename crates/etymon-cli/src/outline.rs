@@ -21,7 +21,7 @@ use crate::semantic::{cache_for, collect, resolve};
 
 /// What a declaration's signature says about who can see it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Visibility {
+pub(crate) enum Visibility {
     Public,
     /// `pub(crate)`, `pub(super)`: visible, but not to the world.
     Restricted,
@@ -31,7 +31,7 @@ enum Visibility {
 }
 
 impl Visibility {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Visibility::Public => "public",
             Visibility::Restricted => "restricted",
@@ -46,22 +46,22 @@ impl Visibility {
 }
 
 /// One declaration of the skeleton.
-struct Declaration {
-    name: String,
-    owner: String,
-    kind: String,
-    signature: String,
-    visibility: Visibility,
-    path: String,
-    line: usize,
+pub(crate) struct Declaration {
+    pub(crate) name: String,
+    pub(crate) owner: String,
+    pub(crate) kind: String,
+    pub(crate) signature: String,
+    pub(crate) visibility: Visibility,
+    pub(crate) path: String,
+    pub(crate) line: usize,
 }
 
 /// One module of the skeleton.
-struct Module {
-    name: String,
-    all_visible: bool,
-    declarations: Vec<Declaration>,
-    truncated: bool,
+pub(crate) struct Module {
+    pub(crate) name: String,
+    pub(crate) all_visible: bool,
+    pub(crate) declarations: Vec<Declaration>,
+    pub(crate) truncated: bool,
 }
 
 impl Module {
@@ -92,8 +92,7 @@ pub fn run(rev: &str, path: Option<&str>, max_bytes: usize, json_output: bool) -
     let repo = crate::discover()?;
     let cache = cache_for(&repo)?;
     let commit = resolve(&repo, rev)?;
-    let files = collect(&repo, &cache, commit)?;
-    let mut modules = skeleton(&files, path);
+    let mut modules = modules_at(&repo, &cache, commit, path)?;
     let (rendered, truncated, omitted) = render(&mut modules, max_bytes);
 
     if json_output {
@@ -119,6 +118,17 @@ pub fn run(rev: &str, path: Option<&str>, max_bytes: usize, json_output: bool) -
         println!("# truncated: {omitted} {noun} omitted");
     }
     Ok(())
+}
+
+/// Builds the skeleton of one revision, for `outline` and `api-diff`.
+pub(crate) fn modules_at(
+    repo: &etymon_repo::Repo,
+    cache: &etymon_semantic::Cache,
+    commit: etymon_core::oid::Oid,
+    path: Option<&str>,
+) -> Result<Vec<Module>> {
+    let files = collect(repo, cache, commit)?;
+    Ok(skeleton(&files, path))
 }
 
 /// Groups the files of a revision by module, keeping what is visible.

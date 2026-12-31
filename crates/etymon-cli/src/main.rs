@@ -1,5 +1,6 @@
 //! The `etymon` command line.
 
+mod api_diff;
 mod audit;
 mod backup;
 mod bisect;
@@ -1227,6 +1228,19 @@ enum Command {
         #[command(subcommand)]
         action: ClaimAction,
     },
+    /// Report how the public surface moved between two revisions.
+    ApiDiff {
+        /// Older revision.
+        old: String,
+        /// Newer revision.
+        new: String,
+        /// Keep only paths under this prefix.
+        #[arg(long)]
+        path: Option<String>,
+        /// Exit non-zero when the surface moved, for a CI gate.
+        #[arg(long)]
+        check: bool,
+    },
     /// Print a bounded skeleton of the public declarations.
     Outline {
         /// Revision to read; `HEAD` by default.
@@ -1610,6 +1624,12 @@ fn run_json(command: Command) -> Result<()> {
         } => fsck::run(limit, &audit_key, recursive, true),
         Command::Doctor { deep } => doctor::run(deep, true),
         Command::Task { action } => task::run(action, true),
+        Command::ApiDiff {
+            old,
+            new,
+            path,
+            check,
+        } => api_diff::run(&old, &new, path.as_deref(), check, true),
         Command::Outline {
             rev,
             path,
@@ -2250,6 +2270,12 @@ fn run_human(command: Command) -> Result<()> {
         Command::Lease { action } => remote::lease(action),
         Command::Claim { action } => remote::claim(action),
         Command::Mcp { action } => mcp::run(action),
+        Command::ApiDiff {
+            old,
+            new,
+            path,
+            check,
+        } => api_diff::run(&old, &new, path.as_deref(), check, false),
         Command::Outline {
             rev,
             path,

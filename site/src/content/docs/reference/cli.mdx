@@ -73,6 +73,7 @@ some commands implement it; those emit the versioned envelope described in
 | `context` | Print one canonical slice around a symbol |
 | `risk` | Score how risky a change to a symbol or a file is |
 | `outline` | Print a bounded skeleton of the public declarations |
+| `api-diff` | Report how the public surface moved between two revisions |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
 | `doctor` | Check whether the repository is healthy |
@@ -437,6 +438,17 @@ and owner, one line each, and never a body. Visibility is read from the
 declaration signature the extractor keeps; a language whose signatures carry no
 marker is reported `all-visible` instead of being guessed at. `--max-bytes` stops
 at a declaration boundary and appends `# truncated: N declarations omitted`.
+
+### `etymon api-diff`
+
+```sh
+etymon api-diff main feature
+etymon api-diff HEAD~5 HEAD --check --json
+```
+
+Compares the public skeleton of two revisions, the same one `etymon outline`
+prints: `+` added, `-` removed, `~` a signature that moved. A body-only edit is
+not drift. `--check` exits `1` when the surface moved, so a CI job can gate on it.
 
 ### `etymon risk`
 

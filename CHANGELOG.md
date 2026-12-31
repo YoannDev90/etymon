@@ -8,6 +8,9 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon api-diff OLD NEW` compares the public surface of two revisions, with
+  `--check` as the CI gate: a body-only edit is not drift, a changed signature,
+  a removed declaration and a new one are (#76).
 - `etymon outline` prints the skeleton an agent can afford to read: public
   declarations only, grouped by module and owner, one line each, no bodies.
   Visibility comes from the signature the extractor already keeps, and a
