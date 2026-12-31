@@ -124,6 +124,9 @@ pub struct Candidate {
     pub blocks: Vec<Block>,
     /// The other changes that touch the same symbols.
     pub overlaps: Vec<Overlap>,
+    /// The `OWNERS.toml` rules that would refuse this change as it stands, so a
+    /// reviewer sees the policy before asking why the merge said no.
+    pub owners: Vec<String>,
 }
 
 impl Candidate {
@@ -143,6 +146,15 @@ impl Candidate {
     #[must_use]
     pub fn structural(&self) -> usize {
         self.overlaps.iter().map(|overlap| overlap.structural).sum()
+    }
+
+    /// The rules that would refuse it, as one line, or nothing when it is free.
+    #[must_use]
+    pub fn policy(&self) -> String {
+        if self.owners.is_empty() {
+            return String::new();
+        }
+        format!("policy: {}", self.owners.join(", "))
     }
 
     /// What it is, in one line.

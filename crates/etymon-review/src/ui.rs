@@ -255,6 +255,13 @@ fn queue_items(app: &App) -> Vec<ListItem<'static>> {
                     Style::new().add_modifier(Modifier::DIM),
                 ));
             }
+            if !candidate.owners.is_empty() {
+                // The queue is narrow; the rule names are in the detail pane.
+                spans.push(Span::styled(
+                    "  \u{2696} policy",
+                    Style::new().fg(Color::Magenta),
+                ));
+            }
             ListItem::new(Line::from(spans))
         })
         .collect()
@@ -283,6 +290,12 @@ fn render_detail(frame: &mut Frame, app: &App, area: Rect) {
                     lines.push(Line::from(Span::styled(
                         "ready: integrate --all will take it",
                         Style::new().fg(Color::Green),
+                    )));
+                }
+                if !candidate.owners.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        format!("refused by {} until an owner approves", candidate.policy()),
+                        Style::new().fg(Color::Magenta),
                     )));
                 }
 

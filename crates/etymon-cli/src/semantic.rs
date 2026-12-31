@@ -2009,6 +2009,7 @@ fn waiting(repo: &Repo, cache: &Cache) -> Result<Vec<Candidate>> {
                     .any(|entry| entry.branch == *branch && entry.commit == *tip),
                 blocks: Vec::new(),
                 overlaps: Vec::new(),
+                owners: Vec::new(),
             },
             base,
             tip: *tip,
@@ -2044,6 +2045,30 @@ fn waiting(repo: &Repo, cache: &Cache) -> Result<Vec<Candidate>> {
     let mut trees: HashMap<Oid, BTreeMap<Vec<u8>, Oid>> = HashMap::new();
     for item in &mut pending {
         item.paths = changed_paths(repo, item.base, item.tip, &mut trees)?;
+    }
+
+    // The policy a reviewer would meet, worked out by the same evaluator the
+    // merge uses, with the approval this exact commit already carries.
+    for item in &mut pending {
+        let approvers = ready
+            .iter()
+            .filter(|entry| entry.commit == item.tip)
+            .filter_map(|entry| entry.approver.clone())
+            .collect::<Vec<String>>();
+        let found = crate::owners::evaluate_trees(
+            repo,
+            Some(tree_of(repo, item.base)?),
+            tree_of(repo, item.tip)?,
+            &crate::actor(),
+            &approvers,
+        )?;
+        let mut rules: Vec<String> = Vec::new();
+        for violation in found {
+            if !rules.contains(&violation.rule) {
+                rules.push(violation.rule);
+            }
+        }
+        item.candidate.owners = rules;
     }
 
     let mut pairs: Vec<(usize, usize, Oid)> = Vec::new();

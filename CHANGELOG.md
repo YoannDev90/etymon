@@ -15,6 +15,9 @@ header keeps its own major format version.
   owners. The merge gate runs before the fast-forward shortcut and `--force`
   never overrides a rule. A change that deletes `OWNERS.toml` is judged by the
   file it deleted (#92).
+- The review queue marks a branch an `OWNERS.toml` rule would refuse (`⚖ policy`) and
+  the detail pane names the rules, worked out by the evaluator the merge runs, with
+  the approval that commit already carries (#92).
 - `.etymon/ready` records the actor that approved a branch (`approved-by=<actor>`
   next to `blocked`), because an `OWNERS.toml` `review` rule needs to know *who*
   approved, and the file never held it. `etymon approve` writes it, an older line

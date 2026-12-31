@@ -250,6 +250,7 @@ fn the_queue_says_what_is_waiting() {
             approved: false,
             blocks: Vec::new(),
             overlaps: Vec::new(),
+            owners: Vec::new(),
         },
     ]);
     let mut app = app;
@@ -313,6 +314,7 @@ fn the_queue_says_which_branches_touch_the_same_symbols() {
                 agreed: 0,
                 structural: 1,
             }],
+            owners: Vec::new(),
         },
         etymon_review::Candidate {
             label: "feature-b".to_string(),
@@ -327,6 +329,7 @@ fn the_queue_says_which_branches_touch_the_same_symbols() {
                 agreed: 0,
                 structural: 1,
             }],
+            owners: Vec::new(),
         },
     ]);
     app.show(View::Queue);
@@ -357,6 +360,7 @@ fn the_queue_says_when_two_branches_made_the_same_change() {
                 agreed: 2,
                 structural: 0,
             }],
+            owners: Vec::new(),
         },
     ]);
     app.show(View::Queue);
@@ -372,6 +376,22 @@ fn the_queue_says_when_two_branches_made_the_same_change() {
     assert_eq!(app.overlapping(), 0);
 }
 
+#[test]
+fn the_queue_says_which_rule_would_refuse_a_change() {
+    let mut refused = waiting("feature-a", false);
+    refused.owners = vec!["public-api".to_string()];
+    let mut app = App::new(Vec::new(), HashMap::new(), HashMap::new())
+        .with_queue(vec![refused, waiting("feature-b", false)]);
+    app.show(View::Queue);
+
+    let screen = render(&app);
+    assert!(screen.contains("\u{2696} policy"), "{screen}");
+    assert!(
+        screen.contains("refused by policy: public-api until an owner approves"),
+        "{screen}"
+    );
+}
+
 fn waiting(label: &str, approved: bool) -> etymon_review::Candidate {
     etymon_review::Candidate {
         label: label.to_string(),
@@ -381,6 +401,7 @@ fn waiting(label: &str, approved: bool) -> etymon_review::Candidate {
         approved,
         blocks: Vec::new(),
         overlaps: Vec::new(),
+        owners: Vec::new(),
     }
 }
 
@@ -445,6 +466,7 @@ fn stopped(label: &str) -> etymon_review::Candidate {
             said: "lines 2-2".to_string(),
         }],
         overlaps: Vec::new(),
+        owners: Vec::new(),
     }
 }
 

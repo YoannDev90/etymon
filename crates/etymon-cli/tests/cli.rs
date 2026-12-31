@@ -3483,6 +3483,44 @@ fn review_opens_the_queue_when_given_no_revision() {
 }
 
 #[test]
+fn the_queue_says_which_rule_would_refuse_a_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir_all(root.join("src")).expect("mkdir");
+    fs::write(root.join("src/lib.rs"), b"fn hidden() -> u8 {\n    1\n}\n").expect("write");
+    fs::write(
+        root.join("OWNERS.toml"),
+        r#"[[rule]]
+name = "public-api"
+signature = "pub *"
+action = "review"
+owners = ["uid:0"]
+"#,
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    assert!(run(root, &["branch", "feature"]).status.success());
+
+    fs::write(root.join("src/lib.rs"), b"pub fn api() -> u8 {\n    1\n}\n").expect("write");
+    assert!(
+        run(
+            root,
+            &["commit", "-m", "on the branch", "--branch", "feature"]
+        )
+        .status
+        .success()
+    );
+
+    let queue = stdout(&run(root, &["review", "--once", "--view", "queue"]));
+    assert!(queue.contains("policy"), "{queue}");
+    assert!(
+        queue.contains("refused by policy: public-api"),
+        "the queue names the rule the merge would refuse: {queue}"
+    );
+}
+
+#[test]
 fn the_queue_says_when_two_branches_edited_the_same_symbol() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

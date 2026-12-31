@@ -152,9 +152,18 @@ All three call the same function, so a bypassed commit-time check is not a
 bypassed policy: the integration gate is the one that counts, and the commit-time
 one exists for fast feedback, which is where a check earns its keep.
 
-`review` needs one thing that does not exist yet: `.etymon/ready` records
-`<commit> <branch> [blocked]` and not *who* approved it. The approver's actor
-joins that line in the issue that implements the gate.
+`etymon review`'s queue says which rule would refuse a branch before the merge is
+attempted, through the same evaluator.
+
+`review` is answered by `.etymon/ready`, whose line is
+`<commit> <branch> [blocked] approved-by=<actor>`. The commit is what counts, not
+the branch: a branch that moved after it was approved carries a different commit,
+and that approval was about the old one. The approver is the actor the log would
+have recorded — the daemon's principal, or `uid:<uid>` offline — so a rule that
+lists `uid:1000` is satisfied by `etymon approve` run as that uid, and by nobody
+else. An approval is not a signature; it is a line in local metadata, and the
+person who can edit `.etymon` can write it. The gate makes the policy visible and
+the exception explicit, which is what a policy in a repository can honestly do.
 
 ## The answer
 

@@ -183,6 +183,12 @@ A branch whose tip is already reachable from `main` is not in the queue: there i
 nothing left to read. Workspaces are not in the queue either — an uncommitted change
 has no revision to compare against, and `etymon status` already answers that.
 
+A branch an `OWNERS.toml` rule would refuse carries `⚖ policy` in the queue, and the
+detail pane names the rules: `refused by policy: public-api until an owner approves`.
+It is the same evaluator the merge runs, given the approval this exact commit already
+carries, so the queue cannot disagree with the answer `integrate` will give. A branch
+that would integrate shows nothing: silence is the common case.
+
 ## Why the state is a plain struct
 
 The screen is a function of [`App`]: the list is built once, drawing only reads it,
