@@ -22,6 +22,7 @@ export default [
     label: "Guides",
     items: [
       { label: "Import and export Git", slug: "guides/git" },
+      { label: "Migrate from Git", slug: "guides/migrate-from-git" },
       { label: "Read the code map", slug: "guides/code-map" },
       { label: "Search and navigate the map", slug: "guides/map-search" },
       { label: "Review a change", slug: "guides/review" },

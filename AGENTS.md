@@ -53,6 +53,8 @@ is in `CHANGELOG.md`.
 - `docs/PLAN.md` holds the architecture and the decisions.
 - `docs/OPEN-QUESTIONS.md` holds what is still undecided.
 - `docs/SEMANTIC.md` describes the extract format, the cache and the call graph.
+- `docs/MIGRATION.md` is the adoption path from Git: init beside `.git`, import,
+  work, export back, roll back.
 - `docs/GIT.md` describes the Git import/export bridge, its round-trip and its
   current limits.
 - `docs/GC.md` describes the roots, the dry-run plan and the writer guard.

@@ -29,6 +29,7 @@
 - [Run etymon in CI](Run-etymon-in-CI)
 - [Repository hooks](Repository-hooks)
 - [Run a hosted server](Run-a-hosted-server)
+- [Migrate from Git](Migrate-from-Git)
 
 ## Reference
 

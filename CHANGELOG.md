@@ -8,6 +8,10 @@ header keeps its own major format version.
 
 ### Added
 
+- `docs/MIGRATION.md` is the adoption path: init beside `.git`, import, work,
+  export back with `--pack`, verify with `git fsck --strict`, and roll back by
+  removing `.etymon`. Every command on it was run against a scratch checkout
+  (#85).
 - The scan skips `.git` at any depth, so `etymon init` in a Git checkout never
   records the Git database, and a `.git` file (a submodule pointer) is metadata
   too (#88).

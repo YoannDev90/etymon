@@ -46,6 +46,10 @@ Those are refused or reported, never guessed. A ref whose object cannot be
 resolved from a loose object, a local pack or an alternate is listed in the
 report; the command exits with an error when no ref could be imported.
 
+Import holds the log writer lock for the whole translation, so stop a running
+daemon first (`etymon daemon --stop`); the next commit starts one again. A daemon
+that answers makes `git import` fail with `another writer holds the log`.
+
 ## Living next to `.git`
 
 `etymon init` in a Git checkout writes `.etymon` beside `.git`, and the scan skips
