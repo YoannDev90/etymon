@@ -8,6 +8,9 @@ header keeps its own major format version.
 
 ### Added
 
+- `action/action.yml` is a composite action: it installs etymon through
+  `install.sh`, optionally imports the Git checkout, and runs one command, so a
+  workflow gates on `api-diff --check` without writing an install step (#84).
 - The MCP server exposes `origin` and `dead-code` as tools, so an agent reaches the
   same queries the CLI has (#87).
 - `map` and `outline` accept `--limit`, and `map` reports `truncated` and

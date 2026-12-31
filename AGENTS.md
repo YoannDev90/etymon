@@ -71,6 +71,8 @@ is in `CHANGELOG.md`.
 - `docs/CAS.md` describes the HTTP object plane, its ranges and resumable uploads.
 - `docs/INDEX.md` describes the portable derived-artifact store, its key, file and
   manifest formats, and the `etymon index` commands.
+- `docs/CI.md` describes `action/action.yml`, the composite action a workflow uses
+  to install etymon, import the checkout and run one command as a gate.
 - `docs/UPDATE.md` describes the Linux installer, `etymon update` and the
   optional systemd timer.
 - `benches/daemon.sh` measures agents committing at once; `benches/compress.sh`,

@@ -28,6 +28,7 @@ export default [
       { label: "Repository hooks", slug: "guides/hooks" },
       { label: "Run the daemon", slug: "guides/daemon" },
       { label: "Run a hosted server", slug: "guides/hosted-server" },
+      { label: "Run etymon in CI", slug: "guides/ci" },
       { label: "Content-addressed storage", slug: "guides/cas" },
       { label: "Backup, restore and verify", slug: "guides/backup-restore" },
       { label: "Garbage collection and repacking", slug: "guides/gc-repack" },

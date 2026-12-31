@@ -1,0 +1,70 @@
+name: etymon
+description: Install etymon and run one of its commands in the workspace, optionally importing the Git checkout first.
+author: YoannDev90
+
+branding:
+  icon: git-branch
+  color: purple
+
+inputs:
+  version:
+    description: Release tag to install, such as v0.5.0. `latest` resolves the newest release.
+    required: false
+    default: latest
+  command:
+    description: The etymon subcommand to run.
+    required: false
+    default: doctor
+  args:
+    description: Arguments passed to the command, split on whitespace.
+    required: false
+    default: ""
+  import:
+    description: Run `etymon init` and `etymon git import .git` before the command.
+    required: false
+    default: "false"
+  dir:
+    description: Directory to install the binaries into; empty means a per-job temporary directory.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install etymon
+      shell: bash
+      env:
+        ETYMON_VERSION_INPUT: ${{ inputs.version }}
+        ETYMON_DIR_INPUT: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        dir="${ETYMON_DIR_INPUT:-$RUNNER_TEMP/etymon/bin}"
+        args=(--dir "$dir" --quiet)
+        if [ -n "$ETYMON_VERSION_INPUT" ] && [ "$ETYMON_VERSION_INPUT" != latest ]; then
+          args+=(--version "$ETYMON_VERSION_INPUT")
+        fi
+        sh "$GITHUB_ACTION_PATH/../install.sh" "${args[@]}"
+        printf '%s\n' "$dir" >> "$GITHUB_PATH"
+
+    - name: Import the Git checkout
+      if: inputs.import == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -d .etymon ]; then
+          etymon init
+        fi
+        etymon git import .git
+
+    - name: Run the command
+      shell: bash
+      env:
+        ETYMON_COMMAND: ${{ inputs.command }}
+        ETYMON_ARGS: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        words=()
+        if [ -n "$ETYMON_ARGS" ]; then
+          read -r -a words <<< "$ETYMON_ARGS"
+        fi
+        etymon "$ETYMON_COMMAND" "${words[@]}"

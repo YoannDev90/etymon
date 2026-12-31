@@ -26,6 +26,7 @@
 - [Content-addressed storage](Content-addressed-storage)
 - [Backup, restore and verify](Backup-restore-and-verify)
 - [Garbage collection and repacking](Garbage-collection-and-repacking)
+- [Run etymon in CI](Run-etymon-in-CI)
 - [Repository hooks](Repository-hooks)
 - [Run a hosted server](Run-a-hosted-server)
 
