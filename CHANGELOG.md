@@ -8,6 +8,8 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon origin <symbol>` exposes the token sketch the rename detection already
+  keeps, so a copy-paste is found from either side with a similarity score (#79).
 - `etymon audit journal` writes the attribution journal as JSONL: the log entry
   that moved a ref joined to the symbol history, so `actor`, `commit` and
   `change` sit on one line (#77).

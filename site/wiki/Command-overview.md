@@ -73,6 +73,7 @@ some commands implement it; those emit the versioned envelope described in
 | `risk` | Score how risky a change to a symbol or a file is |
 | `outline` | Print a bounded skeleton of the public declarations |
 | `api-diff` | Report how the public surface moved between two revisions |
+| `origin` | Report the symbols whose bodies resemble the one named |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
 | `doctor` | Check whether the repository is healthy |
@@ -437,6 +438,21 @@ and owner, one line each, and never a body. Visibility is read from the
 declaration signature the extractor keeps; a language whose signatures carry no
 marker is reported `all-visible` instead of being guessed at. `--max-bytes` stops
 at a declaration boundary and appends `# truncated: N declarations omitted`.
+
+### `etymon origin`
+
+```sh
+etymon origin parse
+etymon origin Cache::get --threshold 0.8 --json
+```
+
+Reports the symbols whose bodies resemble the one named, closest first, with
+path, line and similarity. It answers what a line-based diff cannot: is this
+function a copy of one that already exists? Every symbol carries a bottom-k
+sketch of its token hashes, the same one the rename detection uses, so the
+answer is an estimate — `1.00` is an exact copy of the tokens, `0.60` is the
+threshold below which two symbols are not the same symbol, and a symbol with too
+few distinct tokens is never matched.
 
 ### `etymon audit journal`
 

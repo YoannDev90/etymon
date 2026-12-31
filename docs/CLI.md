@@ -145,6 +145,10 @@ HEAD tree.
   rather than guessed at. `--max-bytes` stops at a declaration boundary and
   appends `# truncated: N declarations omitted`, and JSON adds `truncated` and
   `omitted` beside a per-module flag.
+- `etymon origin <symbol> [REV] [--threshold 0.6] [--limit 10]` reports the symbols
+  whose token sketches resemble the one named, closest first: a copy-paste, a
+  rename that the walk did not see, or a generated duplicate. Small symbols are
+  never matched, because the sketch cannot tell them apart honestly.
 - `etymon audit journal [--symbol NAME] [--actor PRINCIPAL] [--rev REV] [--limit N]`
   writes the attribution journal as JSONL: one object per log entry, or, with
   `--symbol`, one object per commit that changed it, joined to the entry that

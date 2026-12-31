@@ -1682,6 +1682,42 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn origin_reports_the_copy_of_a_symbol() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(
+        root.join("a.rs"),
+        b"pub fn original(a: usize, b: usize) -> usize {\n    let total = a + b;\n    let doubled = total * 2;\n    doubled + total\n}\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("b.rs"),
+        b"pub fn copy(a: usize, b: usize) -> usize {\n    let total = a + b;\n    let doubled = total * 2;\n    doubled + total\n}\n\nfn tiny() -> usize {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+
+    // The copy is found from either side, at similarity 1.
+    let text = stdout(&run(root, &["origin", "original"]));
+    assert!(text.contains("copy"), "{text}");
+    assert!(text.contains("1.00"), "{text}");
+    assert!(!text.contains("tiny"), "{text}");
+    let json = json_stdout(&run(root, &["--json", "origin", "copy"]));
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["matches"][0]["name"], "original");
+    assert_eq!(json["matches"][0]["similarity"], 1.0);
+    assert_eq!(json["threshold"], 0.6);
+
+    // A body nobody resembles is not a match, and the order is stable.
+    let lone = stdout(&run(root, &["origin", "tiny"]));
+    assert!(lone.contains("no symbol above"), "{lone}");
+    let first = stdout(&run(root, &["origin", "original"]));
+    let second = stdout(&run(root, &["origin", "original"]));
+    assert_eq!(first, second);
+}
+
+#[test]
 fn blame_is_not_taken_by_a_commit_that_only_reformats() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

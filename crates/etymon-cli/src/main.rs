@@ -24,6 +24,7 @@ mod lineage;
 mod mcp;
 mod merge;
 mod objects;
+mod origin;
 mod outline;
 mod plumbing;
 mod raft;
@@ -1244,6 +1245,20 @@ enum Command {
         #[command(subcommand)]
         action: ClaimAction,
     },
+    /// Report the symbols whose bodies resemble the one named.
+    Origin {
+        /// Symbol name, bare or qualified (`Parser::parse`).
+        symbol: String,
+        /// Revision to read; `HEAD` by default.
+        #[arg(default_value = "HEAD")]
+        rev: String,
+        /// Keep only matches at least this similar, between 0 and 1.
+        #[arg(long, default_value_t = etymon_semantic::similarity::THRESHOLD)]
+        threshold: f32,
+        /// Maximum number of matches to report.
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
     /// Report how the public surface moved between two revisions.
     ApiDiff {
         /// Older revision.
@@ -1646,6 +1661,12 @@ fn run_json(command: Command) -> Result<()> {
             path,
             check,
         } => api_diff::run(&old, &new, path.as_deref(), check, true),
+        Command::Origin {
+            symbol,
+            rev,
+            threshold,
+            limit,
+        } => origin::run(&symbol, &rev, threshold, limit, true),
         Command::Outline {
             rev,
             path,
@@ -2292,6 +2313,12 @@ fn run_human(command: Command) -> Result<()> {
             path,
             check,
         } => api_diff::run(&old, &new, path.as_deref(), check, false),
+        Command::Origin {
+            symbol,
+            rev,
+            threshold,
+            limit,
+        } => origin::run(&symbol, &rev, threshold, limit, false),
         Command::Outline {
             rev,
             path,
