@@ -19,6 +19,7 @@ mod ignore_templates;
 mod index;
 mod json;
 mod lineage;
+mod mcp;
 mod merge;
 mod objects;
 mod plumbing;
@@ -127,6 +128,17 @@ pub enum LeaseAction {
     Release {
         /// Lease token.
         token: String,
+    },
+}
+
+/// What to do with the MCP server.
+#[derive(Subcommand)]
+pub enum McpAction {
+    /// Serve the read-only MCP server on stdin and stdout.
+    Serve {
+        /// Repository to answer about; defaults to the current directory.
+        #[arg(long)]
+        repository: Option<PathBuf>,
     },
 }
 
@@ -1214,6 +1226,12 @@ enum Command {
         #[command(subcommand)]
         action: ClaimAction,
     },
+    /// Serve the read-only MCP server for agents.
+    Mcp {
+        /// Operation to perform.
+        #[command(subcommand)]
+        action: McpAction,
+    },
     /// Score how risky a change to a symbol or a file is.
     Risk {
         /// Symbol name, or a path to score the whole file.
@@ -2213,6 +2231,7 @@ fn run_human(command: Command) -> Result<()> {
         } => remote::daemon(stop, listen, tls_cert, tls_key),
         Command::Lease { action } => remote::lease(action),
         Command::Claim { action } => remote::claim(action),
+        Command::Mcp { action } => mcp::run(action),
         Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, false),
         Command::Task { action } => task::run(action, false),
         Command::Workspace { action } => workspace::workspace(action),

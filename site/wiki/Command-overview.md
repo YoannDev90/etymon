@@ -84,6 +84,7 @@ some commands implement it; those emit the versioned envelope described in
 | `claim` | Take, list or release an advisory path claim |
 | `workspace` | List, remove or execute in a workspace |
 | `task` | Open or close a task: workspace, claims and context |
+| `mcp` | Serve the read-only MCP server for agents |
 | `checkout` | Write a commit into a directory |
 | `completion` | Print a shell completion script |
 | `update` | Install a newer release of both binaries |
@@ -344,6 +345,18 @@ error unless `--strict` is given; without a daemon the claims are skipped and th
 answer says so. `close` refuses a workspace with uncommitted changes unless
 `--force`, releases every claim token the task recorded, and leaves the branch
 alone.
+
+### `etymon mcp`
+
+```sh
+etymon mcp serve
+etymon mcp serve --repository /path/to/repository
+```
+
+Serves a read-only Model Context Protocol server on stdin and stdout. Nine tools
+wrap the queries above and answer with the same JSON envelope as their `--json`
+form. Write verbs and paths that leave the repository are refused. See
+[Connect an agent over MCP](/guides/mcp/).
 
 ### `etymon lease`
 

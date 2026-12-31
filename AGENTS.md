@@ -58,6 +58,8 @@ is in `CHANGELOG.md`.
 - `docs/GC.md` describes the roots, the dry-run plan and the writer guard.
 - `docs/BENCHMARKS.md` holds the measured numbers, with the shape of what was
   measured. Update it when a measurement changes; never quote a number without it.
+- `docs/MCP.md` describes `etymon mcp serve`: the read-only MCP server, its tools
+  and its error codes.
 - `docs/RISK.md` states the weights and caps of `etymon risk`, the deterministic
   score with named factors.
 - `docs/REVIEW.md` describes the review screen: impact, changes, queue.

@@ -41,6 +41,7 @@ const pageOrder = [
   'concepts/semantic-index',
   'guides/git',
   'guides/code-map',
+  'guides/mcp',
   'guides/map-search',
   'guides/review',
   'guides/daemon',

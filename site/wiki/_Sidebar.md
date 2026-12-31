@@ -19,6 +19,7 @@
 
 - [Import and export Git](Import-and-export-Git)
 - [Read the code map](Read-the-code-map)
+- [Connect an agent over MCP](Connect-an-agent-over-MCP)
 - [Search and navigate the map](Search-and-navigate-the-map)
 - [Review a change](Review-a-change)
 - [Run the daemon](Run-the-daemon)

@@ -242,6 +242,15 @@ The remote advertises refs in `<store>/refs` (`etymon-refs 1`, one
 uploads objects before it writes the refs, and a stale `If-Match` is retried
 against a fresh document.
 
+## Agents
+
+`etymon mcp serve [--repository PATH]` speaks the Model Context Protocol on
+stdin and stdout for an agent harness. It is read-only: nine tools wrap
+`symbols`, `map`, `context`, `callers`, `impact`, `affected-tests`, `history`,
+`semantic-diff` and `doctor`, each answering with the same JSON envelope as its
+`--json` form; a write verb is refused by name and a path that leaves the
+repository is refused. `docs/MCP.md` is the reference.
+
 ## Workspaces and tasks
 
 `etymon checkout <rev> <dir>` writes a commit into an empty directory and records

@@ -8,6 +8,12 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon mcp serve` is a read-only Model Context Protocol server over stdin and
+  stdout: nine tools wrap `symbols`, `map`, `context`, `callers`, `impact`,
+  `affected-tests`, `history`, `semantic-diff` and `doctor`, each answering with
+  the same JSON envelope as its `--json` form. Write verbs and paths that leave
+  the repository are refused, a failing query is an `isError` result rather than
+  a dead server, and both line and `Content-Length` framing are accepted (#72).
 - `etymon risk <symbol|path>` scores how risky a change is with named factors and
   documented weights: fan-in, reach, exported, untested, churn and young. The
   answer names every factor and its contribution, so the number is auditable
