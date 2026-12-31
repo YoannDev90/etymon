@@ -1726,7 +1726,12 @@ fn refine(
 
     Ok(match merge_text(&base_bytes, &ours_bytes, &theirs_bytes) {
         TextMerge::Merged(content) => Refined::Merged(store.write_blob(&content)?, mode),
-        TextMerge::Conflicted(ranges) => Refined::Lines(ranges),
+        TextMerge::Conflicted(ranges) => {
+            match crate::merge::settled_by_noise(path, &base_bytes, &ours_bytes, &theirs_bytes) {
+                Some(settled) => Refined::Merged(store.write_blob(&settled)?, mode),
+                None => Refined::Lines(ranges),
+            }
+        }
         TextMerge::Binary => Refined::Binary,
     })
 }

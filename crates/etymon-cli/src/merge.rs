@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use etymon_core::oid::Oid;
@@ -183,7 +183,21 @@ fn sync_merge(
                             TextMerge::Merged(merged) => {
                                 content = merged;
                             }
-                            TextMerge::Conflicted(_) | TextMerge::Binary => {
+                            TextMerge::Conflicted(_) => {
+                                match settled_by_noise(
+                                    &path,
+                                    &ancestor_bytes,
+                                    &content,
+                                    &theirs_bytes,
+                                ) {
+                                    Some(settled) => content = settled,
+                                    None => {
+                                        content = markers(&content, &theirs_bytes, branch);
+                                        conflicts.push(path.clone());
+                                    }
+                                }
+                            }
+                            TextMerge::Binary => {
                                 content = markers(&content, &theirs_bytes, branch);
                                 conflicts.push(path.clone());
                             }
@@ -205,6 +219,40 @@ fn sync_merge(
         }
     }
     Ok(conflicts)
+}
+
+/// The content to keep when one side's change to a file carries no edit.
+///
+/// A branch that only reordered, reformatted or re-commented a file has not
+/// changed what the code means, so it cannot disagree with a branch that did.
+/// Keeping the side with the real edit drops a layout nobody will miss; the
+/// alternative is a conflict marker in a file both branches agree about, which is
+/// what a fleet produces as soon as one agent runs a formatter.
+///
+/// `None` means both sides edited, or the file is one `noise::classify` cannot
+/// judge — binary, unknown language, added or removed — and the caller keeps its
+/// usual conflict.
+pub(crate) fn settled_by_noise(
+    path: &[u8],
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+) -> Option<Vec<u8>> {
+    let name = Path::new(OsStr::from_bytes(path));
+    let mine = etymon_semantic::noise::classify(name, base, ours);
+    let other = etymon_semantic::noise::classify(name, base, theirs);
+    let (kept, noise, side) = match (mine, other) {
+        (Some(noise), None) => (theirs, noise, "our"),
+        (None, Some(noise)) => (ours, noise, "their"),
+        (Some(noise), Some(_)) => (ours, noise, "their"),
+        (None, None) => return None,
+    };
+    eprintln!(
+        "note: {}: merged; {side} {} change was dropped",
+        String::from_utf8_lossy(path),
+        noise.as_str()
+    );
+    Some(kept.to_vec())
 }
 
 /// Merges `branch` into HEAD, or continues/aborts an interrupted merge.

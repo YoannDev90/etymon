@@ -7707,3 +7707,75 @@ owners = ["uid:0"]
     );
     assert!(String::from_utf8_lossy(&refused.stderr).contains("public-api"));
 }
+
+#[test]
+fn integrate_settles_a_reorder_against_a_real_edit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("lib.rs"), b"fn a() {}\nfn b() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+    assert!(
+        run(root, &["checkout", "alice", "agent-alice"])
+            .status
+            .success()
+    );
+
+    // Ours only swapped two declarations: no edit at all.
+    let work = root.join("agent-alice");
+    fs::write(work.join("lib.rs"), b"fn b() {}\nfn a() {}\n").expect("write");
+    assert!(run(&work, &["commit", "-m", "reorder"]).status.success());
+
+    // Theirs edited one body.
+    fs::write(root.join("lib.rs"), b"fn a() {}\nfn b() { 2 }\n").expect("write");
+    assert!(run(root, &["commit", "-m", "edit"]).status.success());
+
+    let merged = run(&work, &["integrate", "main"]);
+    assert!(
+        merged.status.success(),
+        "a reorder cannot disagree with an edit: {}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("lib.rs")).expect("read"),
+        "fn a() {}\nfn b() { 2 }\n"
+    );
+    let said = String::from_utf8_lossy(&merged.stderr);
+    assert!(said.contains("reordered"), "{said}");
+    assert!(said.contains("dropped"), "{said}");
+    assert!(stdout(&run(&work, &["status"])).contains("clean"));
+}
+
+#[test]
+fn integrate_settles_a_comment_change_against_a_real_edit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("lib.rs"), b"fn a() {}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "initial"]).status.success());
+    assert!(run(root, &["branch", "alice"]).status.success());
+    assert!(
+        run(root, &["checkout", "alice", "agent-alice"])
+            .status
+            .success()
+    );
+
+    let work = root.join("agent-alice");
+    fs::write(work.join("lib.rs"), b"// explains a\nfn a() {}\n").expect("write");
+    assert!(run(&work, &["commit", "-m", "comment"]).status.success());
+
+    fs::write(root.join("lib.rs"), b"fn a() { 1 }\n").expect("write");
+    assert!(run(root, &["commit", "-m", "edit"]).status.success());
+
+    let merged = run(&work, &["integrate", "main"]);
+    assert!(
+        merged.status.success(),
+        "a comment cannot disagree with an edit: {}",
+        String::from_utf8_lossy(&merged.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("lib.rs")).expect("read"),
+        "fn a() { 1 }\n"
+    );
+}

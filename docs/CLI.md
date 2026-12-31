@@ -228,6 +228,21 @@ Conflicts on a text file are written as one coarse `<<<<<<< HEAD` / `=======` /
 delete against an edit, a binary, a symlink) keeps the current side and is
 reported. The merge does not move the branch until `--continue` succeeds.
 
+Before writing markers, the merge asks whether one side's change to the file
+carries an edit at all. A branch that only reordered declarations, reformatted or
+touched comments cannot disagree with a branch that changed the code, so the side
+with the real edit wins and the dropped change is named:
+
+```console
+$ etymon merge feature
+note: lib.rs: merged; our reordered change was dropped
+```
+
+That is `etymon_semantic::noise::classify`, the same judgement `semantic-diff
+--noise` makes. A file with no extractor, a binary, and an added or removed file
+are not classified, so they keep the behaviour above. Re-applying the dropped
+layout on top of the merged result needs a formatter and is not attempted.
+
 ## Rewriting
 
 - `etymon cherry-pick <rev>` applies one commit's change on top of HEAD and

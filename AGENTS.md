@@ -38,7 +38,11 @@ in `docs/BENCHMARKS.md`, not a CI job.
 The sandbox home directory has been reset at least once, which removes
 `~/.local`, `~/.cargo` and `~/.rustup`. If `cargo` disappears, reinstall: fetch
 `mise-<tag>-linux-x64.tar.gz` from the mise GitHub releases, copy `mise/bin/mise`
-to `~/.local/bin`, then `mise trust && mise install rust`. The cargo helper tools
+to `~/.local/bin`, then `mise trust && mise install rust`. The faster route, and
+the one that works without mise, is the official rustup distribution:
+`curl -sSfLO https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init`,
+then `./rustup-init -y --profile minimal --component clippy,rustfmt`; it takes a
+few minutes and leaves the toolchain in `~/.cargo/bin`. The cargo helper tools
 (`nextest`, `deny`, `audit`, `machete`) compile for several minutes and can wait.
 
 ## Open work
@@ -292,6 +296,11 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
 - `etymon-diff` merges lines by laying each side's hunks over the base and settling the
   regions both sides changed: what they wrote the same is agreed, what is left on one
   side is an addition. A conflict needs both sides to have written something different.
+  When the line merge would still conflict, `merge::settled_by_noise` asks
+  `etymon_semantic::noise::classify` whether one side's change is layout, comments or
+  declaration order only; if so the side with the real edit wins and the dropped change
+  is named on stderr. `merge` and `integrate` (`history::refine`) both go through it,
+  so they cannot disagree.
   Git conflicts on an edit plus an append to a file that ends with the edited line's
   closing brace; this does not, and there is a test for it in `tests/text.rs`.
 - GC epochs are refs under `refs/etymon/gc/<id>`, pointing at a commit whose

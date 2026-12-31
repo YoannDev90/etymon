@@ -15,6 +15,9 @@ header keeps its own major format version.
   owners. The merge gate runs before the fast-forward shortcut and `--force`
   never overrides a rule. A change that deletes `OWNERS.toml` is judged by the
   file it deleted (#92).
+- A merge settles instead of conflicting when one side's change to a file is
+  layout, comments or declaration order only: the side with the real edit wins and
+  the dropped change is named on stderr (#94).
 - A `review` rule no longer accepts the author's own approval: the approver is
   compared against the actors the log recorded for the commits the change brings,
   and `self = true` on a rule allows it back (#93).
