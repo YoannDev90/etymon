@@ -7177,3 +7177,229 @@ owners = ["uid:0"]
     let missing = run(dir.path(), &["owners", "who", "src/lib.rs", "nope"]);
     assert!(!missing.status.success());
 }
+
+#[test]
+fn ownership_without_a_policy_reports_nothing_and_succeeds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::write(dir.path().join("a.txt"), "content\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "base"]).status.success());
+
+    let check = run(dir.path(), &["owners", "check", "--json"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let report = json_stdout(&check);
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(
+        report["violations"].as_array().expect("violations").len(),
+        0
+    );
+
+    // `list` and `who` say the same thing instead of failing.
+    let listed = run(dir.path(), &["owners", "list"]);
+    assert!(listed.status.success());
+    assert!(stdout(&listed).contains("no OWNERS.toml"));
+    assert!(
+        run(dir.path(), &["owners", "who", "a.txt"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn ownership_follows_a_symbol_that_moved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(
+        dir.path().join("OWNERS.toml"),
+        r#"[[rule]]
+name = "public-api"
+signature = "pub *"
+action = "forbidden"
+reason = "the public surface is frozen"
+"#,
+    )
+    .expect("write");
+    fs::write(
+        dir.path().join("src/old.rs"),
+        "pub fn api() -> u8 {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "base"]).status.success());
+
+    // The same body under a new name: a move, not an add and a remove.
+    fs::remove_file(dir.path().join("src/old.rs")).expect("remove");
+    fs::write(
+        dir.path().join("src/new.rs"),
+        "pub fn api() -> u8 {\n    1\n}\n",
+    )
+    .expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "move"]).status.success());
+
+    let check = run(dir.path(), &["owners", "check", "--json"]);
+    assert!(!check.status.success(), "a move into the rule must fail");
+    let report = json_stdout(&check);
+    let violations = report["violations"].as_array().expect("violations");
+    let api = violations
+        .iter()
+        .find(|one| one["symbol"] == "api")
+        .expect("the moved symbol");
+    assert_eq!(api["path"], "src/new.rs", "{report}");
+}
+
+#[test]
+fn ownership_a_signature_rule_ignores_a_body_edit_and_catches_a_new_signature() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(
+        dir.path().join("OWNERS.toml"),
+        r#"[[rule]]
+name = "public-api"
+signature = "pub *"
+action = "forbidden"
+owners = ["*"]
+"#,
+    )
+    .expect("write");
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn api() -> u8 {\n    1\n}\nfn hidden() -> u8 {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "base"]).status.success());
+
+    // A private body edit touches no rule.
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn api() -> u8 {\n    1\n}\nfn hidden() -> u8 {\n    3\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(dir.path(), &["commit", "-m", "private"])
+            .status
+            .success()
+    );
+    let clean = run(dir.path(), &["owners", "check", "--json"]);
+    assert!(clean.status.success(), "{}", stdout(&clean));
+    assert_eq!(
+        json_stdout(&clean)["violations"]
+            .as_array()
+            .expect("violations")
+            .len(),
+        0
+    );
+
+    // A function that becomes public matches `pub *`.
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn api() -> u8 {\n    1\n}\npub fn hidden() -> u8 {\n    3\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(dir.path(), &["commit", "-m", "public"])
+            .status
+            .success()
+    );
+    let caught = run(dir.path(), &["owners", "check", "--json"]);
+    assert!(!caught.status.success());
+    let report = json_stdout(&caught);
+    let violations = report["violations"].as_array().expect("violations");
+    assert_eq!(violations.len(), 1, "{report}");
+    assert_eq!(violations[0]["symbol"], "hidden");
+}
+
+#[test]
+fn ownership_limit_bounds_the_list_and_says_so() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(
+        dir.path().join("OWNERS.toml"),
+        r#"[[rule]]
+name = "public-api"
+signature = "pub *"
+action = "review"
+owners = ["uid:0"]
+"#,
+    )
+    .expect("write");
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn one() -> u8 {\n    1\n}\npub fn two() -> u8 {\n    2\n}\npub fn three() -> u8 {\n    3\n}\n",
+    )
+    .expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "base"]).status.success());
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn one() -> u8 {\n    4\n}\npub fn two() -> u8 {\n    5\n}\npub fn three() -> u8 {\n    6\n}\n",
+    )
+    .expect("write");
+    assert!(
+        run(dir.path(), &["commit", "-m", "change"])
+            .status
+            .success()
+    );
+
+    let bounded = run(dir.path(), &["owners", "check", "--json", "--limit", "1"]);
+    let report = json_stdout(&bounded);
+    assert_eq!(
+        report["violations"].as_array().expect("violations").len(),
+        1,
+        "{report}"
+    );
+    assert_eq!(report["truncated"], true, "{report}");
+    assert_eq!(report["rules"], 1, "{report}");
+}
+
+#[test]
+fn ownership_first_match_wins_in_the_order_list_shows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    fs::write(dir.path().join("src/lib.rs"), "pub fn api() -> u8 { 1 }\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "base"]).status.success());
+
+    // Both rules match; the first one listed decides, so nothing is forbidden.
+    fs::write(
+        dir.path().join("OWNERS.toml"),
+        r#"[[rule]]
+name = "first"
+signature = "pub *"
+action = "review"
+owners = ["uid:0"]
+
+[[rule]]
+name = "second"
+signature = "pub *"
+action = "forbidden"
+"#,
+    )
+    .expect("write");
+    fs::write(dir.path().join("src/lib.rs"), "pub fn api() -> u8 { 2 }\n").expect("write");
+    assert!(
+        run(dir.path(), &["commit", "-m", "change"])
+            .status
+            .success()
+    );
+
+    let listed = stdout(&run(dir.path(), &["owners", "list"]));
+    let first = listed.find("first").expect("first rule");
+    let second = listed.find("second").expect("second rule");
+    assert!(
+        first < second,
+        "the list is the evaluation order:\n{listed}"
+    );
+
+    let check = run(dir.path(), &["owners", "check", "--json"]);
+    assert!(check.status.success(), "{}", stdout(&check));
+    let report = json_stdout(&check);
+    let violations = report["violations"].as_array().expect("violations");
+    assert_eq!(violations.len(), 1, "{report}");
+    assert_eq!(violations[0]["rule"], "first", "{report}");
+    assert_eq!(violations[0]["action"], "review", "{report}");
+}

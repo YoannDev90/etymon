@@ -481,7 +481,14 @@ pub fn who(path: &str, symbol: Option<&str>, rev: &str, json_output: bool) -> Re
     let commit = semantic::resolve(&repo, rev)?;
     let tree = semantic::tree_of(&repo, commit)?;
     let Some(rules) = load_tree(&repo, tree)? else {
-        bail!("no {FILE} in {rev}");
+        if json_output {
+            return json::emit(&json::value(
+                "owners who",
+                json!({"path": path, "symbol": symbol, "rules": [], "default": "auto"}),
+            ));
+        }
+        println!("no {FILE} in {rev}");
+        return Ok(());
     };
 
     let mut symbols: Vec<Symbol> = Vec::new();
