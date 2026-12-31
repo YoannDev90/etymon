@@ -119,7 +119,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check
+      - run: cargo deny --locked check
 
   docs:
     name: Documentation

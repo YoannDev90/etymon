@@ -23,7 +23,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check --locked
+      - run: cargo deny --locked check
       - name: Open an issue when the check fails
         if: failure()
         env:
@@ -38,7 +38,7 @@ jobs:
             exit 0
           fi
           gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$(cat <<EOF
-          \`cargo deny check --locked\` failed on \`main\` without a code change.
+          \`cargo deny --locked check\` failed on \`main\` without a code change.
 
           Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
@@ -47,7 +47,7 @@ jobs:
 
           \`\`\`sh
           cargo update -p <crate>            # or --precise <version>
-          cargo deny check
+          cargo deny --locked check
           \`\`\`
 
           If the advisory does not apply, add it to \`deny.toml\` with the reason,

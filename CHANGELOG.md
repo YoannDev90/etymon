@@ -8,6 +8,10 @@ header keeps its own major format version.
 
 ### Added
 
+- The dependency check ran `cargo deny check --locked`, which cargo-deny 0.22
+  rejects (`--locked` is a top-level flag), so the scheduled job had been red
+  since it moved. Both workflows now run `cargo deny --locked check`, and CI
+  passes the flag too, so a run can never update `Cargo.lock` silently (#66).
 - `docs/MIGRATION.md` is the adoption path: init beside `.git`, import, work,
   export back with `--pack`, verify with `git fsck --strict`, and roll back by
   removing `.etymon`. Every command on it was run against a scratch checkout
