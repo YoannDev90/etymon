@@ -134,13 +134,19 @@ pub fn evaluate(
 `paths` is the changed-path list, which is what lets a rule speak about a file
 the extractor finds no symbol in.
 
-- `etymon owners check` prints the answer and fails on a `forbidden` change. This
-  is implemented (`crates/etymon-cli/src/owners.rs`).
+- `etymon owners check` prints the answer and fails on a `forbidden` change.
 - `etymon commit` calls it before appending and refuses a `forbidden` violation,
   naming the rule and the symbol. `--no-verify` skips it, like the hooks.
 - `etymon integrate` and `integrate --all` call it before writing the merge and
   refuse `forbidden`, and refuse `review` unless `.etymon/ready` holds an
   approval for this commit by one of the rule's owners.
+
+All three live in `crates/etymon-cli/src/owners.rs`, and the merge gate runs on
+`base..theirs` — what the branch brings — before the fast-forward shortcut, so a
+fast-forward is judged too. `--force` stays about conflicts: it never overrides a
+rule. The policy is read from the result first and from what it replaces second,
+so a change that deletes `OWNERS.toml` is still judged by the file it deleted
+instead of leaving the policy behind by removing it.
 
 All three call the same function, so a bypassed commit-time check is not a
 bypassed policy: the integration gate is the one that counts, and the commit-time

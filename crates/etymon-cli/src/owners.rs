@@ -240,6 +240,105 @@ pub fn load_worktree(root: &Path) -> Result<Option<Rules>> {
     }
 }
 
+/// The violations the change `old`..`new` produces, judged by the policy the
+/// result carries.
+///
+/// The policy is read from `new` first, so a change that brings its own policy is
+/// judged by it; a change that removes `OWNERS.toml` falls back to the policy it
+/// removed, because deleting the policy is not a way to leave it.
+pub fn evaluate_trees(
+    repo: &Repo,
+    old: Option<Oid>,
+    new: Oid,
+    actor: &str,
+    approvers: &[String],
+) -> Result<Vec<Violation>> {
+    let rules = match load_tree(repo, new)? {
+        Some(rules) => Some(rules),
+        None => match old {
+            Some(old) => load_tree(repo, old)?,
+            None => None,
+        },
+    };
+    let Some(rules) = rules else {
+        return Ok(Vec::new());
+    };
+    let cache = semantic::cache_for(repo)?;
+    let changes = semantic::changes_between(repo, &cache, old, new)?;
+    let paths = semantic::changed_path_names(repo, old, new)?;
+    Ok(evaluate_approved(
+        &rules, &changes, &paths, actor, approvers,
+    ))
+}
+
+/// Refuses a change a `forbidden` rule names, after saying which.
+///
+/// `at` names the command in the message, so a reader knows which gate spoke.
+pub fn refuse_forbidden(violations: &[Violation], at: &str) -> Result<()> {
+    let forbidden: Vec<&Violation> = violations
+        .iter()
+        .filter(|one| one.action == Action::Forbidden)
+        .collect();
+    if forbidden.is_empty() {
+        return Ok(());
+    }
+    for one in &forbidden {
+        eprintln!("{}", describe(one));
+    }
+    bail!(
+        "{at} refused: {} change(s) are forbidden by {FILE}",
+        forbidden.len()
+    );
+}
+
+/// Refuses everything a rule did not let through, which is the merge gate.
+///
+/// A `review` violation that reaches here is an unapproved one: the caller passes
+/// the approvers it found, so what is left is what nobody cleared.
+pub fn refuse_all(violations: &[Violation], at: &str) -> Result<()> {
+    if violations.is_empty() {
+        return Ok(());
+    }
+    for one in violations {
+        eprintln!("{}", describe(one));
+    }
+    let forbidden = violations
+        .iter()
+        .filter(|one| one.action == Action::Forbidden)
+        .count();
+    if forbidden > 0 {
+        bail!(
+            "{at} refused: {forbidden} change(s) are forbidden by {FILE} and {} need an owner's approval",
+            violations.len() - forbidden
+        );
+    }
+    bail!(
+        "{at} refused: {} change(s) need an owner's approval; run `etymon approve <branch>` as one of the owners",
+        violations.len()
+    );
+}
+
+/// One violation as a line: `path: symbol: action: reason (rule)`.
+#[must_use]
+pub fn describe(one: &Violation) -> String {
+    match &one.symbol {
+        Some(symbol) => format!(
+            "{}: {symbol}: {}: {} ({})",
+            one.path,
+            one.action.as_str(),
+            one.reason,
+            one.rule
+        ),
+        None => format!(
+            "{}: {}: {} ({})",
+            one.path,
+            one.action.as_str(),
+            one.reason,
+            one.rule
+        ),
+    }
+}
+
 /// The first rule that matches a changed symbol.
 #[must_use]
 pub fn first_match<'a>(rules: &'a Rules, path: &str, symbol: &Symbol) -> Option<&'a Rule> {
@@ -258,12 +357,28 @@ pub fn evaluate(
     paths: &[String],
     actor: &str,
 ) -> Vec<Violation> {
+    evaluate_approved(rules, changes, paths, actor, &[actor.to_string()])
+}
+
+/// Every violation `changes` produces, with `approvers` trusted for `review`.
+///
+/// `check` approves for itself, so the approver list is the actor. A merge is
+/// different: the integrator is not the approver, and the approval is the one
+/// `.etymon/ready` recorded for this exact commit.
+#[must_use]
+pub fn evaluate_approved(
+    rules: &Rules,
+    changes: &[Change],
+    paths: &[String],
+    actor: &str,
+    approvers: &[String],
+) -> Vec<Violation> {
     let mut found = Vec::new();
     let mut covered = std::collections::BTreeSet::new();
     for change in changes {
         let (path, symbol) = change_parts(change);
         covered.insert(path.to_string());
-        if let Some(violation) = judge(rules, path, Some(symbol), actor) {
+        if let Some(violation) = judge(rules, path, Some(symbol), actor, approvers) {
             found.push(violation);
         }
     }
@@ -271,7 +386,7 @@ pub fn evaluate(
         if covered.contains(path) {
             continue;
         }
-        if let Some(violation) = judge(rules, path, None, actor) {
+        if let Some(violation) = judge(rules, path, None, actor, approvers) {
             found.push(violation);
         }
     }
@@ -279,7 +394,13 @@ pub fn evaluate(
 }
 
 /// The first rule that speaks about the subject, if its action is violated.
-fn judge(rules: &Rules, path: &str, symbol: Option<&Symbol>, actor: &str) -> Option<Violation> {
+fn judge(
+    rules: &Rules,
+    path: &str,
+    symbol: Option<&Symbol>,
+    actor: &str,
+    approvers: &[String],
+) -> Option<Violation> {
     let rule = match symbol {
         Some(symbol) => first_match(rules, path, symbol),
         None => rules.rules.iter().find(|rule| rule.matches_file(path)),
@@ -287,7 +408,11 @@ fn judge(rules: &Rules, path: &str, symbol: Option<&Symbol>, actor: &str) -> Opt
     if rule.action == Action::Auto {
         return None;
     }
-    if rule.action == Action::Review && trusted(&rule.owners, actor) {
+    if rule.action == Action::Review
+        && approvers
+            .iter()
+            .any(|approver| trusted(&rule.owners, approver))
+    {
         return None;
     }
     let what = symbol.map_or_else(|| path.to_string(), |symbol| symbol.name.clone());
@@ -448,22 +573,7 @@ pub fn check(
     }
 
     for one in &shown {
-        match &one.symbol {
-            Some(symbol) => println!(
-                "{}: {symbol}: {}: {} ({})",
-                one.path,
-                one.action.as_str(),
-                one.reason,
-                one.rule
-            ),
-            None => println!(
-                "{}: {}: {} ({})",
-                one.path,
-                one.action.as_str(),
-                one.reason,
-                one.rule
-            ),
-        }
+        println!("{}", describe(one));
     }
     if found.is_empty() {
         println!("no ownership violations");

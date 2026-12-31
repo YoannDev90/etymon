@@ -532,8 +532,12 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   refuses integration, not the object. `etymon owners list|check|who` is in
   `crates/etymon-cli/src/owners.rs`; `check` compares a revision with its first
   parent (or `--base`, or `--worktree`) through `semantic::changes_between` and
-  `semantic::changed_path_names`, and fails only on `forbidden`. The commit and
-  integration gates are still #92.
+  `semantic::changed_path_names`, and fails only on `forbidden`. `commit` calls
+  the same evaluator and refuses only `forbidden` (`--no-verify` skips it), and
+  `merge_into` — so `integrate` and `integrate --all` — refuses `forbidden` and
+  unapproved `review` on `base..theirs` before the fast-forward shortcut;
+  `--force` is about conflicts and never about policy. The approvers are the
+  `approved-by=` actors `.etymon/ready` recorded for that exact commit.
 - `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
   Git sidecar, objects, dictionaries, log, outbox) and `.etymon/submodules` as
   nested child repositories, with a BLAKE3 manifest;

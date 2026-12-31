@@ -204,6 +204,10 @@ fn commit_root(
     )?;
 
     let tree = fold(base_tree, &changes, repo.objects())?;
+    if verify {
+        let found = crate::owners::evaluate_trees(&repo, base_tree, tree, &actor(), &[])?;
+        crate::owners::refuse_forbidden(&found, "commit")?;
+    }
     let identity = identity_from_env()?;
     let base = match &old {
         Some(commit) => commit.parents.first().copied().unwrap_or(Oid::ZERO),
@@ -909,6 +913,16 @@ fn commit_workspace(
         verify,
     )?;
 
+    if verify {
+        let base = if parent == Oid::ZERO {
+            None
+        } else {
+            Some(tree_of(&repo, parent)?)
+        };
+        let found = crate::owners::evaluate_trees(&repo, base, tree, &actor(), &[])?;
+        crate::owners::refuse_forbidden(&found, "commit")?;
+    }
+
     let identity = identity_from_env()?;
     let parents: Vec<Oid> = if parent == Oid::ZERO {
         Vec::new()
@@ -1421,6 +1435,19 @@ fn merge_into(
     let base = merge_base(repo, ours, theirs)?
         .ok_or_else(|| anyhow!("{ours} and {theirs} share no history"))?;
 
+    // The policy gate runs before anything is written, on what the branch
+    // brings: `base..theirs`. A fast-forward introduces exactly that, so it is
+    // judged too, and `--force` stays about conflicts, never about policy.
+    let approvers = approvers_for(repo, theirs)?;
+    let found = crate::owners::evaluate_trees(
+        repo,
+        Some(tree_of(repo, base)?),
+        tree_of(repo, theirs)?,
+        &actor(),
+        &approvers,
+    )?;
+    crate::owners::refuse_all(&found, "integrate")?;
+
     if base == ours {
         append_ref(log, ref_name.to_string(), ours, theirs)?;
         if !quiet {
@@ -1512,6 +1539,22 @@ fn merge_into(
         println!("{commit_oid}");
     }
     Ok(commit_oid)
+}
+
+/// The actors `.etymon/ready` recorded as approving this exact commit.
+///
+/// The commit is what matters, not the branch: a branch that moved after it was
+/// approved carries a different commit, and that approval was about the old one.
+fn approvers_for(repo: &Repo, commit: Oid) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for entry in repo.read_ready()? {
+        if entry.commit == commit
+            && let Some(approver) = entry.approver
+        {
+            out.push(approver);
+        }
+    }
+    Ok(out)
 }
 
 fn append_ref(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {
