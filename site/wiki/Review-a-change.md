@@ -138,10 +138,12 @@ another try — and `integrate --all` marks it again if it stops again.
 The list lives in `.etymon/ready`, one line per entry:
 
 ```text
-<commit hex> <branch> [blocked]
+<commit hex> <branch> [blocked] approved-by=<actor>
 ```
 
-The commit is recorded, not only the name, because an approval is about a change.
+The commit is recorded, not only the name, because an approval is about a change,
+and the actor is recorded because an `OWNERS.toml` rule may only accept an
+approval from a listed owner.
 A branch that moves after it was marked is not approved any more: `integrate --all`
 says so, drops the entry, and waits for the change to be read again. A line that
 does not parse is skipped — the file is a note a reviewer left for themselves, and
@@ -150,7 +152,8 @@ one bad line should not cost the list.
 ## Queue
 
 Every branch holding commits `main` does not have, oldest first, with how many,
-and with what it shares with the others. The order is by what cannot wait: blocked
+and with what it shares with the others. A branch an `OWNERS.toml` rule would
+refuse carries `⚖ policy`, and the detail pane names the rules. The order is by what cannot wait: blocked
 first, then what was marked ready, then the rest. `Enter` opens the one under the
 cursor, and the queue stays one keypress away.
 
