@@ -500,6 +500,25 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   local metadata: never cloned, exported, backed up or fsck'd, and they are code
   running with the caller's permissions, not a boundary. `docs/HOOKS.md` is the
   reference.
+- `crates/etymon-plugin` is the WASM host: `Linker::new(&engine)` is never given a
+  host function, so a guest that imports anything is refused by name, and
+  `allow_start_fn(false)` means loading runs no code. `wasmi` needs `auto-dispatch`
+  and `deterministic`: without them the interpreter recurses per instruction and a
+  looping guest aborts the host with a stack overflow instead of running out of
+  fuel. ABI 1 is four exports (`memory`, `etymon_alloc(len) -> ptr`,
+  `etymon_manifest() -> (ptr << 32) | len`, `etymon_run(ptr, len) -> (ptr << 32) |
+  len`) over two JSON documents; the request carries `kind`, so a second kind is
+  another request shape and not another host. `etymon plugin list|check [PATH...]
+  [--plugin PATH] [--json]` runs the checkers in `.etymon/plugins/`; the walk reads
+  files instead of hashing them, so a check never writes to the object store, and
+  requests are batched to stay under `ETYMON_PLUGIN_BYTES`. A problem naming a file
+  the host did not send is a broken answer. Plugins are local metadata: never
+  cloned, exported, backed up, packed or fsck'd. `examples/plugins/no-unwrap.wat`
+  is a checker in the text format (the host accepts it) and the CLI tests run that
+  shipped text. `benches/plugin-overhead.sh` measures the boundary: 0.6 us empty,
+  2.1 us for 2.8 KiB, 29 us for 56 KiB, 0.3 ms to load. `docs/PLUGINS.md` holds the
+  runtime comparison against `wasmtime` (10 crates and 4.6 MB against 64 and
+  20.5 MB; the JIT is 5.9x faster on a tight loop and needs executable memory).
 - `etymon backup <dir>` copies the durable `.etymon` state (header, HEAD, ready,
   Git sidecar, objects, dictionaries, log, outbox) and `.etymon/submodules` as
   nested child repositories, with a BLAKE3 manifest;
