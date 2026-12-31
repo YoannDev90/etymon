@@ -89,6 +89,8 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 - [docs/AUDIT.md](docs/AUDIT.md) — signed audit checkpoints.
 - [docs/HOOKS.md](docs/HOOKS.md) — repository hooks: which ones run, and how to
   skip them.
+- [docs/PLUGINS.md](docs/PLUGINS.md) — check plugins as WebAssembly modules, the
+  ABI, and why the host links nothing.
 - [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) — decisions still to be made.
 - [docs/RELEASE.md](docs/RELEASE.md) — format-3 compatibility, migration and limits.
 
@@ -97,7 +99,8 @@ the checksum rules. A Debian package install is upgraded with `apt`, not with
 Early, and working: object store, atomic log, daemon and Raft cluster, workspaces,
 semantic diff and call graph across 31 tree-sitter grammars, affected-test
 selection, lineage, a portable derived-artifact index, signed audit checkpoints,
-a review screen, repository hooks, a self-hosted multi-repository HTTP server,
+a review screen, repository hooks, WebAssembly check plugins, a self-hosted
+multi-repository HTTP server,
 and a Git import/export bridge for loose and packed SHA-1 and SHA-256 objects,
 with incremental and resumable import and checked-out submodules as child
 repositories.

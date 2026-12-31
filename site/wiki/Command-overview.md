@@ -75,6 +75,7 @@ some commands implement it; those emit the versioned envelope described in
 | `api-diff` | Report how the public surface moved between two revisions |
 | `dead-code` | List the functions and methods nothing calls |
 | `names` | Print the symbol names of a revision, one per line |
+| `plugin` | List and run the repository's check plugins |
 | `origin` | Report the symbols whose bodies resemble the one named |
 | `impact` | List every symbol a change could reach |
 | `fsck` | Verify objects, refs and changes |
@@ -440,6 +441,22 @@ and owner, one line each, and never a body. Visibility is read from the
 declaration signature the extractor keeps; a language whose signatures carry no
 marker is reported `all-visible` instead of being guessed at. `--max-bytes` stops
 at a declaration boundary and appends `# truncated: N declarations omitted`.
+
+### `etymon plugin`
+
+```sh
+etymon plugin list
+etymon plugin check
+etymon plugin check src/ --json
+etymon plugin check --plugin extra.wasm
+```
+
+Lists or runs the WebAssembly checkers in `.etymon/plugins/`. A plugin is
+instantiated with an empty import set, so it has no clock, no randomness, no
+filesystem and no network; fuel, memory and request size are bounded. A problem
+prints as `path:line: severity code: message (plugin)` and an error fails the
+command. `docs/PLUGINS.md` is the reference, and the guide is
+[Check plugins](/guides/plugins/).
 
 ### `etymon dead-code`
 
