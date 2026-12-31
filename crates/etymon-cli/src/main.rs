@@ -18,6 +18,7 @@ mod hooks;
 mod ignore_cmd;
 mod ignore_templates;
 mod index;
+mod journal;
 mod json;
 mod lineage;
 mod mcp;
@@ -107,6 +108,21 @@ pub enum AuditAction {
         /// Public key file; repeatable for rotation. Defaults to .etymon/audit.pub.
         #[arg(long = "key")]
         key: Vec<PathBuf>,
+    },
+    /// Write the attribution journal as one JSON object per line.
+    Journal {
+        /// Keep only the changes to this symbol.
+        #[arg(long)]
+        symbol: Option<String>,
+        /// Keep only the entries one principal appended.
+        #[arg(long)]
+        actor: Option<String>,
+        /// Revision the symbol is read at; `HEAD` by default.
+        #[arg(long, default_value = "HEAD")]
+        rev: String,
+        /// Maximum number of commits to walk for `--symbol`; zero means no limit.
+        #[arg(long, default_value_t = 0)]
+        limit: usize,
     },
 }
 

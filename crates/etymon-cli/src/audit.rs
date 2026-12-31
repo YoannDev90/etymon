@@ -14,6 +14,12 @@ pub fn run(action: AuditAction, json_output: bool) -> Result<()> {
         AuditAction::Keygen { out } => keygen(out.as_deref(), json_output),
         AuditAction::Checkpoint { key } => checkpoint(key.as_deref(), json_output),
         AuditAction::Verify { key } => verify(&key, json_output),
+        AuditAction::Journal {
+            symbol,
+            actor,
+            rev,
+            limit,
+        } => crate::journal::run(symbol.as_deref(), actor.as_deref(), &rev, limit),
     }
 }
 

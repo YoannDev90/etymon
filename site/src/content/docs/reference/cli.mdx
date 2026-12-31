@@ -439,6 +439,19 @@ declaration signature the extractor keeps; a language whose signatures carry no
 marker is reported `all-visible` instead of being guessed at. `--max-bytes` stops
 at a declaration boundary and appends `# truncated: N declarations omitted`.
 
+### `etymon audit journal`
+
+```sh
+etymon audit journal --symbol parse --actor uid:1000
+etymon audit journal | jq -r 'select(.operation == "ref.updated") | .actor'
+```
+
+Writes one JSON object per line, so the stream is readable with `head` and
+`jq`. Without `--symbol` it is one line per log operation, with the principal
+that appended the entry. With `--symbol` it is one line per commit that changed
+the symbol, joined to the entry that moved the ref, so the line carries
+`actor`, `commit`, `change`, `path` and `name` together.
+
 ### `etymon api-diff`
 
 ```sh

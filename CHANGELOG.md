@@ -8,6 +8,9 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon audit journal` writes the attribution journal as JSONL: the log entry
+  that moved a ref joined to the symbol history, so `actor`, `commit` and
+  `change` sit on one line (#77).
 - `etymon api-diff OLD NEW` compares the public surface of two revisions, with
   `--check` as the CI gate: a body-only edit is not drift, a changed signature,
   a removed declaration and a new one are (#76).

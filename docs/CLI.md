@@ -145,6 +145,10 @@ HEAD tree.
   rather than guessed at. `--max-bytes` stops at a declaration boundary and
   appends `# truncated: N declarations omitted`, and JSON adds `truncated` and
   `omitted` beside a per-module flag.
+- `etymon audit journal [--symbol NAME] [--actor PRINCIPAL] [--rev REV] [--limit N]`
+  writes the attribution journal as JSONL: one object per log entry, or, with
+  `--symbol`, one object per commit that changed it, joined to the entry that
+  moved the ref and therefore carries the `actor`. `--actor` keeps one principal.
 - `etymon api-diff OLD NEW [--path PREFIX] [--check]` compares the public
   skeleton of two revisions: `+` added, `-` removed, `~` signature moved. A
   body-only edit is not drift. `--check` exits `1` when the surface moved, which

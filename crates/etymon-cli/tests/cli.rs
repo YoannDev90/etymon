@@ -1682,6 +1682,56 @@ fn task_close_refuses_a_dirty_workspace_without_force() {
 }
 
 #[test]
+fn audit_journal_attributes_a_symbol_to_its_entries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.rs"), b"pub fn one() -> usize {\n    1\n}\n").expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    fs::write(
+        root.join("a.rs"),
+        b"pub fn one() -> usize {\n    2\n}\n\npub fn two() -> usize {\n    2\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+
+    // Every line stands on its own, so `jq` and `head` work on the stream.
+    let text = stdout(&run(root, &["audit", "journal"]));
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON line"))
+        .collect();
+    assert!(
+        lines.iter().any(|line| line["operation"] == "ref.updated"),
+        "{text}"
+    );
+    assert!(lines.iter().all(|line| line["kind"] == "entry"), "{text}");
+    let actor = lines[0]["actor"].as_str().expect("actor").to_string();
+    assert!(!actor.is_empty());
+
+    let symbol = stdout(&run(root, &["audit", "journal", "--symbol", "one"]));
+    let lines: Vec<serde_json::Value> = symbol
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON line"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{symbol}");
+    assert_eq!(lines[0]["change"], "modified");
+    assert_eq!(lines[1]["change"], "added");
+    assert_eq!(lines[0]["symbol"], "one");
+    assert!(lines.iter().all(|line| line["actor"] == actor.as_str()));
+
+    // The actor filter keeps one principal, and an unknown one keeps nothing.
+    let mine = stdout(&run(root, &["audit", "journal", "--actor", &actor]));
+    // Two commits, three operations each: created, sealed, ref moved.
+    assert_eq!(mine.lines().count(), 6, "{mine}");
+    assert!(mine.lines().all(|line| {
+        serde_json::from_str::<serde_json::Value>(line).expect("a JSON line")["actor"]
+            == actor.as_str()
+    }));
+    assert!(stdout(&run(root, &["audit", "journal", "--actor", "nobody"])).is_empty());
+}
+
+#[test]
 fn api_diff_reports_only_the_public_surface() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

@@ -35,6 +35,21 @@ impl Step {
     pub(crate) fn commit(&self) -> Oid {
         self.commit
     }
+
+    /// Returns the kind of change, as the command line names it.
+    pub(crate) fn change(&self) -> &'static str {
+        self.change.as_str()
+    }
+
+    /// Returns the path the symbol lives at after this step.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns the symbol's name after this step.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl StepKind {
