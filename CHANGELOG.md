@@ -8,6 +8,8 @@ header keeps its own major format version.
 
 ### Added
 
+- The MCP server exposes `origin` and `dead-code` as tools, so an agent reaches the
+  same queries the CLI has (#87).
 - `map` and `outline` accept `--limit`, and `map` reports `truncated` and
   `total_nodes` instead of promising they are always false (#86).
 - `etymon dead-code` lists the functions and methods no resolved call edge reaches,

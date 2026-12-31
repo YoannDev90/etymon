@@ -297,6 +297,31 @@ fn arguments_of(name: &str, arguments: &Value) -> Result<Vec<String>, RpcError> 
                 argv.push("--noise".to_string());
             }
         }
+        "etymon_origin" => {
+            argv.push("origin".to_string());
+            argv.push(required(arguments, "symbol")?);
+            if let Some(rev) = text(arguments, "rev") {
+                argv.push(rev);
+            }
+            if let Some(threshold) = arguments.get("threshold").and_then(Value::as_f64) {
+                argv.push("--threshold".to_string());
+                argv.push(threshold.to_string());
+            }
+            if let Some(limit) = number(arguments, "limit") {
+                argv.push("--limit".to_string());
+                argv.push(limit.to_string());
+            }
+        }
+        "etymon_dead_code" => {
+            argv.push("dead-code".to_string());
+            if let Some(rev) = text(arguments, "rev") {
+                argv.push(rev);
+            }
+            if let Some(path) = checked(arguments, "path")? {
+                argv.push("--path".to_string());
+                argv.push(path);
+            }
+        }
         "etymon_doctor" => {
             argv.push("doctor".to_string());
             if flag(arguments, "deep") {
@@ -378,6 +403,7 @@ fn checked(arguments: &Value, key: &str) -> Result<Option<String>, RpcError> {
 fn tools() -> Vec<Value> {
     let string = |description: &str| json!({"type": "string", "description": description});
     let integer = |description: &str| json!({"type": "integer", "description": description});
+    let number = |description: &str| json!({"type": "number", "description": description});
     let boolean = |description: &str| json!({"type": "boolean", "description": description});
     vec![
         json!({
@@ -481,6 +507,31 @@ fn tools() -> Vec<Value> {
                     "noise": boolean("Also report layout, comment and order-only changes"),
                 },
                 "required": ["old", "new"],
+            },
+        }),
+        json!({
+            "name": "etymon_origin",
+            "description": "Find the symbols whose bodies resemble the one named, closest first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "symbol": string("Symbol name, bare or qualified"),
+                    "rev": string("Revision to read, HEAD by default"),
+                    "threshold": number("Minimum similarity between 0 and 1, 0.6 by default"),
+                    "limit": integer("Maximum number of matches to report"),
+                },
+                "required": ["symbol"],
+            },
+        }),
+        json!({
+            "name": "etymon_dead_code",
+            "description": "List the functions and methods no resolved call edge reaches.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rev": string("Revision to read, HEAD by default"),
+                    "path": string("Keep only paths under this prefix"),
+                },
             },
         }),
         json!({

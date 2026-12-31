@@ -152,6 +152,40 @@ fn initialize_lists_the_tools_and_answers_a_call() {
 }
 
 #[test]
+fn origin_and_dead_code_are_tools() {
+    let (_dir, root) = repository();
+    let mut server = Server::start(&root);
+
+    let listed = server.call(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+    let names = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("name").to_string())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"etymon_origin".to_string()), "{names:?}");
+    assert!(names.contains(&"etymon_dead_code".to_string()), "{names:?}");
+
+    let called = server.call(tool("etymon_origin", json!({"symbol": "tokenize"})));
+    assert_eq!(called["result"]["isError"], false, "{called}");
+    let text = called["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text content");
+    let answer: Value = serde_json::from_str(text).expect("the answer is JSON");
+    assert_eq!(answer["command"], "origin");
+    assert_eq!(answer["symbol"], "tokenize");
+
+    let called = server.call(tool("etymon_dead_code", json!({})));
+    assert_eq!(called["result"]["isError"], false, "{called}");
+    let text = called["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text content");
+    let answer: Value = serde_json::from_str(text).expect("the answer is JSON");
+    assert_eq!(answer["command"], "dead-code");
+    assert!(answer["candidates"].is_array(), "{answer}");
+}
+
+#[test]
 fn a_write_verb_and_an_escaping_path_are_refused() {
     let (_dir, root) = repository();
     let mut server = Server::start(&root);

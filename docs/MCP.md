@@ -58,6 +58,8 @@ the client closes stdin.
 | `etymon_affected_tests` | `old`, `new`, `breaking` | `affected-tests` |
 | `etymon_history` | `symbol`, `rev`, `path`, `limit` | `history` |
 | `etymon_semantic_diff` | `old`, `new`, `noise` | `semantic-diff` |
+| `etymon_origin` | `symbol`, `rev`, `threshold`, `limit` | `origin` |
+| `etymon_dead_code` | `rev`, `path` | `dead-code` |
 | `etymon_doctor` | `deep` | `doctor` |
 
 ## Errors
