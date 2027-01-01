@@ -16,6 +16,7 @@ enum LabelKind {
     Moved,
     Renamed,
     Shifted,
+    Split,
 }
 
 struct Label {
@@ -32,6 +33,44 @@ struct Case {
     new: Vec<(String, String)>,
     labels: &'static [Label],
 }
+
+const ROWS_WHOLE: &str = r#"pub fn handle(request: &Request, store: &mut Store) -> Response {
+    let parsed = request.body.split(',');
+    let mut rows = Vec::new();
+    for field in parsed {
+        let key = field.trim();
+        let value = key.to_uppercase();
+        rows.push((key.to_string(), value));
+    }
+    let mut counts = HashMap::new();
+    for (key, value) in &rows {
+        *counts.entry(key.len()).or_insert(0) += value.len();
+    }
+    store.write_all(&rows);
+    Response::rows(rows, counts)
+}
+"#;
+
+const ROWS_SPLIT: &str = r#"pub fn parse(request: &Request) -> Vec<(String, String)> {
+    let parsed = request.body.split(',');
+    let mut rows = Vec::new();
+    for field in parsed {
+        let key = field.trim();
+        let value = key.to_uppercase();
+        rows.push((key.to_string(), value));
+    }
+    rows
+}
+
+pub fn apply(rows: Vec<(String, String)>, store: &mut Store) -> Response {
+    let mut counts = HashMap::new();
+    for (key, value) in &rows {
+        *counts.entry(key.len()).or_insert(0) += value.len();
+    }
+    store.write_all(&rows);
+    Response::rows(rows, counts)
+}
+"#;
 
 const OLD_FRAME: &str = r#"//! Length-prefixed frames.
 //!
@@ -590,6 +629,27 @@ fn cases() -> Vec<Case> {
                 },
             ],
         ),
+        case(
+            "one function split in two",
+            &[("src/rows.rs", ROWS_WHOLE)],
+            &[("src/rows.rs", ROWS_SPLIT)],
+            &[
+                Label {
+                    old_path: "src/rows.rs",
+                    old_name: "handle",
+                    new_path: "src/rows.rs",
+                    new_name: "parse",
+                    kind: LabelKind::Split,
+                },
+                Label {
+                    old_path: "src/rows.rs",
+                    old_name: "handle",
+                    new_path: "src/rows.rs",
+                    new_name: "apply",
+                    kind: LabelKind::Split,
+                },
+            ],
+        ),
     ]
 }
 
@@ -651,10 +711,27 @@ fn predictions(changes: &[Change]) -> Vec<Prediction> {
                 new_name: symbol.name.clone(),
                 kind: LabelKind::Shifted,
             }),
+            // A split labels every part against the symbol that became them, so
+            // the corpus can say which halves belong together.
+            Change::Split {
+                from,
+                from_path,
+                into,
+                ..
+            } => {
+                for part in into {
+                    out.push(Prediction {
+                        old_path: from_path.clone(),
+                        old_name: from.name.clone(),
+                        new_path: part.path.clone(),
+                        new_name: part.symbol.name.clone(),
+                        kind: LabelKind::Split,
+                    });
+                }
+            }
             Change::Modified { .. }
             | Change::Added { .. }
             | Change::Removed { .. }
-            | Change::Split { .. }
             | Change::Joined { .. } => {}
         }
     }

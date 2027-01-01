@@ -5,7 +5,7 @@
 //! rename there is nothing left to line up. Comparing against the common ancestor
 //! symbol by symbol does see it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::compare::{Change, Symbols, compare};
 use crate::symbol::Symbol;
@@ -102,26 +102,29 @@ pub fn conflicts(base: &Symbols, ours: &Symbols, theirs: &Symbols) -> Vec<Confli
     let mut found: Vec<Conflict> = Vec::new();
     let mut seen: Vec<(String, String)> = Vec::new();
 
-    let theirs_by_base: HashMap<&(String, String), &Touch> = theirs
-        .iter()
-        .filter_map(|touch| touch.base.as_ref().map(|base| (base, touch)))
-        .collect();
-
+    // One change can answer for several touches: a split names one per part, and
+    // they all share the symbol it came from. Comparing the groups as groups is what
+    // keeps "we both split it the same way" apart from "we split it differently",
+    // instead of pairing every part on one side with every part on the other.
+    let mut ours_by_base: BTreeMap<&(String, String), Vec<&Touch>> = BTreeMap::new();
     for touch in &ours {
-        let Some(base) = touch.base.as_ref() else {
-            continue;
-        };
-        let Some(other) = theirs_by_base.get(base) else {
-            continue;
-        };
+        if let Some(base) = touch.base.as_ref() {
+            ours_by_base.entry(base).or_default().push(touch);
+        }
+    }
+    let mut theirs_by_base: BTreeMap<&(String, String), Vec<&Touch>> = BTreeMap::new();
+    for touch in &theirs {
+        if let Some(base) = touch.base.as_ref() {
+            theirs_by_base.entry(base).or_default().push(touch);
+        }
+    }
 
-        seen.push(base.clone());
-        found.push(Conflict {
-            symbol: touch.symbol.clone(),
-            ours: touch.detail.clone(),
-            theirs: other.detail.clone(),
-            verdict: touch.verdict_against(other),
-        });
+    for (base, ours_group) in &ours_by_base {
+        let Some(theirs_group) = theirs_by_base.get(base) else {
+            continue;
+        };
+        seen.push((*base).clone());
+        found.extend(pair(ours_group, theirs_group));
     }
 
     // Two branches can also land on the same identity without sharing a base symbol:
@@ -155,6 +158,91 @@ pub fn conflicts(base: &Symbols, ours: &Symbols, theirs: &Symbols) -> Vec<Confli
 
     found.sort_by(|left, right| (&left.symbol, &left.ours).cmp(&(&right.symbol, &right.ours)));
     found
+}
+
+/// Pairs the touches of one symbol, pairing what agrees first.
+///
+/// Identical touches are `Agreed`; touches that land on the same new name are
+/// compared as one; whatever is left on both sides is one `Structural` conflict
+/// that names every leftover, because "ours reshaped it into three parts, theirs
+/// into two" is one disagreement, not five.
+fn pair(ours: &[&Touch], theirs: &[&Touch]) -> Vec<Conflict> {
+    let mut used = vec![false; theirs.len()];
+    let mut left_ours: Vec<&Touch> = Vec::new();
+    let mut found: Vec<Conflict> = Vec::new();
+
+    for touch in ours {
+        match theirs
+            .iter()
+            .enumerate()
+            .position(|(index, other)| !used[index] && touch.same_as(other))
+        {
+            Some(index) => {
+                used[index] = true;
+                found.push(conflict(touch, theirs[index], Verdict::Agreed));
+            }
+            None => left_ours.push(touch),
+        }
+    }
+
+    let mut left_theirs: Vec<&Touch> = Vec::new();
+    for touch in left_ours {
+        match theirs.iter().enumerate().position(|(index, other)| {
+            !used[index] && touch.new.is_some() && touch.new == other.new
+        }) {
+            Some(index) => {
+                used[index] = true;
+                found.push(conflict(
+                    touch,
+                    theirs[index],
+                    touch.verdict_against(theirs[index]),
+                ));
+            }
+            None => left_theirs.push(touch),
+        }
+    }
+
+    if !left_theirs.is_empty() {
+        let rest: Vec<&Touch> = theirs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !used[*index])
+            .map(|(_, touch)| *touch)
+            .collect();
+        if !rest.is_empty() {
+            let first = left_theirs[0];
+            let verdict = if rest.len() == 1 {
+                first.verdict_against(rest[0])
+            } else {
+                Verdict::Structural
+            };
+            found.push(Conflict {
+                symbol: first.symbol.clone(),
+                ours: join(&left_theirs),
+                theirs: join(&rest),
+                verdict,
+            });
+        }
+    }
+
+    found
+}
+
+fn join(touches: &[&Touch]) -> String {
+    touches
+        .iter()
+        .map(|touch| touch.detail.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn conflict(ours: &Touch, theirs: &Touch, verdict: Verdict) -> Conflict {
+    Conflict {
+        symbol: ours.symbol.clone(),
+        ours: ours.detail.clone(),
+        theirs: theirs.detail.clone(),
+        verdict,
+    }
 }
 
 /// Everything one branch did, as a list of touches.

@@ -7993,3 +7993,118 @@ fn undo_actor_only_answers_for_a_principal_that_moved_a_ref() {
         String::from_utf8_lossy(&nobody.stderr)
     );
 }
+
+/// A function before and after it was split in two, with a test on each half.
+const WHOLE: &str = "\
+pub fn handle(request: &Request, store: &mut Store) -> Response {
+    let parsed = request.body.split(',');
+    let mut rows = Vec::new();
+    for field in parsed {
+        let key = field.trim();
+        let value = key.to_uppercase();
+        rows.push((key.to_string(), value));
+    }
+    let mut counts = HashMap::new();
+    for (key, value) in &rows {
+        *counts.entry(key.len()).or_insert(0) += value.len();
+    }
+    store.write_all(&rows);
+    Response::rows(rows, counts)
+}
+";
+
+const HALVES: &str = "\
+pub fn parse(request: &Request) -> Vec<(String, String)> {
+    let parsed = request.body.split(',');
+    let mut rows = Vec::new();
+    for field in parsed {
+        let key = field.trim();
+        let value = key.to_uppercase();
+        rows.push((key.to_string(), value));
+    }
+    rows
+}
+
+pub fn apply(rows: Vec<(String, String)>, store: &mut Store) -> Response {
+    let mut counts = HashMap::new();
+    for (key, value) in &rows {
+        *counts.entry(key.len()).or_insert(0) += value.len();
+    }
+    store.write_all(&rows);
+    Response::rows(rows, counts)
+}
+";
+
+#[test]
+fn a_split_is_one_change_in_semantic_diff_and_both_halves_reach_their_tests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::create_dir(root.join("src")).expect("mkdir");
+    fs::create_dir(root.join("tests")).expect("mkdir");
+    fs::write(root.join("src/handler.rs"), WHOLE).expect("write");
+    fs::write(
+        root.join("tests/handler.rs"),
+        b"use crate::handler::handle;\n\n#[test]\nfn checks() {\n    let _ = handle;\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "one"]).status.success());
+    let old = head_oid(root);
+
+    fs::write(root.join("src/handler.rs"), HALVES).expect("write");
+    fs::write(
+        root.join("tests/handler.rs"),
+        b"use crate::handler::{apply, parse};\n\n#[test]\nfn checks() {\n    let _ = (parse, apply);\n}\n",
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "two"]).status.success());
+    let new = head_oid(root);
+
+    let human = stdout(&run(root, &["semantic-diff", &old, &new]));
+    assert!(human.contains("split (2 parts)"), "{human}");
+    assert!(human.contains("parse"), "{human}");
+    assert!(human.contains("apply"), "{human}");
+    assert!(
+        !human.contains("added"),
+        "the parts are the split, not additions: {human}"
+    );
+
+    let report = json_stdout(&run(root, &["--json", "semantic-diff", &old, &new]));
+    let changes = report["changes"].as_array().expect("changes");
+    let split = changes
+        .iter()
+        .find(|change| change["kind"] == "split")
+        .unwrap_or_else(|| panic!("no split in {report}"));
+    assert_eq!(split["symbol"], "handle");
+    let parts: Vec<&str> = split["split_into"]
+        .as_array()
+        .expect("split_into")
+        .iter()
+        .map(|part| part["symbol"].as_str().expect("symbol"))
+        .collect();
+    assert!(
+        parts.contains(&"parse") && parts.contains(&"apply"),
+        "{split}"
+    );
+    assert!(
+        split["coverage"].as_f64().expect("coverage") >= 0.6,
+        "{split}"
+    );
+
+    // Both halves are new symbols, so the test that calls them is reached, and the
+    // test that called the whole function is reached through the symbol that left.
+    let reached = stdout(&run(root, &["affected-tests", &old, &new]));
+    assert!(reached.contains("tests/handler.rs"), "{reached}");
+
+    // Read the other way round, the same pair is a join.
+    let back = stdout(&run(root, &["semantic-diff", &new, &old]));
+    assert!(back.contains("joined (2 parts)"), "{back}");
+
+    // The lineage of either half reads back past the split instead of starting at it.
+    let history = stdout(&run(root, &["history", "parse"]));
+    assert!(history.contains("handle"), "{history}");
+    assert!(
+        history.contains(old.as_str()) || history.contains("split"),
+        "{history}"
+    );
+}

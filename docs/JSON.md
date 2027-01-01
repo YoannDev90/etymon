@@ -140,12 +140,27 @@ There is no separate `diff` command; `semantic-diff` is the diff surface.
  "truncated": false}
 ```
 
-`kind` is one of `moved`, `renamed`, `shifted`, `modified`, `added`, `removed`.
-A `moved` change has `from` and `to`; a `renamed` change has `path`, `from` and
-`to`; a `shifted` change has `from_path`, `from_name`, `to_path` and
-`similarity`. A `modified` or `shifted` change also has `signature_changed`,
-`from_signature` and `to_signature`; `signature_changed` is true when the
-declaration prefix moved.
+`kind` is one of `moved`, `renamed`, `shifted`, `modified`, `added`, `removed`,
+`split`, `joined`. A `moved` change has `from` and `to`; a `renamed` change has
+`path`, `from` and `to`; a `shifted` change has `from_path`, `from_name`,
+`to_path` and `similarity`. A `modified` or `shifted` change also has
+`signature_changed`, `from_signature` and `to_signature`; `signature_changed` is
+true when the declaration prefix moved.
+
+A `split` is one symbol that became several, filed under the symbol that went
+away; a `joined` is the reverse, filed under the symbol that is there now. Both
+carry `coverage`, the share of the original tokens the parts explain together, and
+a list of parts: `split_into` for a split, `joined_from` for a join. Each part
+names its `symbol`, `symbol_kind` and `path`.
+
+```json
+{"kind": "split", "symbol": "handle", "symbol_kind": "function",
+ "path": "src/rows.rs", "coverage": 0.94,
+ "split_into": [{"symbol": "parse", "symbol_kind": "function",
+                 "path": "src/rows.rs"},
+                {"symbol": "apply", "symbol_kind": "function",
+                 "path": "src/rows.rs"}]}
+```
 
 With `--noise`, the result also has a `noise` array:
 
@@ -196,8 +211,10 @@ true when the comparison read the working tree; `revision` is then `"worktree"`.
 ```
 
 `steps` is newest first and stops at the commit that added the symbol. `kind` is
-`added`, `modified`, `renamed` or `moved`; a shifted symbol is a `renamed` or
-`moved` step with `similarity`. `from_name` is set on a rename, `from_path` on a
+`added`, `modified`, `renamed`, `moved`, `split` or `joined`; a shifted symbol is
+a `renamed` or `moved` step with `similarity`. A `split` step says the symbol is
+one part of one that became several, and `from_name`/`from_path` name the symbol
+it came from, with `similarity` carrying the coverage. `from_name` is set on a rename, `from_path` on a
 move. `signature` says whether that step changed the declaration prefix. The
 `--limit` bounds the commits walked, not the steps returned.
 

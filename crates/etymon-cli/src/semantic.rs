@@ -538,6 +538,45 @@ fn is_breaking(change: &Change) -> bool {
     }
 }
 
+/// Every symbol the reverse walk starts from, and whether it is in the old graph.
+///
+/// One change usually starts one walk. A split starts one per part and one for the
+/// symbol that went away, so a test that calls either half is found, and so is a
+/// test that called the whole function before the split.
+fn change_targets(change: &Change) -> Vec<((String, String), bool)> {
+    match change {
+        Change::Split {
+            from,
+            from_path,
+            into,
+            ..
+        } => {
+            let mut targets = vec![((from_path.clone(), from.name.clone()), true)];
+            for part in into {
+                targets.push(((part.path.clone(), part.symbol.name.clone()), false));
+            }
+            targets
+        }
+        Change::Joined {
+            from,
+            into,
+            into_path,
+            ..
+        } => {
+            let mut targets: Vec<((String, String), bool)> = from
+                .iter()
+                .map(|part| ((part.path.clone(), part.symbol.name.clone()), true))
+                .collect();
+            targets.push(((into_path.clone(), into.name.clone()), false));
+            targets
+        }
+        other => {
+            let (symbol, path, _, _, removed) = change_target(other);
+            vec![((path, symbol.name.clone()), removed)]
+        }
+    }
+}
+
 fn change_target(change: &Change) -> (&Symbol, String, &'static str, Option<f32>, bool) {
     match change {
         Change::Moved { symbol, to, .. } => (symbol, to.clone(), "moved", None, false),
@@ -1343,8 +1382,9 @@ fn affected_trees(
 
     let mut selected: BTreeMap<(String, String), bool> = BTreeMap::new();
     for change in &considered {
-        let (symbol, path, _, _, removed) = change_target(change);
-        selected.insert((path, symbol.name.clone()), removed);
+        for (target, removed) in change_targets(change) {
+            selected.insert(target, removed);
+        }
     }
 
     let mut tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -2273,6 +2313,11 @@ pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// A similarity or coverage, as the per cent the report prints.
+fn percent(value: f32) -> u32 {
+    (value * 100.0).round() as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::{RevisionOp, split_revision};
@@ -2334,9 +2379,4 @@ mod tests {
         assert!(split_revision("~1").is_err());
         assert!(split_revision("HEAD~x").is_err());
     }
-}
-
-/// A similarity or coverage, as the per cent the report prints.
-fn percent(value: f32) -> u32 {
-    (value * 100.0).round() as u32
 }

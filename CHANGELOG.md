@@ -8,6 +8,12 @@ header keeps its own major format version.
 
 ### Added
 
+- One symbol becoming several is one change, not a removal plus two additions:
+  `semantic-diff` prints `split (2 parts)` and lists them, and `joined (N parts)`
+  the other way round. `--json` carries `split_into` / `joined_from` with the name,
+  kind and path of every part and the coverage. `history` on either half follows it
+  back past the split, `affected-tests` walks from every part, `conflicts` files one
+  touch per part, and the review screen shows the parts (#95).
 - `etymon undo` puts the refs back where the operation log says they were, as one
   new entry that names what it reverses (`op: undo sequences=...`): `--dry-run`,
   `--to <sequence>`, `--actor <principal>`, `--force` and `--json`. The refs move

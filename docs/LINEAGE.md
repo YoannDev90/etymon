@@ -28,9 +28,14 @@ Each block is the commit that changed the symbol, newest first. A commit that
 left the symbol alone is skipped without being printed. The walk stops at the
 commit that added the symbol, or at the root.
 
-The kinds are `added`, `modified`, `renamed` and `moved`; a move that also
-rewrote the body carries `(N% similar)`, and a step that changed the declaration
-prefix carries `(signature)`.
+The kinds are `added`, `modified`, `renamed`, `moved`, `split` and `joined`; a move
+that also rewrote the body carries `(N% similar)`, and a step that changed the
+declaration prefix carries `(signature)`.
+
+A `split` step says the symbol is one part of a symbol that became several, and
+names the symbol it came from, so following either half reads back past the split
+instead of stopping there. A `joined` step is the reverse. The percentage on either
+is the coverage: how much of the original the parts explain together.
 
 At a merge the walk follows the first parent that still has the symbol. When
 neither parent does, the merge introduced it, which is the honest answer for a

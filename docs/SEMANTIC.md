@@ -318,6 +318,41 @@ says `N breaking change(s)`.
 
 The JSON form is described in `docs/JSON.md`.
 
+## One symbol becoming several
+
+A split is the one shape the comparator cannot reach by pairing: `handle` becoming
+`parse` and `apply` is a removal plus two additions, because neither half is the
+whole function. `compare` runs one last pass over what no earlier pass could
+explain and reports `Change::Split`, and the reverse as `Change::Joined`, which is
+filed under the symbol that is there now.
+
+The measure is containment, not the Jaccard similarity used for a shift: two
+halves of a function hold twice as many tokens as the function did, and Jaccard
+punishes a bigger right-hand side, so the parts could never add up. Containment
+asks how much of the original the parts explain.
+
+The bar is deliberately higher than "above the threshold". When one part already
+explains most of the original — which is what a rename plus a rewrite looks like —
+the remaining parts have to explain at least half of what that part left over.
+Text that merely shares vocabulary does not, which is the negative case in
+`crates/etymon-semantic/tests/composition.rs`.
+
+Detection is a heuristic, and that is a decision rather than an omission. A stable
+identifier carried in the extract would be exact, but it would make the extract for
+one blob depend on another file's symbols, and per-blob purity is what the cache
+and every parallel pass rest on. A wrong split is worse than a missing one, so the
+detector only claims what the sketches add up to; the extract codec stays at 4.
+
+What follows a split: `semantic-diff` prints `split (2 parts)` and lists the parts;
+`history` on either part follows it back to the symbol it came from, so the lineage
+does not start again at the split; `affected-tests` walks the reverse graph from
+every part and from the symbol that went away; `conflicts` files one touch per part,
+so two branches that split the same function meet on the base symbol; and the review
+screen shows the parts and the coverage. The ownership evaluator judges every path a
+part lands in, not only the one the change is filed under.
+
+`benches/semantic-corpus.sh` prints the labelled corpus, which now has a split case.
+
 ## Renames that are not renames
 
 Fingerprints leave the name out, so that a renamed function keeps its fingerprint.

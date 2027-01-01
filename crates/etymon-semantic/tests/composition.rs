@@ -145,3 +145,71 @@ fn two_functions_that_became_one_are_one_change() {
     assert_eq!(into_path, "src/handler.rs");
     assert!(*coverage >= 0.6, "{coverage}");
 }
+
+#[test]
+fn a_rename_and_a_split_in_one_commit_still_read_as_one_change() {
+    // The half that kept most of the body was renamed in the same commit. Pairing
+    // that half on its own would report a rename plus a stray addition, and the
+    // split would never be seen; the parts have to explain more than the rename
+    // does. Names are not part of the sketch, so this is the harder version of the
+    // split case above, not a different one.
+    let renamed = AFTER.replace("fn apply(", "fn collect(");
+    let changes = compare(&symbols(BEFORE), &symbols(&renamed));
+    let split = changes
+        .iter()
+        .find(|change| matches!(change, Change::Split { .. }))
+        .unwrap_or_else(|| panic!("no split in {changes:#?}"));
+    let mut names = parts(split);
+    names.sort();
+    assert_eq!(names, vec!["collect".to_string(), "parse".to_string()]);
+    assert!(
+        !changes
+            .iter()
+            .any(|change| matches!(change, Change::Shifted { .. })),
+        "the split is the change, not a rename beside it: {changes:#?}"
+    );
+}
+
+#[test]
+fn two_branches_that_split_the_same_function_disagree() {
+    let theirs = "\
+fn parse(request: Request) -> Vec<(String, String)> {
+    let parsed = request.body.split(',');
+    let mut rows = Vec::new();
+    for field in parsed {
+        let key = field.trim();
+        let value = key.to_uppercase();
+        rows.push((key.to_string(), value));
+    }
+    rows
+}
+
+fn read(rows: Vec<(String, String)>, store: &mut Store) -> HashMap<usize, usize> {
+    let mut counts = HashMap::new();
+    for (key, value) in &rows {
+        *counts.entry(key.len()).or_insert(0) += value.len();
+    }
+    counts
+}
+";
+    let base = symbols(BEFORE);
+    let ours = symbols(AFTER);
+    let theirs = symbols(theirs);
+
+    let found = etymon_semantic::conflicts(&base, &ours, &theirs);
+    let handle = found
+        .iter()
+        .find(|conflict| conflict.symbol.ends_with("handle"))
+        .unwrap_or_else(|| panic!("no conflict on handle: {found:#?}"));
+    assert_eq!(handle.verdict, etymon_semantic::Verdict::Structural);
+    assert!(handle.ours.contains("split"), "{handle:#?}");
+
+    // The same split on both sides is agreement, not a conflict.
+    let agreed = etymon_semantic::conflicts(&base, &ours, &ours);
+    assert!(
+        agreed
+            .iter()
+            .all(|conflict| conflict.verdict == etymon_semantic::Verdict::Agreed),
+        "{agreed:#?}"
+    );
+}
