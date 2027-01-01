@@ -104,7 +104,7 @@ impl Readiness {
                 "These ship `queries/tags.scm` and link against `tree-sitter-language`, so adding one is a dependency, a `Language` value and a row in `docs/LANGUAGES.md`."
             }
             Self::Declarations => {
-                "No `queries/tags.scm` in the crate, so the extractor needs `Language` wrappers or fallbacks to know what a declaration is. The grammar still finds calls and imports inside whatever it is told to read; it is a day, not an hour."
+                "No `queries/tags.scm` in the crate and none in its repository either — every one of these was checked — so the query is written here, from `node-types.json`. WGSL took four lines; the work is finding the declaration nodes, not the syntax."
             }
             Self::LinkToCheck => {
                 "These do not declare `tree-sitter-language` in their manifest. Some still expose `LANGUAGE` and only pin an old tree-sitter for their own tests; others really pin 0.20 to 0.22, and then no amount of Cargo patching will make the types meet — that is a fork, or a wait."
@@ -113,7 +113,7 @@ impl Readiness {
                 "No declarations, so no symbols and no lineage. Registering one only buys a cache entry and a parse that fails on a malformed file; only the link matters."
             }
             Self::NoCrate => {
-                "The homepage lists these as bindings, and nobody has published a grammar. They would need a grammar written, not a dependency added."
+                "The homepage lists these as bindings, and nobody has published a grammar under any name, fork or repackaging. One of them is a dialect a grammar in this list already reads; the others would need a grammar written, not a dependency added."
             }
         }
     }

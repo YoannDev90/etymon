@@ -22,22 +22,30 @@ links = true
 
 [[grammar]]
 language = "Angular templates"
-crate = "tree-sitter-angular"
-version = "0.9.2"
+crate = "tree-sitter-angular-html"
+version = "1.2.1"
 licence = "MIT"
 extensions = ["html"]
+links = true
 note = "parses HTML, which is already registered"
 
 [[grammar]]
 language = "Apex"
-crate = "tree-sitter-apex"
-version = "1.0.0"
+crate = "tree-sitter-sfapex"
+version = "3.0.2"
 licence = "MIT"
 extensions = ["cls", "trigger"]
+tags = true
+links = true
+note = "Salesforce Apex, with SOQL in the same crate"
 
 [[grammar]]
 language = "Astro"
+crate = "tree-sitter-astro-next"
+version = "0.1.1"
+licence = "MIT or Apache-2.0"
 extensions = ["astro"]
+links = true
 
 [[grammar]]
 language = "Batch"
@@ -162,10 +170,11 @@ symbols = false
 
 [[grammar]]
 language = "Dockerfile"
-crate = "tree-sitter-dockerfile"
-version = "0.2.0"
+crate = "tree-sitter-containerfile"
+version = "0.9.2"
 licence = "MIT"
-extensions = ["Dockerfile"]
+extensions = ["Dockerfile", "Containerfile"]
+links = true
 note = "`Dockerfile` is a name, not an extension"
 
 [[grammar]]
@@ -262,6 +271,7 @@ links = true
 [[grammar]]
 language = "Guile"
 extensions = ["scm"]
+note = "the Scheme grammar reads it: `tree-sitter-scheme` is in this list"
 
 [[grammar]]
 language = "Handlebars"
@@ -309,17 +319,20 @@ extensions = ["janet"]
 
 [[grammar]]
 language = "Jinja"
-crate = "tree-sitter-jinja"
-version = "0.13.1"
-licence = "Apache-2.0"
-extensions = ["jinja", "j2"]
+crate = "tree-sitter-jinja-dialects"
+version = "0.1.1"
+licence = "MIT"
+extensions = ["jinja", "jinja2", "j2", "njk", "twig"]
+tags = true
+links = true
 
 [[grammar]]
 language = "JSON5"
-crate = "tree-sitter-json5"
-version = "0.1.0"
+crate = "tree-sitter-json5-orchard"
+version = "0.1.1"
 licence = "MIT"
 extensions = ["json5"]
+links = true
 symbols = false
 
 [[grammar]]
@@ -491,10 +504,12 @@ links = true
 
 [[grammar]]
 language = "SQL"
-crate = "tree-sitter-sql-bigquery"
-version = "0.8.0"
+crate = "tree-sitter-sequel"
+version = "0.3.13"
 licence = "MIT"
 extensions = ["sql"]
+links = true
+note = "generic SQL; `tree-sitter-mssql` and `tree-sitter-snowflake` ship tags but are one dialect each"
 
 [[grammar]]
 language = "Starlark"
@@ -507,11 +522,11 @@ note = "`BUILD` and `WORKSPACE` are names, not extensions"
 
 [[grammar]]
 language = "Svelte"
-crate = "tree-sitter-svelte"
-version = "0.10.2"
-licence = "MIT"
+crate = "tree-sitter-svelte-next"
+version = "0.1.1"
+licence = "MIT or Apache-2.0"
 extensions = ["svelte"]
-tags = true
+links = true
 
 [[grammar]]
 language = "SystemVerilog"
@@ -564,10 +579,11 @@ extensions = ["vim"]
 
 [[grammar]]
 language = "Vue"
-crate = "tree-sitter-vue"
-version = "0.0.3"
+crate = "tree-sitter-vue-next"
+version = "0.1.0"
 licence = "MIT"
 extensions = ["vue"]
+links = true
 
 [[grammar]]
 language = "XML"
