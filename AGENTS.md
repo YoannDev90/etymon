@@ -16,6 +16,9 @@ just as well and is what the last sessions used:
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
+# The workspace volume is 25 GiB and `target/` alone reaches 23 GiB, which makes
+# the final link fail with a bare "linking with cc failed". Build elsewhere:
+export CARGO_TARGET_DIR=/tmp/etymon-target
 git submodule update --init --recursive
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
