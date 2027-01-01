@@ -168,6 +168,9 @@ impl State {
                     crate::validate_policy(key, value)?;
                     self.policy.insert(key.clone(), value.clone());
                 }
+                // The move an undo makes is the `ref.updated` beside it; the
+                // operation itself changes no state.
+                Operation::Undo { .. } => {}
                 Operation::AuditCheckpoint {
                     sequence,
                     state: _attested,

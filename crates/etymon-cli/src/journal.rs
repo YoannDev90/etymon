@@ -104,6 +104,7 @@ fn operation_name(operation: &Operation) -> &'static str {
         Operation::ChangeSealed { .. } => "change.sealed",
         Operation::RefUpdated { .. } => "ref.updated",
         Operation::PolicySet { .. } => "policy.set",
+        Operation::Undo { .. } => "undo",
         Operation::AuditCheckpoint { .. } => "audit.checkpoint",
     }
 }
@@ -125,6 +126,7 @@ fn detail(operation: &Operation) -> serde_json::Value {
             "new": new.to_hex(),
         }),
         Operation::PolicySet { key, value } => json!({ "key": key, "value": value }),
+        Operation::Undo { sequences } => json!({ "sequences": sequences }),
         Operation::AuditCheckpoint {
             sequence, state, ..
         } => json!({

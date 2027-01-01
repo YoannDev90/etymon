@@ -107,9 +107,33 @@ fn operations_round_trip() {
             previous: Signature([0x22; 64]),
             signature: Signature([0x33; 64]),
         },
+        Operation::Undo {
+            sequences: vec![2, 5, 9],
+        },
     ] {
         let line = operation.encode();
         assert_eq!(Operation::parse(&line).expect("parse"), operation);
+    }
+}
+
+#[test]
+fn an_undo_names_the_entries_it_reverses_in_one_canonical_order() {
+    let operation = Operation::Undo {
+        sequences: vec![3, 7, 8],
+    };
+    assert_eq!(operation.encode(), "op: undo sequences=3,7,8");
+
+    // One logical value, one representation: the list is ascending, has no
+    // repeats and is never empty.
+    for line in [
+        "op: undo sequences=8,3",
+        "op: undo sequences=3,3",
+        "op: undo sequences=",
+        "op: undo sequences=3,,7",
+        "op: undo sequences=three",
+        "op: undo sequences=3 extra=1",
+    ] {
+        assert!(Operation::parse(line).is_err(), "{line} must not parse");
     }
 }
 

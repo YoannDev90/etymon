@@ -60,6 +60,15 @@ pub enum Operation {
         /// Policy value.
         value: String,
     },
+    /// An entry written to put refs back, naming what it reverses.
+    ///
+    /// The `ref.updated` operations beside it do the work; this one says why they
+    /// are there, so an undo is visible in the log instead of inferred from a move
+    /// that happens to go backwards.
+    Undo {
+        /// Sequences this entry reverses, ascending.
+        sequences: Vec<u64>,
+    },
     /// A signed checkpoint over the state before this entry.
     AuditCheckpoint {
         /// Sequence of the state the checkpoint attests.
@@ -81,6 +90,14 @@ impl Operation {
         match self {
             Operation::RefUpdated { name, .. } => validate_ref_name(name),
             Operation::PolicySet { key, value } => crate::validate_policy(key, value),
+            Operation::Undo { sequences } => {
+                if sequences.is_empty() || !strictly_ascending(sequences) {
+                    return Err(Error::MalformedOperation(format!(
+                        "op: undo sequences={sequences:?}"
+                    )));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -100,6 +117,10 @@ impl Operation {
             }
             Operation::PolicySet { key, value } => {
                 format!("op: policy.set key={key} value={value}")
+            }
+            Operation::Undo { sequences } => {
+                let joined: Vec<String> = sequences.iter().map(u64::to_string).collect();
+                format!("op: undo sequences={}", joined.join(","))
             }
             Operation::AuditCheckpoint {
                 sequence,
@@ -159,6 +180,19 @@ impl Operation {
                     value: values[1].to_string(),
                 })
             }
+            "undo" => {
+                let values = expect(&fields, &["sequences"], line)?;
+                let mut sequences = Vec::new();
+                for part in values[0].split(',') {
+                    let sequence = part
+                        .parse::<u64>()
+                        .map_err(|_| Error::MalformedOperation(line.to_string()))?;
+                    sequences.push(sequence);
+                }
+                let operation = Operation::Undo { sequences };
+                operation.validate()?;
+                Ok(operation)
+            }
             "audit.checkpoint" => {
                 let values = expect(
                     &fields,
@@ -184,6 +218,11 @@ impl Operation {
             other => Err(Error::UnknownOperation(other.to_string())),
         }
     }
+}
+
+/// Whether every element is greater than the one before it.
+fn strictly_ascending(values: &[u64]) -> bool {
+    values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 fn expect<'a>(fields: &[&'a str], keys: &[&str], line: &str) -> Result<Vec<&'a str>, Error> {

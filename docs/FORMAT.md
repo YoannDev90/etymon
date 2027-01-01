@@ -262,6 +262,18 @@ required, `=` separated, no quoting and no spaces inside a value.
 | `ref.updated`     | `name`, `old`, `new`          | compare-and-swap on a ref            |
 | `policy.set`      | `key`, `value`                | set a policy value                   |
 
+Two operations were added after version 1, both as new names, so an older reader
+refuses them rather than guessing:
+
+| operation          | fields        | meaning                                   |
+| ------------------ | ------------- | ----------------------------------------- |
+| `audit.checkpoint` | `sequence`, `state`, `key`, `previous`, `signature` | a signed checkpoint |
+| `undo`             | `sequences`   | the entry reverses entries `sequences`     |
+
+`sequences` is a comma-separated list of positive decimal sequence numbers, in
+strictly ascending order with no repeats. It changes no state: the `ref.updated`
+operations in the same entry do the work, and `undo` says why they are there.
+
 `base`, `old` and `new` use the all-zero oid to mean "absent". A `ref.updated`
 whose `old` does not match the current value is rejected: refs move by
 compare-and-swap, never by blind overwrite.
@@ -520,8 +532,9 @@ characters. The zero oid means the entry is the first of the log. A reader accep
 only the versions it knows and refuses the rest, never partially applying them.
 Operations are versioned by name: `op: change.created`, `op: change.sealed`,
 `op: ref.updated` and `op: policy.set` are the version 1 set. `op:
-audit.checkpoint` was added in 0.5.0; it is a new operation name, so the entry
-version stays 2 and a 0.4.x reader refuses it.
+audit.checkpoint` was added in 0.5.0 and `op: undo` after it; both are new
+operation names, so the entry version stays 2 and an older reader refuses an
+entry that carries them instead of dropping the operation.
 
 - `previous` is derived by the writer from the head of the log, exactly like
   `sequence`: a client never chooses it, and a value a client sends is replaced.
