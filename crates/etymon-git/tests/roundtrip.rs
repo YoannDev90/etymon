@@ -30,6 +30,32 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+fn git_with_bytes(dir: &std::path::Path, args: &[&str], input: &[u8]) -> String {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(input)
+        .expect("write git input");
+    let output = child.wait_with_output().expect("wait git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 fn git_with_input(dir: &std::path::Path, args: &[&str], input: &str) -> String {
     let mut child = Command::new("git")
         .arg("-C")
@@ -999,4 +1025,88 @@ fn a_gitlink_target_outside_the_child_refs_is_imported() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "commit");
+}
+
+#[test]
+fn a_long_linear_history_does_not_overflow_the_stack() {
+    // The import used to recurse once per parent; 30 000 commits is more depth
+    // than an 8 MiB stack holds, and far less than a real repository has.
+    let dir = tempdir().expect("tempdir");
+    init_git(dir.path());
+    let mut stream = String::new();
+    stream.push_str("blob\nmark :1\ndata 2\nx\n\n");
+    stream.push_str("reset refs/heads/main\n");
+    for number in 1..=30_000u32 {
+        let stamp = 1_600_000_000 + i64::from(number);
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{}\nauthor Etymon Test <etymon@example.test> {stamp} +0000\n\
+             committer Etymon Test <etymon@example.test> {stamp} +0000\n\
+             data 2\nc{}\n",
+            number + 1,
+            number % 10
+        ));
+        if number > 1 {
+            stream.push_str(&format!("from :{number}\n"));
+        }
+        if number == 1 {
+            stream.push_str("M 100644 :1 a.txt\n");
+        }
+        stream.push('\n');
+    }
+    git_with_input(dir.path(), &["fast-import", "--quiet"], &stream);
+
+    let target = tempdir().expect("tempdir");
+    let repo = Repo::init(target.path()).expect("init");
+    let report = import(&repo, dir.path()).expect("import a long history");
+    assert_eq!(report.commits, 30_000);
+    let log = Log::open(repo.log_dir()).expect("open log");
+    assert!(log.state().refs.contains_key("refs/heads/main"));
+}
+
+#[test]
+fn a_group_writable_tree_mode_is_read_as_a_regular_file() {
+    // git.git's early history carries 100664; git's own fsck warns and reads it
+    // as 100644, so refusing it would refuse the repository.
+    let dir = tempdir().expect("tempdir");
+    init_git(dir.path());
+    let blob = git_with_input(dir.path(), &["hash-object", "-w", "--stdin"], "x\n");
+    let mut tree = Vec::new();
+    tree.extend_from_slice(b"100664 a.txt\0");
+    tree.extend_from_slice(&hex_bytes(blob.trim()));
+    let tree_id = git_with_bytes(
+        dir.path(),
+        &["hash-object", "--literally", "-t", "tree", "-w", "--stdin"],
+        &tree,
+    );
+    let commit = git(dir.path(), &["commit-tree", tree_id.trim(), "-m", "one"]);
+    git(
+        dir.path(),
+        &["update-ref", "refs/heads/main", commit.trim()],
+    );
+
+    let target = tempdir().expect("tempdir");
+    let repo = Repo::init(target.path()).expect("init");
+    import(&repo, dir.path()).expect("import a 100664 tree");
+    let log = Log::open(repo.log_dir()).expect("open log");
+    let tip = *log
+        .state()
+        .refs
+        .get("refs/heads/main")
+        .expect("main was imported");
+    let commit = match repo.read_object(tip).expect("read commit") {
+        Object::Commit(commit) => commit,
+        other => panic!("expected a commit, got {other:?}"),
+    };
+    let tree = match repo.read_object(commit.tree).expect("read tree") {
+        Object::Tree(tree) => tree,
+        other => panic!("expected a tree, got {other:?}"),
+    };
+    assert_eq!(tree.entries()[0].mode, etymon_core::tree::EntryMode::File);
+}
+
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex"))
+        .collect()
 }

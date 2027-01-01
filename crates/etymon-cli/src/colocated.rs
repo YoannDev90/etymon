@@ -31,13 +31,7 @@ pub fn attach(root: &Path) -> Result<()> {
     }
     let repo = Repo::discover(root)?;
     import(&repo, root)?;
-
-    let git_head = etymon_git::git_head(root).context("read Git's HEAD")?;
-    if let GitHead::Branch(name) = &git_head {
-        Head::Symbolic(name.clone())
-            .write(&repo.head_path())
-            .context("write HEAD")?;
-    }
+    align_head(&repo, root)?;
     let colocated = Colocated {
         git_dir: PathBuf::from(".git"),
         mirrored: baselines(&repo, root)?,
@@ -50,6 +44,34 @@ pub fn attach(root: &Path) -> Result<()> {
         "attached {} to the Git repository beside it; `rm -rf .etymon` detaches it",
         repo.root().display()
     );
+    Ok(())
+}
+
+/// Points `HEAD` at the branch Git has checked out, when this repository has it
+/// and `HEAD` names a branch it does not. An import that left `HEAD` on `main`
+/// while the work is on `master` reads as an empty repository.
+pub fn align_head(repo: &Repo, root: &Path) -> Result<()> {
+    let GitHead::Branch(name) = etymon_git::git_head(root).context("read Git's HEAD")? else {
+        return Ok(());
+    };
+    let log = etymon_log::Log::open(repo.log_dir())?;
+    if !log.state().refs.contains_key(&name) {
+        return Ok(());
+    }
+    let current = Head::read_or_default(&repo.head_path())?;
+    if current.ref_name() == Some(name.as_str()) {
+        return Ok(());
+    }
+    let present = current
+        .ref_name()
+        .is_some_and(|current| log.state().refs.contains_key(current));
+    if present {
+        return Ok(());
+    }
+    Head::Symbolic(name.clone())
+        .write(&repo.head_path())
+        .context("write HEAD")?;
+    println!("HEAD now follows {name}, as Git has it");
     Ok(())
 }
 

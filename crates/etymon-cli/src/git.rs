@@ -34,6 +34,7 @@ pub fn run(action: GitAction, json_output: bool) -> Result<()> {
             };
             let report = etymon_git::import_through(&repo, &path, options, &mut append)
                 .with_context(|| format!("import {}", path.display()))?;
+            crate::colocated::align_head(&repo, &path)?;
             emit("git-import", &report, json_output)
         }
         GitAction::Mirror { branch } => crate::colocated::mirror(Path::new("."), branch.as_deref()),

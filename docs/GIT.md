@@ -160,9 +160,29 @@ identifier back with the repository's width and writes each child into
 created by Etymon itself has no raw Git identifier, so exporting it is refused
 rather than invented.
 
+A tree mode is read by its type and its execute bit, not by an exact string:
+git.git's early history carries `100664`, a regular file with the group-write bit
+set, which Git's own `fsck` warns about and its reader treats as `100644`. Such an
+entry is imported as a regular file, and the bit is gone on export, because the
+format has no place for it.
+
 An unsupported mode or ref is listed in the report and skipped. Objects already
 written before a later failure stay in the store as unreachable objects; `fsck`
 lists them and `gc` can remove them.
+
+The commit walk uses an explicit stack, not recursion: its depth is the length of
+the history, and a linear history of a few tens of thousands of commits overflows
+an 8 MiB stack. git.git's 83 404 commits import in about 21 s.
+
+A commit header whose value is not UTF-8 is refused, and a ref is skipped when its
+history contains one. git.git has exactly one such commit in 83 404 (`7eb93c8`,
+a Latin-1 author name), and it is enough to skip `refs/heads/master` entirely.
+Decoding it lossily would silently rewrite that commit on the way back out, so the
+choice belongs to the format and is an open issue, not a quiet conversion.
+
+After an import, `HEAD` is pointed at the branch Git has checked out when this
+repository has it and `HEAD` names a branch it does not: importing into a
+repository whose work is on `master` otherwise reads as an empty one.
 
 ## Export
 

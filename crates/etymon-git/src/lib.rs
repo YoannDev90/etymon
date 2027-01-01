@@ -10,7 +10,7 @@
 mod pack;
 mod packwrite;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
@@ -1316,11 +1316,7 @@ impl Importer<'_> {
                 let tree = self.import_tree(&object.payload)?;
                 self.repo.write_object(&Object::Tree(tree))?
             }
-            GitKind::Commit => {
-                self.report.commits += 1;
-                let commit = self.import_commit(&object.payload)?;
-                self.repo.write_object(&Object::Commit(commit))?
-            }
+            GitKind::Commit => return self.import_commit_object(git_oid, &object.payload),
             GitKind::Tag => {
                 self.report.tags += 1;
                 let tag = self.import_tag(&object.payload)?;
@@ -1383,25 +1379,74 @@ impl Importer<'_> {
                     .ok_or_else(|| Error::Malformed("tree entry is truncated".to_string()))?,
             )?;
             pos += hash_len;
-            let (mode, oid) = match mode {
-                "100644" => (EntryMode::File, self.import_object(target)?),
-                "100755" => (EntryMode::Executable, self.import_object(target)?),
-                "120000" => (EntryMode::Symlink, self.import_object(target)?),
-                "40000" | "040000" => (EntryMode::Tree, self.import_object(target)?),
-                "160000" => (EntryMode::Gitlink, gitlink_oid(target)),
-                other => {
-                    return Err(Error::Unsupported(format!(
-                        "Git tree mode {other} (entry {:?})",
-                        String::from_utf8_lossy(&name)
-                    )));
-                }
+            let (mode, oid) = match git_mode(mode).map_err(|error| {
+                Error::Unsupported(format!(
+                    "{error} (entry {:?})",
+                    String::from_utf8_lossy(&name)
+                ))
+            })? {
+                GitMode::File => (EntryMode::File, self.import_object(target)?),
+                GitMode::Executable => (EntryMode::Executable, self.import_object(target)?),
+                GitMode::Symlink => (EntryMode::Symlink, self.import_object(target)?),
+                GitMode::Tree => (EntryMode::Tree, self.import_object(target)?),
+                GitMode::Gitlink => (EntryMode::Gitlink, gitlink_oid(target)),
             };
             entries.push(TreeEntry::new(mode, name, oid)?);
         }
         Ok(Tree::new(entries)?)
     }
 
-    fn import_commit(&mut self, payload: &[u8]) -> Result<Commit, Error> {
+    /// Imports a commit and every parent it does not already have, deepest first.
+    ///
+    /// The parents are walked with an explicit stack: the depth of a commit chain
+    /// is the length of the history, and a recursive walk overflows on a real
+    /// repository (git.git, 83 000 commits, overflowed 8 MiB).
+    fn import_commit_object(&mut self, git_oid: GitOid, payload: &[u8]) -> Result<Oid, Error> {
+        enum Step {
+            Emit(GitOid, Vec<u8>),
+            Visit(GitOid, Vec<u8>),
+        }
+
+        let mut queued: HashSet<GitOid> = HashSet::new();
+        let mut work = vec![Step::Visit(git_oid, payload.to_vec())];
+        while let Some(step) = work.pop() {
+            match step {
+                Step::Emit(git_oid, payload) => {
+                    if self.objects.contains_key(&git_oid) {
+                        continue;
+                    }
+                    self.report.commits += 1;
+                    let commit = self.import_commit_fields(&payload)?;
+                    let oid = self.repo.write_object(&Object::Commit(commit))?;
+                    self.objects.insert(git_oid, oid);
+                }
+                Step::Visit(git_oid, payload) => {
+                    if self.objects.contains_key(&git_oid) || !queued.insert(git_oid) {
+                        continue;
+                    }
+                    work.push(Step::Emit(git_oid, payload.clone()));
+                    for parent in git_parents(&payload)? {
+                        if self.objects.contains_key(&parent) || queued.contains(&parent) {
+                            continue;
+                        }
+                        let object = self.read_object(parent)?;
+                        if object.kind != GitKind::Commit {
+                            return Err(Error::Malformed(format!(
+                                "parent {parent:?} is not a commit"
+                            )));
+                        }
+                        work.push(Step::Visit(parent, object.payload));
+                    }
+                }
+            }
+        }
+        self.objects
+            .get(&git_oid)
+            .copied()
+            .ok_or_else(|| Error::Malformed("commit was not imported".to_string()))
+    }
+
+    fn import_commit_fields(&mut self, payload: &[u8]) -> Result<Commit, Error> {
         let (headers, message) = parse_git_headers(payload)?;
         let mut tree = None;
         let mut parents = Vec::new();
@@ -1811,6 +1856,45 @@ fn push_git_header(out: &mut Vec<u8>, key: &str, value: &str) {
 }
 
 type GitHeaders = Vec<(String, String)>;
+
+/// What a Git tree mode means.
+enum GitMode {
+    File,
+    Executable,
+    Symlink,
+    Tree,
+    Gitlink,
+}
+
+/// Reads a tree mode by its type and its execute bit, not by an exact string.
+///
+/// Some ancient commits carry `100664`, a regular file with the group-write bit
+/// set: Git's own `fsck` warns about it and its reader treats it as `100644`, and
+/// git.git's history has one, so refusing it would refuse the repository.
+fn git_mode(text: &str) -> Result<GitMode, Error> {
+    let value = u32::from_str_radix(text, 8)
+        .map_err(|_| Error::Unsupported(format!("Git tree mode {text}")))?;
+    Ok(match value & 0o170000 {
+        0o100000 if value & 0o111 != 0 => GitMode::Executable,
+        0o100000 => GitMode::File,
+        0o120000 => GitMode::Symlink,
+        0o040000 => GitMode::Tree,
+        0o160000 => GitMode::Gitlink,
+        _ => return Err(Error::Unsupported(format!("Git tree mode {text}"))),
+    })
+}
+
+/// The parent ids of a Git commit payload, in order.
+fn git_parents(payload: &[u8]) -> Result<Vec<GitOid>, Error> {
+    let (headers, _) = parse_git_headers(payload)?;
+    let mut parents = Vec::new();
+    for (key, value) in headers {
+        if key == "parent" {
+            parents.push(GitOid::from_hex(&value)?);
+        }
+    }
+    Ok(parents)
+}
 
 fn parse_git_headers(payload: &[u8]) -> Result<(GitHeaders, Vec<u8>), Error> {
     let mut headers = Vec::new();

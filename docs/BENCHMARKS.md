@@ -1,7 +1,8 @@
 # Benchmarks
 
-Numbers, so that the claims can be checked. One machine, one shape at a time; this
-is not a comparison with Git, and it does not pretend to be one.
+Numbers, so that the claims can be checked. One machine, one shape at a time.
+Most of this page measures etymon against itself; the section *Against git and
+jj* is the exception, and it says exactly what it compared.
 
 ## Method
 
@@ -803,6 +804,70 @@ used 100 directories and a different cache state, so the two are not a clean
 ratio; the shape is linear in files read and hashed, and the per-file cost at
 this size is what to watch.
 
+## Against git and jj
+
+`benches/compare.sh` takes one real repository and measures the same operations in
+etymon, `git` and `jj`, on a copy each. Nothing here is a claim about the others'
+designs: it is what one machine, one afternoon and one shape say.
+
+Shape: `rust-lang/cargo` at 24 354 commits and 3 111 files at HEAD, cloned bare
+(85 MB), copied three times. Machine: 15 GiB RAM, overlayfs on a container disk,
+`git 2.47.3`, `jj 0.48.0`, etymon built `--release`. Each row is the median of
+five runs after one warm-up; the import rows are one run on a fresh copy, because
+they cannot be repeated on the same repository. `ETYMON_NO_DAEMON=1`, so the
+etymon numbers are the command and not a daemon's help. RSS is the kernel's peak
+for that process.
+
+| Operation | etymon | git | jj |
+|---|---|---|---|
+| Import the whole repository | 8.09 s, 141 MiB | 0.40 s, 35 MiB | 0.80 s, 101 MiB |
+| `status`, clean | 174 ms, 17 MiB | 37 ms, 11 MiB | 46 ms, 28 MiB |
+| `log`, whole history | 5 ms, 11 MiB | 199 ms, 26 MiB | 47 ms, 28 MiB |
+| `diff HEAD~1 HEAD` | 5 ms, 11 MiB | 3 ms, 11 MiB | 46 ms, 29 MiB |
+| Commit one changed file | 206 ms, 17 MiB | 17 ms, 11 MiB | 92 ms, 37 MiB |
+| `blame`/`annotate` one file | — | 99 ms, 53 MiB | 561 ms, 75 MiB |
+
+`etymon blame` is not in that table on purpose: it attributes *symbols* to the
+commit that introduced them, not lines to commits, so putting it beside `git
+blame` would compare two different questions.
+
+What etymon answers that the others do not, on the same shape: `semantic-diff
+HEAD~1 HEAD` 70 ms, `affected-tests HEAD~1 HEAD` 255 ms, `history <symbol>` 65 ms,
+`names` (3 500 symbols) 41 ms.
+
+Read the table for what it is:
+
+- **Import costs 20× git and 10× jj.** Etymon decodes every object, re-encodes it
+  canonically and writes it again; git's clone copies a pack it already has.
+- **`status` costs 4.7× git.** The scan stats every file and hashes what moved; the
+  index cache exists to keep that from being worse.
+- **A commit costs 12× git.** That is two fsyncs per object batch and the log
+  entry, which is the durability the format promises.
+- **`log` costs 1/40th of git's** because the log is a file that is replayed, not a
+  graph that is walked; git walks 24 354 commit objects, etymon reads one segment.
+- **Nothing here is a verdict on a repository of a million files.** The largest
+  measured shape stays 50 000 files, above.
+
+### What a bigger repository taught
+
+The same script on `git/git` (83 404 commits, 4 882 files, 330 MB) found three
+things that only a real history shows, and all three were fixed before this page
+was written:
+
+- **A stack overflow.** The import recursed once per parent, so a linear history
+  overflowed the 8 MiB stack at a few tens of thousands of commits. The walk is
+  now an explicit stack over the commit chain (`crates/etymon-git`), and the
+  import of git.git completes in 21 s at 418 MiB.
+- **A tree mode that is not canonical.** git.git's early history carries
+  `100664`, a regular file with the group-write bit set — Git's own `fsck` warns
+  about it and reads it as `100644`. The import now reads a mode by its type and
+  execute bit instead of matching a string.
+- **A non-UTF-8 author name.** One commit in 83 404 (`7eb93c8`) has a Latin-1
+  name, and the format's strings are UTF-8, so `refs/heads/master` of git.git is
+  still refused as a whole. That is a format decision and it is an open issue, not
+  a bug to paper over: decoding lossily would silently rewrite a Git commit on the
+  way back out.
+
 ## What is not measured
 
 - **Memory at scale.** Peak RSS is measured for `integrate`; `status` and a
@@ -811,3 +876,8 @@ this size is what to watch.
   where both sides change the same symbol, or many symbols, is not measured.
 - **Beyond 50 000.** 50 000 is the largest measured shape; 500 000 files and
   multi-repository histories are not.
+- **Colocated commits.** `benches/compare.sh` measures a plain repository. A
+  colocated one pays the mirror on top, which is a tree walk per commit and is
+  described in `docs/GIT.md` rather than measured here.
+- **A cold page cache.** Every run above follows a warm-up, so the numbers are
+  what a working repository feels like, not what a fresh boot does.

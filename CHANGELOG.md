@@ -22,6 +22,9 @@ header keeps its own major format version.
   parses with — the top-level page to stdout, or one page per command into a
   directory, nested ones named `etymon-git-import.1`. The Debian package installs
   them compressed (#104).
+- `benches/compare.sh` measures etymon, `git` and `jj` on one real repository —
+  import, status, log, diff, commit, peak RSS — and `docs/BENCHMARKS.md` records
+  the shape and the numbers for `rust-lang/cargo` (#103).
 - Symbol completion reaches zsh and fish, not only bash: `completion <shell>
   --symbols` appends a block that completes the first argument of `context`,
   `risk`, `history`, `origin`, `callers` and `impact` from `etymon names
@@ -214,6 +217,17 @@ header keeps its own major format version.
 
 ### Fixed
 
+- `etymon git import` no longer recurses once per parent: a linear history of a
+  few tens of thousands of commits overflowed the stack, which is every real
+  repository. The walk is an explicit stack now, and git.git's 83 404 commits
+  import in 21 s (#103).
+- A Git tree mode is read by type and execute bit, so `100664` — a regular file
+  with the group-write bit, present in git.git's early history and only warned
+  about by Git's own `fsck` — is imported as a regular file instead of refusing
+  the ref (#103).
+- `etymon git import` points `HEAD` at the branch Git has checked out when this
+  repository has it, so importing a `master` repository no longer reads as empty
+  (#103).
 - The Git database is metadata even when the daemon's watcher names it: a
   colocated commit used to be able to record `.git/objects`, `.git/index` and the
   reflogs as content, which then made `git reset` refuse the mirrored tree. The
