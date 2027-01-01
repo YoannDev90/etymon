@@ -1110,3 +1110,45 @@ fn hex_bytes(hex: &str) -> Vec<u8> {
         .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex"))
         .collect()
 }
+
+#[test]
+fn import_keeps_a_latin1_name_an_unnamed_header_and_an_empty_email() {
+    let source = tempdir().expect("source");
+    init_git(source.path());
+    write(source.path(), "file.txt", b"hello\n");
+    git(source.path(), &["add", "."]);
+    git(source.path(), &["commit", "-q", "-m", "base"]);
+    let tree = ref_value(source.path(), "HEAD^{tree}");
+    let parent = ref_value(source.path(), "HEAD");
+
+    // Three things git.git and cargo really contain: a name that is not UTF-8,
+    // a header key this format cannot name, and an identity with no email.
+    let mut raw = Vec::new();
+    raw.extend_from_slice(format!("tree {tree}\nparent {parent}\n").as_bytes());
+    raw.extend_from_slice(b"author David K\xe5gedal <davidk@example.test> 1700000000 +0000\n");
+    raw.extend_from_slice(b"committer Deploy from CI <> 1700000001 +0000\n");
+    raw.extend_from_slice(b"HG:extra Mercurial\n\nmessage\n");
+    let commit = git_with_bytes(
+        source.path(),
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        &raw,
+    )
+    .trim()
+    .to_string();
+    git(source.path(), &["update-ref", "refs/heads/main", &commit]);
+
+    let etymon_dir = tempdir().expect("etymon");
+    let repo = Repo::init(etymon_dir.path()).expect("init etymon");
+    let report = import(&repo, source.path()).expect("import");
+    assert!(report.skipped.is_empty(), "skipped: {:?}", report.skipped);
+
+    let destination = tempdir().expect("destination");
+    let destination = destination.path().join("git");
+    export(&repo, &destination).expect("export");
+    assert_eq!(
+        ref_value(source.path(), "refs/heads/main"),
+        ref_value(&destination, "refs/heads/main"),
+        "the commit must come back with the same id"
+    );
+    assert_eq!(object_set(source.path()), object_set(&destination));
+}

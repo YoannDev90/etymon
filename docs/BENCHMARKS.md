@@ -810,63 +810,76 @@ this size is what to watch.
 etymon, `git` and `jj`, on a copy each. Nothing here is a claim about the others'
 designs: it is what one machine, one afternoon and one shape say.
 
-Shape: `rust-lang/cargo` at 24 354 commits and 3 111 files at HEAD, cloned bare
-(85 MB), copied three times. Machine: 15 GiB RAM, overlayfs on a container disk,
-`git 2.47.3`, `jj 0.48.0`, etymon built `--release`. Each row is the median of
-five runs after one warm-up; the import rows are one run on a fresh copy, because
-they cannot be repeated on the same repository. `ETYMON_NO_DAEMON=1`, so the
-etymon numbers are the command and not a daemon's help. RSS is the kernel's peak
-for that process.
+Shape: `git/git` at 83 404 commits and 4 882 files at HEAD, a bare clone of 330 MB.
+Machine: 15 GiB RAM, 4 cores, overlayfs on a container disk, `git 2.47.3`,
+`jj 0.48.0`, etymon built `--release`. Each row is the median of four to six runs
+after one warm-up, on an otherwise quiet machine; the adoption rows are one run on
+a fresh copy, because they cannot be repeated on the same repository.
+`ETYMON_NO_DAEMON=1` for the etymon rows unless the row says otherwise.
 
 | Operation | etymon | git | jj |
 |---|---|---|---|
-| Import the whole repository | 8.09 s, 141 MiB | 0.40 s, 35 MiB | 0.80 s, 101 MiB |
-| `status`, clean | 174 ms, 17 MiB | 37 ms, 11 MiB | 46 ms, 28 MiB |
-| `log`, whole history | 5 ms, 11 MiB | 199 ms, 26 MiB | 47 ms, 28 MiB |
-| `diff HEAD~1 HEAD` | 5 ms, 11 MiB | 3 ms, 11 MiB | 46 ms, 29 MiB |
-| Commit one changed file | 206 ms, 17 MiB | 17 ms, 11 MiB | 92 ms, 37 MiB |
-| `blame`/`annotate` one file | — | 99 ms, 53 MiB | 561 ms, 75 MiB |
+| Adopt the repository | 110 s, 5.0 GB store | 1.33 s, 79 MiB | 2.83 s, 233 MiB |
+| `status`, clean | 237 ms, 14 MiB | 18 ms, 14 MiB | 40 ms, 233 MiB |
+| `status`, clean, index warm | 104 ms | — | — |
+| `log --oneline`, whole history | 2 016 ms, 107 MiB | 746 ms, 66 MiB | 40 ms, 233 MiB |
+| `diff HEAD~1 HEAD` | 10 ms | 3 ms | 40 ms |
 
-`etymon blame` is not in that table on purpose: it attributes *symbols* to the
-commit that introduced them, not lines to commits, so putting it beside `git
-blame` would compare two different questions.
+Read that table with its three traps:
 
-What etymon answers that the others do not, on the same shape: `semantic-diff
-HEAD~1 HEAD` 70 ms, `affected-tests HEAD~1 HEAD` 255 ms, `history <symbol>` 65 ms,
-`names` (3 500 symbols) 41 ms.
+- **"Adopt" is not the same work.** `git clone` copies a pack it already has. `jj`
+  copies nothing: it references Git's objects and keeps 9.4 MB of its own state.
+  Etymon decodes every object, re-encodes it canonically and writes it as its own
+  file. The like-for-like comparison for the write side is `git unpack-objects` on
+  the same pack, which takes **317 s** and produces 4.6 GB of loose objects, against
+  etymon's 110 s and 5.0 GB.
+- **The store is 15× the pack.** 330 MB of packed Git becomes 5.0 GB of objects,
+  because every version of every file is stored whole where Git keeps deltas. That
+  ratio, not the seconds, is what keeps a large repository out of reach: linux
+  (~5.5 GB pack) needs ~80 GB and gecko more, which is issue #106.
+- **`status` without an index hashes the whole worktree.** 237 ms is the cold path;
+  with an index built by a commit through the daemon it is 104 ms, and git's 18 ms is
+  a stat-only path over a warm index. The gap is the same shape: etymon has no
+  cheap stamp for a repository it has not committed into yet.
 
-Read the table for what it is:
+`etymon blame` is not in the table on purpose: it attributes *symbols* to the commit
+that introduced them, not lines to commits, so putting it beside `git blame` would
+compare two different questions.
 
-- **Import costs 20× git and 10× jj.** Etymon decodes every object, re-encodes it
-  canonically and writes it again; git's clone copies a pack it already has.
-- **`status` costs 4.7× git.** The scan stats every file and hashes what moved; the
-  index cache exists to keep that from being worse.
-- **A commit costs 12× git.** That is two fsyncs per object batch and the log
-  entry, which is the durability the format promises.
-- **`log` costs 1/40th of git's** because the log is a file that is replayed, not a
-  graph that is walked; git walks 24 354 commit objects, etymon reads one segment.
-- **Nothing here is a verdict on a repository of a million files.** The largest
-  measured shape stays 50 000 files, above.
+What etymon answers that the others do not, on the `rust-lang/cargo` shape (24 354
+commits, 3 111 files): `semantic-diff HEAD~1 HEAD` 70 ms, `affected-tests HEAD~1
+HEAD` 255 ms, `history <symbol>` 65 ms, `names` (3 500 symbols) 41 ms.
+
+### An earlier version of this table was wrong
+
+The first run of this comparison was taken on `rust-lang/cargo` before the import
+could read that repository: every branch was skipped on a header this format could
+not name, so the "etymon" column measured `status`, `log` and `diff` on a
+repository with no commits in it. That is why `log` appeared to cost 5 ms and
+`status` 174 ms. The numbers above are from a repository that imports completely,
+and `benches/compare.sh` now prints `note etymon import failed` and skips the etymon
+rows instead of measuring an empty store.
 
 ### What a bigger repository taught
 
-The same script on `git/git` (83 404 commits, 4 882 files, 330 MB) found three
-things that only a real history shows, and all three were fixed before this page
-was written:
+The same script on `git/git` found four things that only a real history shows, and
+all four are fixed:
 
 - **A stack overflow.** The import recursed once per parent, so a linear history
-  overflowed the 8 MiB stack at a few tens of thousands of commits. The walk is
-  now an explicit stack over the commit chain (`crates/etymon-git`), and the
-  import of git.git completes in 21 s at 418 MiB.
-- **A tree mode that is not canonical.** git.git's early history carries
-  `100664`, a regular file with the group-write bit set — Git's own `fsck` warns
-  about it and reads it as `100644`. The import now reads a mode by its type and
-  execute bit instead of matching a string.
-- **A non-UTF-8 author name.** One commit in 83 404 (`7eb93c8`) has a Latin-1
-  name, and the format's strings are UTF-8, so `refs/heads/master` of git.git is
-  still refused as a whole. That is a format decision and it is an open issue, not
-  a bug to paper over: decoding lossily would silently rewrite a Git commit on the
-  way back out.
+  overflowed the 8 MiB stack at a few tens of thousands of commits. The walk is now
+  an explicit stack over the commit chain (`crates/etymon-git`).
+- **A tree mode that is not canonical.** git.git's early history carries `100664`, a
+  regular file with the group-write bit set — Git's own `fsck` warns about it and
+  reads it as `100644`. The import now reads a mode by its type and execute bit
+  instead of matching a string.
+- **Metadata this format cannot name.** One commit in 83 404 has a Latin-1 author
+  name, and `rust-lang/cargo` has commits with an `HG:extra` header and an identity
+  with no email. Each used to refuse a whole branch. They are now carried — Latin-1
+  fields are decoded bijectively and marked in `extra`, an unnameable key is stored
+  hex-escaped, and an empty email is allowed — and export writes the original bytes
+  back, so those commits keep their Git ids.
+- **`HEAD` after an import** now follows the branch Git has checked out instead of
+  staying on `main`.
 
 ## What is not measured
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compares etymon with git and jj on one real repository.
 #
-#   benches/compare.sh [--runs N] [--source PATH_OR_URL] [--work DIR]
+#   benches/compare.sh [--runs N] [--source PATH_OR_URL] [--work DIR] [--light]
 #
 # `--source` is a Git repository or a URL; the default is a bare clone of
 # https://github.com/git/git. The script copies it once per tool, so no
@@ -11,17 +11,24 @@
 # Every tool is warmed up once and then measured `--runs` times; the median is
 # what the table in docs/BENCHMARKS.md reports. `ETYMON_NO_DAEMON=1` keeps the
 # etymon numbers about the command and not about a daemon.
+#
+# `--light` drops the measurements that only make sense on a repository with a
+# README and a symbol index (`blame`, `semantic-diff`, `affected-tests`,
+# `history`, `names`), and removes each import copy as soon as it is measured.
+# Use it for a repository too big to hold several copies of.
 set -euo pipefail
 
 runs=5
 source=https://github.com/git/git.git
 work=${TMPDIR:-/tmp}/etymon-compare
+light=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --runs) runs=$2; shift 2 ;;
         --source) source=$2; shift 2 ;;
         --work) work=$2; shift 2 ;;
-        *) echo "usage: $0 [--runs N] [--source PATH] [--work DIR]" >&2; exit 2 ;;
+        --light) light=1; shift ;;
+        *) echo "usage: $0 [--runs N] [--source PATH] [--work DIR] [--light]" >&2; exit 2 ;;
     esac
 done
 
@@ -70,6 +77,7 @@ series() {
         "$(printf '%s\n' "${times[@]}" | sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}')" "$rss"
 }
 
+etymon_ok=1
 mkdir -p "$work"
 if [ -d "$work/source.git" ]; then
     echo "reusing $work/source.git" >&2
@@ -97,31 +105,43 @@ printf 'tool\tmeasurement\tseconds\trss_kib\n'
     # The one-off cost of adopting the repository, on a fresh copy each.
     once git import "$work" git clone -q --no-hardlinks "$work/source.git" "$work/git-import"
     once jj import "$work/jj-import" jj git init --colocate
-    once etymon import "$work/etymon-import" env ETYMON_NO_DAEMON=1 "$etymon" git import .
+    if ! once etymon import "$work/etymon-import" env ETYMON_NO_DAEMON=1 "$etymon" git import .; then
+        printf 'note\tetymon import failed, etymon rows skipped\t0\t0\n'
+        etymon_ok=0
+    else
+        etymon_ok=1
+    fi
+    if [ "$light" -eq 1 ]; then
+        rm -rf "$work/git-import" "$work/jj-import"
+    fi
 
     series git status "$work/git" git status
     series jj status "$work/jj" jj status
-    series etymon status "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" status
+    [ "$etymon_ok" -eq 1 ] && series etymon status "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" status
 
     series git log "$work/git" git log --oneline
     series jj log "$work/jj" jj log --no-graph -T 'commit_id.short() ++ "\n"'
-    series etymon log "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" log --oneline
+    [ "$etymon_ok" -eq 1 ] && series etymon log "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" log --oneline
 
     series git diff "$work/git" git diff HEAD~1 HEAD
     series jj diff "$work/jj" jj diff -r @- --git
-    series etymon diff "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" diff HEAD~1 HEAD
+    [ "$etymon_ok" -eq 1 ] && series etymon diff "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" diff HEAD~1 HEAD
 
-    series git blame "$work/git" git blame README.md
-    series jj blame "$work/jj" jj file annotate README.md
+    if [ "$light" -eq 0 ]; then
+        series git blame "$work/git" git blame README.md
+        series jj blame "$work/jj" jj file annotate README.md
+    fi
 
     # A commit that changes one file.
     series git commit "$work/git" sh -c 'echo x >> README.md && git commit -qam x'
     series jj commit "$work/jj" sh -c 'echo x >> README.md && jj commit -m x'
-    series etymon commit "$work/etymon" sh -c 'echo x >> README.md && ETYMON_NO_DAEMON=1 '"$etymon"' commit -m x'
+    [ "$etymon_ok" -eq 1 ] && series etymon commit "$work/etymon" sh -c 'echo x >> README.md && ETYMON_NO_DAEMON=1 '"$etymon"' commit -m x'
 
-    # Only etymon answers these: they are the reason to put up with the rest.
-    series etymon semantic-diff "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" semantic-diff HEAD~1 HEAD
-    series etymon affected-tests "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" affected-tests HEAD~1 HEAD
-    series etymon history "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" history cmd_add
-    series etymon names "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" names
+    if [ "$light" -eq 0 ]; then
+        # Only etymon answers these: they are the reason to put up with the rest.
+        series etymon semantic-diff "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" semantic-diff HEAD~1 HEAD
+        series etymon affected-tests "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" affected-tests HEAD~1 HEAD
+        series etymon history "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" history cmd_add
+        series etymon names "$work/etymon" env ETYMON_NO_DAEMON=1 "$etymon" names
+    fi
 } | tee "$work/results.tsv"

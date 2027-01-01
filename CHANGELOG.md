@@ -8,6 +8,19 @@ header keeps its own major format version.
 
 ### Added
 
+- Git metadata the format cannot hold is now carried instead of refusing a whole
+  branch: a header value that is not UTF-8 is decoded as Latin-1 and marked in
+  `extra`, a header key outside the grammar (`HG:extra`) is stored hex-escaped as
+  `etymon-git-raw-header`, and an identity may have an empty email
+  (`Deploy from CI <>`). Export writes the original bytes back, so such a commit
+  keeps its Git object id. `git.git` now imports all 1 033 refs including
+  `master`, and `rust-lang/cargo` all 225 (#105).
+- The import writes objects in parallel batches instead of one at a time, and
+  keeps each pack file open instead of opening it per object: adopting `git.git`
+  (83 404 commits, 427 041 objects) went from 252 s to 110 s, against 317 s for
+  `git unpack-objects` on the same pack; the read path alone went from 20 s to
+  13 s on `rust-lang/cargo`.
+
 - Colocated mode: `etymon init --git` imports the Git repository beside the
   worktree and records the link in `.etymon/colocated`, so the repository can be
   tried on real work and left with `rm -rf .etymon` — Git is never rewritten. A

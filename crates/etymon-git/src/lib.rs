@@ -467,6 +467,8 @@ fn import_inner(
         packs,
         objects: HashMap::new(),
         report: Report::default(),
+        pending: Vec::new(),
+        pending_bytes: 0,
     };
     let mut imported_refs = BTreeMap::new();
     for (name, git_oid) in &refs {
@@ -531,6 +533,10 @@ fn import_inner(
             }
         }
     }
+
+    // The objects must be on disk before the log entry that names them, and the
+    // append syncs the filesystem.
+    importer.flush()?;
 
     let managed = imported_refs.keys().cloned().collect::<BTreeSet<_>>();
     write_git_sidecar(
@@ -1297,6 +1303,61 @@ struct Importer<'a> {
     packs: PackSet,
     objects: HashMap<GitOid, Oid>,
     report: Report,
+    pending: Vec<Object>,
+    pending_bytes: usize,
+}
+
+/// How much encoded object the import holds before it writes a batch.
+///
+/// One object per file is the store's shape, so the import is a few hundred
+/// thousand small writes; they are independent and content-addressed, so they go
+/// out in parallel batches instead of one at a time.
+const WRITE_BATCH_BYTES: usize = 64 * 1024 * 1024;
+
+impl Importer<'_> {
+    /// Queues an object and returns its id, which is known before it is written.
+    fn write(&mut self, object: Object) -> Result<Oid, Error> {
+        let oid = object.oid()?;
+        self.pending_bytes += object.encode_payload()?.len();
+        self.pending.push(object);
+        if self.pending_bytes >= WRITE_BATCH_BYTES {
+            self.flush()?;
+        }
+        Ok(oid)
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let batch = std::mem::take(&mut self.pending);
+        self.pending_bytes = 0;
+        let repo = self.repo;
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .clamp(1, 8);
+        let per_worker = batch.len().div_ceil(workers).max(1);
+        let failure = std::sync::Mutex::new(None);
+        std::thread::scope(|scope| {
+            for part in batch.chunks(per_worker) {
+                let failure = &failure;
+                scope.spawn(move || {
+                    for object in part {
+                        if let Err(error) = repo.write_object(object) {
+                            let mut slot = failure.lock().expect("write failure lock");
+                            slot.get_or_insert(error);
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        match failure.into_inner().expect("write failure lock") {
+            Some(error) => Err(Error::Repo(error)),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Importer<'_> {
@@ -1309,18 +1370,18 @@ impl Importer<'_> {
             GitKind::Blob => {
                 self.report.blobs += 1;
                 let payload = self.expand_lfs(object.payload)?;
-                self.repo.write_object(&Object::Blob(payload))?
+                self.write(Object::Blob(payload))?
             }
             GitKind::Tree => {
                 self.report.trees += 1;
                 let tree = self.import_tree(&object.payload)?;
-                self.repo.write_object(&Object::Tree(tree))?
+                self.write(Object::Tree(tree))?
             }
             GitKind::Commit => return self.import_commit_object(git_oid, &object.payload),
             GitKind::Tag => {
                 self.report.tags += 1;
                 let tag = self.import_tag(&object.payload)?;
-                self.repo.write_object(&Object::Tag(tag))?
+                self.write(Object::Tag(tag))?
             }
         };
         self.objects.insert(git_oid, oid);
@@ -1417,7 +1478,7 @@ impl Importer<'_> {
                     }
                     self.report.commits += 1;
                     let commit = self.import_commit_fields(&payload)?;
-                    let oid = self.repo.write_object(&Object::Commit(commit))?;
+                    let oid = self.write(Object::Commit(commit))?;
                     self.objects.insert(git_oid, oid);
                 }
                 Step::Visit(git_oid, payload) => {
@@ -1453,13 +1514,38 @@ impl Importer<'_> {
         let mut author = None;
         let mut committer = None;
         let mut extra = Vec::new();
-        for (key, value) in headers {
-            match key.as_str() {
-                "tree" => tree = Some(self.import_object(GitOid::from_hex(&value)?)?),
-                "parent" => parents.push(self.import_object(GitOid::from_hex(&value)?)?),
-                "author" => author = Some(Identity::parse(&value)?),
-                "committer" => committer = Some(Identity::parse(&value)?),
-                _ => extra.push((key, value)),
+        for header in headers {
+            match header.key.as_str() {
+                "tree" => tree = Some(self.import_object(GitOid::from_hex(&header.value)?)?),
+                "parent" => parents.push(self.import_object(GitOid::from_hex(&header.value)?)?),
+                "author" => {
+                    author = Some(Identity::parse(&header.value)?);
+                    if header.latin1 {
+                        extra.push((latin1_marker("author"), "1".to_string()));
+                    }
+                }
+                "committer" => {
+                    committer = Some(Identity::parse(&header.value)?);
+                    if header.latin1 {
+                        extra.push((latin1_marker("committer"), "1".to_string()));
+                    }
+                }
+                _ if !etymon_core::header::is_valid_header_key(&header.key) => {
+                    extra.push((
+                        RAW_HEADER.to_string(),
+                        format!(
+                            "{} {}",
+                            hex_encode(header.key.as_bytes()),
+                            hex_encode(&header.raw)
+                        ),
+                    ));
+                }
+                _ => {
+                    if header.latin1 {
+                        extra.push((latin1_marker(&header.key), "1".to_string()));
+                    }
+                    extra.push((header.key, header.value));
+                }
             }
         }
         Ok(Commit {
@@ -1480,13 +1566,33 @@ impl Importer<'_> {
         let mut name = None;
         let mut tagger = None;
         let mut extra = Vec::new();
-        for (key, value) in headers {
-            match key.as_str() {
-                "object" => object = Some(self.import_object(GitOid::from_hex(&value)?)?),
-                "type" => target_type = Some(ObjectType::from_name(&value)?),
-                "tag" => name = Some(value),
-                "tagger" => tagger = Some(Identity::parse(&value)?),
-                _ => extra.push((key, value)),
+        for header in headers {
+            match header.key.as_str() {
+                "object" => object = Some(self.import_object(GitOid::from_hex(&header.value)?)?),
+                "type" => target_type = Some(ObjectType::from_name(&header.value)?),
+                "tag" => name = Some(header.value),
+                "tagger" => {
+                    tagger = Some(Identity::parse(&header.value)?);
+                    if header.latin1 {
+                        extra.push((latin1_marker("tagger"), "1".to_string()));
+                    }
+                }
+                _ if !etymon_core::header::is_valid_header_key(&header.key) => {
+                    extra.push((
+                        RAW_HEADER.to_string(),
+                        format!(
+                            "{} {}",
+                            hex_encode(header.key.as_bytes()),
+                            hex_encode(&header.raw)
+                        ),
+                    ));
+                }
+                _ => {
+                    if header.latin1 {
+                        extra.push((latin1_marker(&header.key), "1".to_string()));
+                    }
+                    extra.push((header.key, header.value));
+                }
             }
         }
         Ok(Tag {
@@ -1788,11 +1894,9 @@ impl Exporter<'_> {
         for parent in parents {
             push_git_header(&mut out, "parent", &parent.to_hex());
         }
-        push_git_header(&mut out, "author", &commit.author.encode());
-        push_git_header(&mut out, "committer", &commit.committer.encode());
-        for (key, value) in &commit.extra {
-            push_git_header(&mut out, key, value);
-        }
+        push_identity(&mut out, "author", &commit.author, &commit.extra);
+        push_identity(&mut out, "committer", &commit.committer, &commit.extra);
+        push_extras(&mut out, &commit.extra)?;
         out.push(b'\n');
         out.extend_from_slice(&commit.message);
         Ok(out)
@@ -1805,15 +1909,58 @@ impl Exporter<'_> {
         push_git_header(&mut out, "type", tag.target_type.name());
         push_git_header(&mut out, "tag", &tag.name);
         if let Some(tagger) = &tag.tagger {
-            push_git_header(&mut out, "tagger", &tagger.encode());
+            push_identity(&mut out, "tagger", tagger, &tag.extra);
         }
-        for (key, value) in &tag.extra {
-            push_git_header(&mut out, key, value);
-        }
+        push_extras(&mut out, &tag.extra)?;
         out.push(b'\n');
         out.extend_from_slice(&tag.message);
         Ok(out)
     }
+}
+
+/// Writes an identity header, in the bytes it arrived as when it was not UTF-8.
+fn push_identity(out: &mut Vec<u8>, key: &str, identity: &Identity, extra: &[(String, String)]) {
+    if needs_latin1(extra, key) {
+        push_git_header_bytes(out, key, &latin1_encode(&identity.encode()));
+    } else {
+        push_git_header(out, key, &identity.encode());
+    }
+}
+
+/// Writes the extra headers, minus the Latin-1 markers, which are not Git headers.
+fn push_extras(out: &mut Vec<u8>, extra: &[(String, String)]) -> Result<(), Error> {
+    for (key, value) in extra {
+        if key.starts_with(LATIN1_PREFIX) {
+            continue;
+        }
+        if key == RAW_HEADER {
+            let (raw_key, raw_value) = value.split_once(' ').ok_or_else(|| {
+                Error::Malformed(format!("{RAW_HEADER} is not a hex pair: {value:?}"))
+            })?;
+            let raw_key = hex_decode(raw_key)
+                .ok_or_else(|| Error::Malformed(format!("{RAW_HEADER} key is not hex")))?;
+            let raw_value = hex_decode(raw_value)
+                .ok_or_else(|| Error::Malformed(format!("{RAW_HEADER} value is not hex")))?;
+            out.extend_from_slice(&raw_key);
+            out.push(b' ');
+            out.extend_from_slice(&raw_value);
+            out.push(b'\n');
+            continue;
+        }
+        if needs_latin1(extra, key) {
+            push_git_header_bytes(out, key, &latin1_encode(value));
+        } else {
+            push_git_header(out, key, value);
+        }
+    }
+    Ok(())
+}
+
+fn push_git_header_bytes(out: &mut Vec<u8>, key: &str, value: &[u8]) {
+    out.extend_from_slice(key.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(value);
+    out.push(b'\n');
 }
 
 fn git_tree_key(mode: EntryMode, name: &[u8]) -> Vec<u8> {
@@ -1855,7 +2002,66 @@ fn push_git_header(out: &mut Vec<u8>, key: &str, value: &str) {
     out.push(b'\n');
 }
 
-type GitHeaders = Vec<(String, String)>;
+/// One Git header, with the flag that says its value was not UTF-8.
+///
+/// Git stores header values as bytes; this format stores strings as UTF-8. A value
+/// that is not UTF-8 is decoded as Latin-1, which is a bijection between bytes and
+/// the first 256 code points, so `latin1_encode` gives the original bytes back. The
+/// flag is kept as an `extra` header so export can write those bytes again instead
+/// of a UTF-8 rendering of them.
+struct GitHeader {
+    key: String,
+    value: String,
+    latin1: bool,
+    raw: Vec<u8>,
+}
+
+type GitHeaders = Vec<GitHeader>;
+
+/// The `extra` header that marks a field as Latin-1, `<prefix><field>`.
+const LATIN1_PREFIX: &str = "etymon-git-latin1-";
+
+/// The `extra` header that carries a Git header whose key this format cannot name,
+/// as `<hex key> <hex value>`. One `extra` entry per such header, in order.
+const RAW_HEADER: &str = "etymon-git-raw-header";
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
+        .collect()
+}
+
+fn latin1_marker(field: &str) -> String {
+    format!("{LATIN1_PREFIX}{field}")
+}
+
+fn needs_latin1(extra: &[(String, String)], field: &str) -> bool {
+    extra
+        .iter()
+        .any(|(key, value)| key == &latin1_marker(field) && value == "1")
+}
+
+fn latin1_decode(bytes: &[u8]) -> String {
+    bytes.iter().map(|&byte| byte as char).collect()
+}
+
+fn latin1_encode(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|character| u8::try_from(u32::from(character)).unwrap_or(b'?'))
+        .collect()
+}
 
 /// What a Git tree mode means.
 enum GitMode {
@@ -1888,9 +2094,9 @@ fn git_mode(text: &str) -> Result<GitMode, Error> {
 fn git_parents(payload: &[u8]) -> Result<Vec<GitOid>, Error> {
     let (headers, _) = parse_git_headers(payload)?;
     let mut parents = Vec::new();
-    for (key, value) in headers {
-        if key == "parent" {
-            parents.push(GitOid::from_hex(&value)?);
+    for header in headers {
+        if header.key == "parent" {
+            parents.push(GitOid::from_hex(&header.value)?);
         }
     }
     Ok(parents)
@@ -1898,7 +2104,7 @@ fn git_parents(payload: &[u8]) -> Result<Vec<GitOid>, Error> {
 
 fn parse_git_headers(payload: &[u8]) -> Result<(GitHeaders, Vec<u8>), Error> {
     let mut headers = Vec::new();
-    let mut pending: Option<(String, String)> = None;
+    let mut pending: Option<GitHeader> = None;
     let mut pos = 0;
     while pos < payload.len() {
         let end = payload[pos..]
@@ -1915,15 +2121,21 @@ fn parse_git_headers(payload: &[u8]) -> Result<(GitHeaders, Vec<u8>), Error> {
             return Ok((headers, payload[pos..].to_vec()));
         }
         if let Some(rest) = line.strip_prefix(b" ") {
-            let Some((_, value)) = pending.as_mut() else {
+            let Some(header) = pending.as_mut() else {
                 return Err(Error::Malformed(
                     "continuation line before a header".to_string(),
                 ));
             };
-            let text = std::str::from_utf8(rest)
-                .map_err(|_| Error::Malformed("Git header is not UTF-8".to_string()))?;
-            value.push('\n');
-            value.push_str(text);
+            header.value.push('\n');
+            header.raw.push(b'\n');
+            header.raw.extend_from_slice(rest);
+            match std::str::from_utf8(rest) {
+                Ok(text) => header.value.push_str(text),
+                Err(_) => {
+                    header.value.push_str(&latin1_decode(rest));
+                    header.latin1 = true;
+                }
+            }
             continue;
         }
         if let Some(header) = pending.take() {
@@ -1935,14 +2147,22 @@ fn parse_git_headers(payload: &[u8]) -> Result<(GitHeaders, Vec<u8>), Error> {
             .ok_or_else(|| Error::Malformed("Git header has no value".to_string()))?;
         let key = std::str::from_utf8(&line[..space])
             .map_err(|_| Error::Malformed("Git header key is not UTF-8".to_string()))?;
-        let value = std::str::from_utf8(&line[space + 1..])
-            .map_err(|_| Error::Malformed("Git header value is not UTF-8".to_string()))?;
+        let raw = &line[space + 1..];
+        let (value, latin1) = match std::str::from_utf8(raw) {
+            Ok(text) => (text.to_string(), false),
+            Err(_) => (latin1_decode(raw), true),
+        };
         if key.is_empty() || value.is_empty() {
             return Err(Error::Malformed(
                 "Git header has an empty key or value".to_string(),
             ));
         }
-        pending = Some((key.to_string(), value.to_string()));
+        pending = Some(GitHeader {
+            key: key.to_string(),
+            value,
+            latin1,
+            raw: raw.to_vec(),
+        });
     }
     Err(Error::Malformed(
         "Git header block has no blank line".to_string(),

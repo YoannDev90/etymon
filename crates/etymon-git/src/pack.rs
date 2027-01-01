@@ -28,6 +28,9 @@ pub(crate) struct PackSet {
 
 struct PackFile {
     path: PathBuf,
+    /// Kept open: a real repository has one pack and hundreds of thousands of
+    /// objects in it, and an open per object costs more than the read.
+    handle: Option<File>,
 }
 
 #[derive(Clone, Copy)]
@@ -69,7 +72,10 @@ impl PackSet {
             let pack_path = path.with_extension("pack");
             validate_pack(&pack_path, entries.len(), &checksum, hash)?;
             let pack = set.packs.len();
-            set.packs.push(PackFile { path: pack_path });
+            set.packs.push(PackFile {
+                path: pack_path,
+                handle: None,
+            });
             for (oid, offset) in entries {
                 set.locations.insert(oid, Location { pack, offset });
             }
@@ -110,12 +116,20 @@ impl PackSet {
         }
 
         let path = self.packs[pack].path.clone();
-        let mut file = File::open(&path)?;
+        let file = match self.packs[pack].handle.take() {
+            Some(file) => file,
+            None => File::open(&path)?,
+        };
+        let mut file = file;
         file.seek(SeekFrom::Start(offset))?;
         let (entry_kind, size, base) = read_entry_header(&mut file, offset, self.hash.byte_len())?;
         let mut decoder = ZlibDecoder::new(file);
         let mut data = Vec::new();
-        decoder.read_to_end(&mut data)?;
+        let inflated = decoder.read_to_end(&mut data);
+        // The handle goes back before anything else touches the pack, including
+        // the delta recursion below.
+        self.packs[pack].handle = Some(decoder.into_inner());
+        inflated?;
         if data.len() as u64 != size {
             return Err(Error::Malformed(format!(
                 "packed object at {} offset {offset} declares {size} bytes but carries {}",

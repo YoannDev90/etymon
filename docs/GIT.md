@@ -172,13 +172,18 @@ lists them and `gc` can remove them.
 
 The commit walk uses an explicit stack, not recursion: its depth is the length of
 the history, and a linear history of a few tens of thousands of commits overflows
-an 8 MiB stack. git.git's 83 404 commits import in about 21 s.
+an 8 MiB stack.
 
-A commit header whose value is not UTF-8 is refused, and a ref is skipped when its
-history contains one. git.git has exactly one such commit in 83 404 (`7eb93c8`,
-a Latin-1 author name), and it is enough to skip `refs/heads/master` entirely.
-Decoding it lossily would silently rewrite that commit on the way back out, so the
-choice belongs to the format and is an open issue, not a quiet conversion.
+Two kinds of Git header have no place in this format, and neither is a reason to
+lose a branch. A header *value* that is not UTF-8 is decoded as Latin-1, which maps
+bytes to the first 256 code points one for one, and the field is marked in `extra`
+with `etymon-git-latin1-<field>: 1`; export writes those bytes back rather than a
+UTF-8 rendering of them. A header *key* this format cannot name (Git allows
+`HG:extra` from a Mercurial bridge; this format allows lowercase, digits and `-`)
+is kept as `etymon-git-raw-header: <hex key> <hex value>`, one entry per header, in
+order. Both markers are bridge metadata: they are not written to Git, and they are
+the reason a commit whose author is `David K\xe5gedal` comes back with the same
+object id it arrived with.
 
 After an import, `HEAD` is pointed at the branch Git has checked out when this
 repository has it and `HEAD` names a branch it does not: importing into a
