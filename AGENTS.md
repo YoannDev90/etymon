@@ -399,14 +399,17 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   cache rests on. `conflicts` groups touches by the symbol they came from and pairs
   inside the group, so two branches that split a function the same way are `Agreed`
   and two that split it differently are one `Structural`.
-- `docs/GRAMMARS.md` is the register of grammars that are **not** compiled in: 74
+- `docs/GRAMMARS.md` is the register of grammars that are **not** compiled in: 73
   languages with the crate, version, licence, `queries/tags.scm` and the
-  `tree-sitter-language` link, plus the six steps that add one. 14 of them could be
-  added as they stand; the page groups them by what it takes (addable, declarations
-  to write, link to check, data, no crate), because that is the reader's first
-  question. `crates/etymon-semantic/tests/register.rs` reads the list and fails when a
-  crate it names is already in `etymon-semantic/Cargo.toml`, and when the prose count
-  disagrees with `LANGUAGES.len()`.
+  `tree-sitter-language` link, plus the six steps that add one. The facts live in
+  `docs/grammars.toml` and the page is rendered from it
+  (`ETYMON_WRITE_DOCS=1 cargo test -p etymon-semantic --test register`); the group is
+  derived from the flags, never written. 16 could be added as they stand. The tests
+  fail when the page drifts from the file, when a crate the file names is already in
+  `etymon-semantic/Cargo.toml`, and when the count disagrees with `LANGUAGES.len()`.
+  Nine entries were replaced by a maintained grammar that does link 0.25 (Apex, Jinja,
+  Angular templates, Astro, Dockerfile, JSON5, SQL, Svelte, Vue); none of the 36
+  "declarations by hand" grammars has a `tags.scm` in its repository either.
 - `semantic-diff --noise` reports changed files whose only difference is layout,
   comments or top-level declaration order. `etymon-semantic::noise` hashes leaf
   tokens with and without comments; reordering compares top-level symbol
