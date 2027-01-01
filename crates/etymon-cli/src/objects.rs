@@ -732,6 +732,14 @@ fn bundle_repo(
                     if base.as_ref().is_none_or(|(oid, _)| oid != base_oid) {
                         let (base_kind, base_payload) = repo.objects().read_raw(*base_oid)?;
                         debug_assert_eq!(base_kind, kind);
+                        // A blob stored as a chunk manifest can only be
+                        // assembled at the top of a read, so it cannot be a
+                        // base: the reader would ask for it one link down and
+                        // refuse. The plan drops such a base too.
+                        if base_payload.len() >= etymon_odb::CHUNK_THRESHOLD {
+                            base = None;
+                            continue;
+                        }
                         base = Some((
                             *base_oid,
                             std::sync::Arc::new(etymon_odb::DeltaBase::new(base_payload)),

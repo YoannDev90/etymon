@@ -898,6 +898,36 @@ mediocre delta taken early spends the depth budget of an object that a later
 version would have used better, and it stops being a base. Narrow and strict
 wins.
 
+### Chunking the code instead of delta-ing it
+
+The obvious rival to deltas is content-defined chunking: cut every file into
+pieces at content boundaries, store each piece once, and a version that changes
+one paragraph shares every other piece. The store already does this, but only
+above 1 MiB and with a 256 KiB average chunk, so no source file is ever cut.
+
+Measured on a fresh `rust-lang/cargo` import with the threshold at 8 KiB and
+chunks between 1 KiB and 4 KiB (the import wrote 299 MB, then the rewrite):
+
+| | deltas | chunks of code |
+|---|---|---|
+| Store | **195 MB** | 245 MB |
+| Objects | 202 118 | 323 379 |
+| Rewrite | 89 s | 73 s |
+| `diff HEAD~1 HEAD` | 0.153 s | 0.167 s |
+
+Chunking loses, and the reason is structural: FastCDC only shares a region that
+is *identical*, while a delta records an insertion and keeps everything after it.
+Source edits are insertions, so a 4 KiB chunk that contains one changed line is
+stored whole again, and each chunk is compressed on its own, with none of the
+context the neighbouring lines would have given it. The 60 % more objects also
+make the index and the reads heavier.
+
+The experiment found a latent bug in the delta path: a blob stored as a chunk
+manifest cannot be a delta base, because the reader assembles a manifest only at
+the top of a read and refuses one link down. The writer now refuses such a base,
+both when planning and when it loads one. `git.git` has files above 1 MiB, so
+this was reachable before any chunk parameter changed.
+
 ### Bundles: the same rows on one file per store
 
 `repack --bundle` moves the store from one file per object to a handful of files,
