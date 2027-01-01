@@ -35,6 +35,16 @@ line.
   the semantic plumbing the CLI owned (extract a tree, module paths,
   `changes_between`) and the policy, now one implementation for the review queue,
   the CLI gate, `integrate` and the daemon.
+- [#100](https://github.com/YoannDev90/etymon/issues/100) — the register of the
+  grammars that are not compiled in. The facts live in `docs/grammars.toml` and the
+  page is rendered from it, so a count cannot drift from what it counts; three tests
+  hold it together. The same sweep replaced nine entries with a maintained grammar
+  that does link tree-sitter 0.25, and checked every "declarations by hand" entry
+  for a `tags.scm` upstream — none has one.
+- [#101](https://github.com/YoannDev90/etymon/issues/101) — WGSL, as the 32nd
+  compiled-in grammar, through `tree-sitter-wgsl-bevy`. `tree-sitter-wgsl` itself is
+  CC0-1.0 and pins tree-sitter 0.20, so it could never be linked; the tags query is
+  written here, and the walk learned WGSL's call node for every language.
 
 ## Parked, on purpose
 
@@ -46,9 +56,10 @@ line.
   the site, the badges, and a migration for `.etymon/`.
 - **A language server.** `etymon mcp` already gives an agent the symbol graph, and
   an LSP would duplicate it for editors before the semantic core has no holes.
-- **Grammars loaded at run time.** 31 are compiled in; a plugin that needs an
+- **Grammars loaded at run time.** 32 are compiled in; a plugin that needs an
   unknown language is rarer than a wrong lineage. `docs/GRAMMARS.md` holds the
-  register of what is not compiled in, and how to add one.
+  register of what is not compiled in — 73 languages, 16 of them addable as they
+  stand — and how to add one.
 - **Per-path authorization.** Scopes are `read`/`append`/`admin`. `OWNERS.toml` is
   a review policy, not an ACL, and pretending otherwise would need a principal
   model the daemon does not have yet.
