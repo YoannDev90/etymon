@@ -483,10 +483,13 @@ pub fn evaluate_approved(
     let mut found = Vec::new();
     let mut covered = std::collections::BTreeSet::new();
     for change in changes {
-        let (path, symbol) = change_parts(change);
-        covered.insert(path.to_string());
-        if let Some(violation) = judge(rules, path, Some(symbol), subjects) {
-            found.push(violation);
+        // A split or a join touches every part, so every path it lands in is judged,
+        // not only the one the change is filed under.
+        for (path, symbol) in change_parts(change) {
+            covered.insert(path.to_string());
+            if let Some(violation) = judge(rules, path, Some(symbol), subjects) {
+                found.push(violation);
+            }
         }
     }
     for path in paths {
@@ -552,10 +555,10 @@ fn judge(
     })
 }
 
-/// Where a change leaves the symbol, and the symbol to judge.
-fn change_parts(change: &Change) -> (&str, &Symbol) {
+/// Where a change leaves the symbol, and the symbols to judge.
+fn change_parts(change: &Change) -> Vec<(&str, &Symbol)> {
     match change {
-        Change::Moved { symbol, to, .. } => (to, symbol),
+        Change::Moved { symbol, to, .. } => vec![(to.as_str(), symbol)],
         Change::Renamed { symbol, path, .. }
         | Change::Shifted {
             symbol,
@@ -563,8 +566,15 @@ fn change_parts(change: &Change) -> (&str, &Symbol) {
             ..
         }
         | Change::Modified { symbol, path, .. }
-        | Change::Added { symbol, path } => (path, symbol),
-        Change::Removed { symbol, path } => (path, symbol),
+        | Change::Added { symbol, path } => vec![(path.as_str(), symbol)],
+        Change::Removed { symbol, path } => vec![(path.as_str(), symbol)],
+        Change::Split { into, .. } => into
+            .iter()
+            .map(|part| (part.path.as_str(), &part.symbol))
+            .collect(),
+        Change::Joined {
+            into, into_path, ..
+        } => vec![(into_path.as_str(), into)],
     }
 }
 

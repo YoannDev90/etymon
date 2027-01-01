@@ -662,6 +662,8 @@ pub(crate) fn symbol(change: &Change) -> &etymon_semantic::Symbol {
         | Change::Modified { symbol, .. }
         | Change::Added { symbol, .. }
         | Change::Removed { symbol, .. } => symbol,
+        Change::Split { from, .. } => from,
+        Change::Joined { into, .. } => into,
     }
 }
 
@@ -673,5 +675,7 @@ pub(crate) fn path_of(change: &Change) -> &str {
         | Change::Modified { path, .. }
         | Change::Added { path, .. }
         | Change::Removed { path, .. } => path,
+        Change::Split { from_path, .. } => from_path,
+        Change::Joined { into_path, .. } => into_path,
     }
 }

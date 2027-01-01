@@ -526,6 +526,8 @@ fn verb(change: &Change) -> &'static str {
         Change::Modified { .. } => "modified",
         Change::Added { .. } => "added",
         Change::Removed { .. } => "removed",
+        Change::Split { .. } => "split",
+        Change::Joined { .. } => "joined",
     }
 }
 
@@ -536,6 +538,7 @@ fn colour(change: &Change) -> Color {
         Change::Modified { .. } => Color::Yellow,
         Change::Moved { .. } | Change::Shifted { .. } => Color::Magenta,
         Change::Renamed { .. } => Color::Cyan,
+        Change::Split { .. } | Change::Joined { .. } => Color::Magenta,
     }
 }
 
@@ -566,5 +569,40 @@ fn describe(change: &Change) -> Vec<String> {
         Change::Modified { .. } => vec!["the body changed, the name did not".to_string()],
         Change::Added { .. } => vec!["new in this revision".to_string()],
         Change::Removed { .. } => vec!["gone from this revision".to_string()],
+        Change::Split {
+            from_path,
+            into,
+            coverage,
+            ..
+        } => {
+            let mut lines = vec![format!(
+                "was one symbol in {from_path}, now {} parts",
+                into.len()
+            )];
+            for part in into {
+                lines.push(format!("  {} in {}", part.symbol.name, part.path));
+            }
+            lines.push(format!(
+                "{}% of the original tokens are still there",
+                (coverage * 100.0).round() as u32
+            ));
+            lines
+        }
+        Change::Joined {
+            from,
+            into_path,
+            coverage,
+            ..
+        } => {
+            let mut lines = vec![format!("{} parts became one in {into_path}", from.len())];
+            for part in from {
+                lines.push(format!("  {} in {}", part.symbol.name, part.path));
+            }
+            lines.push(format!(
+                "{}% of the parts' tokens are in it",
+                (coverage * 100.0).round() as u32
+            ));
+            lines
+        }
     }
 }

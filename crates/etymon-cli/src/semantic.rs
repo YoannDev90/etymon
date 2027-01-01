@@ -530,7 +530,11 @@ fn is_breaking(change: &Change) -> bool {
             signature_changed, ..
         } => *signature_changed,
         Change::Removed { .. } => true,
-        Change::Moved { .. } | Change::Renamed { .. } | Change::Added { .. } => false,
+        Change::Moved { .. }
+        | Change::Renamed { .. }
+        | Change::Added { .. }
+        | Change::Split { .. }
+        | Change::Joined { .. } => false,
     }
 }
 
@@ -555,6 +559,20 @@ fn change_target(change: &Change) -> (&Symbol, String, &'static str, Option<f32>
         Change::Modified { symbol, path, .. } => (symbol, path.clone(), "changed", None, false),
         Change::Added { symbol, path } => (symbol, path.clone(), "added", None, false),
         Change::Removed { symbol, path } => (symbol, path.clone(), "removed", None, true),
+        // A split is filed under the symbol that went away, and a join under the
+        // one that is there now; the parts carry their own status in the report.
+        Change::Split {
+            from,
+            from_path,
+            coverage,
+            ..
+        } => (from, from_path.clone(), "split", Some(*coverage), false),
+        Change::Joined {
+            into,
+            into_path,
+            coverage,
+            ..
+        } => (into, into_path.clone(), "joined", Some(*coverage), false),
     }
 }
 
@@ -865,7 +883,7 @@ fn diff_trees(repo: &Repo, cache: &Cache, comparison: &Comparison<'_>) -> Result
                 signature_changed,
                 from_signature,
             } => {
-                let percent = (similarity * 100.0).round() as u32;
+                let percent = percent(*similarity);
                 if from_path == to_path {
                     println!(
                         "{:<9} {:<24} {to_path} (was {from_name}) ({percent}% similar)",
@@ -911,6 +929,38 @@ fn diff_trees(repo: &Repo, cache: &Cache, comparison: &Comparison<'_>) -> Result
             }
             Change::Removed { symbol, path } => {
                 println!("{:<9} {:<24} {path}", "removed", label(symbol));
+            }
+            Change::Split {
+                from,
+                from_path,
+                into,
+                coverage,
+            } => {
+                println!(
+                    "{:<18} {:<24} {from_path} ({})",
+                    format!("split ({} parts)", into.len()),
+                    label(from),
+                    percent(*coverage)
+                );
+                for part in into {
+                    println!("          → {} in {}", label(&part.symbol), part.path);
+                }
+            }
+            Change::Joined {
+                from,
+                into,
+                into_path,
+                coverage,
+            } => {
+                println!(
+                    "{:<18} {:<24} {into_path} ({})",
+                    format!("joined ({} parts)", from.len()),
+                    label(into),
+                    percent(*coverage)
+                );
+                for part in from {
+                    println!("          ← {} in {}", label(&part.symbol), part.path);
+                }
             }
         }
     }
@@ -1067,6 +1117,46 @@ fn change_json(change: &Change) -> Value {
             "symbol": symbol.name,
             "symbol_kind": symbol.kind.as_str(),
             "path": path,
+        }),
+        Change::Split {
+            from,
+            from_path,
+            into,
+            coverage,
+        } => json!({
+            "kind": "split",
+            "symbol": from.name,
+            "symbol_kind": from.kind.as_str(),
+            "path": from_path,
+            "split_into": into
+                .iter()
+                .map(|part| json!({
+                    "symbol": part.symbol.name,
+                    "symbol_kind": part.symbol.kind.as_str(),
+                    "path": part.path,
+                }))
+                .collect::<Vec<Value>>(),
+            "coverage": coverage,
+        }),
+        Change::Joined {
+            from,
+            into,
+            into_path,
+            coverage,
+        } => json!({
+            "kind": "joined",
+            "symbol": into.name,
+            "symbol_kind": into.kind.as_str(),
+            "path": into_path,
+            "joined_from": from
+                .iter()
+                .map(|part| json!({
+                    "symbol": part.symbol.name,
+                    "symbol_kind": part.symbol.kind.as_str(),
+                    "path": part.path,
+                }))
+                .collect::<Vec<Value>>(),
+            "coverage": coverage,
         }),
         Change::Removed { symbol, path } => json!({
             "kind": "removed",
@@ -2014,6 +2104,28 @@ fn ends(change: &Change) -> [(&str, &str); 2] {
         ],
         Change::Added { symbol, path } => [("", ""), (path.as_str(), symbol.name.as_str())],
         Change::Removed { symbol, path } => [(path.as_str(), symbol.name.as_str()), ("", "")],
+        Change::Split {
+            from,
+            from_path,
+            into,
+            ..
+        } => [
+            (from_path.as_str(), from.name.as_str()),
+            into.first().map_or(("", ""), |part| {
+                (part.path.as_str(), part.symbol.name.as_str())
+            }),
+        ],
+        Change::Joined {
+            from,
+            into,
+            into_path,
+            ..
+        } => [
+            from.first().map_or(("", ""), |part| {
+                (part.path.as_str(), part.symbol.name.as_str())
+            }),
+            (into_path.as_str(), into.name.as_str()),
+        ],
     }
 }
 
@@ -2222,4 +2334,9 @@ mod tests {
         assert!(split_revision("~1").is_err());
         assert!(split_revision("HEAD~x").is_err());
     }
+}
+
+/// A similarity or coverage, as the per cent the report prints.
+fn percent(value: f32) -> u32 {
+    (value * 100.0).round() as u32
 }

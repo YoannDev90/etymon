@@ -28,6 +28,10 @@ enum StepKind {
     Modified,
     Renamed,
     Moved,
+    /// The symbol is one part of a symbol that became several.
+    Split,
+    /// The symbol is what several parts became.
+    Joined,
 }
 
 impl Step {
@@ -59,6 +63,8 @@ impl StepKind {
             Self::Modified => "modified",
             Self::Renamed => "renamed",
             Self::Moved => "moved",
+            Self::Split => "split",
+            Self::Joined => "joined",
         }
     }
 }
@@ -432,6 +438,12 @@ fn find_change<'a>(changes: &'a [Change], path: &str, symbol: &Symbol) -> Option
             symbol: new,
             path: p,
         } => p == path && new.name == symbol.name,
+        Change::Split { into, .. } => into
+            .iter()
+            .any(|part| part.path == path && part.symbol.name == symbol.name),
+        Change::Joined {
+            into, into_path, ..
+        } => into_path == path && into.name == symbol.name,
         Change::Removed { .. } => false,
     })
 }
@@ -447,6 +459,16 @@ fn counterpart(change: &Change) -> Option<(&str, &str)> {
             ..
         } => Some((from_path.as_str(), from_name.as_str())),
         Change::Modified { path, symbol, .. } => Some((path.as_str(), symbol.name.as_str())),
+        // A part of a split leads back to the symbol it came from, which is what
+        // makes the history reach past the split at all.
+        Change::Split {
+            from, from_path, ..
+        } => Some((from_path.as_str(), from.name.as_str())),
+        // A join leads back to one of its parts: the walk can only follow one line,
+        // and the first part is the one the joined body starts with.
+        Change::Joined { from, .. } => from
+            .first()
+            .map(|part| (part.path.as_str(), part.symbol.name.as_str())),
         Change::Added { .. } | Change::Removed { .. } => None,
     }
 }
@@ -485,6 +507,30 @@ fn step_for(commit: Oid, author: &Identity, path: &str, symbol: &Symbol, change:
         } => (StepKind::Modified, *signature_changed, None, None, None),
         Change::Added { .. } => (StepKind::Added, false, None, None, None),
         Change::Removed { .. } => (StepKind::Modified, false, None, None, None),
+        Change::Split {
+            from,
+            from_path,
+            coverage,
+            ..
+        } => (
+            StepKind::Split,
+            false,
+            Some(from.name.clone()),
+            Some(from_path.clone()),
+            Some(*coverage),
+        ),
+        Change::Joined {
+            into,
+            into_path,
+            coverage,
+            ..
+        } => (
+            StepKind::Joined,
+            false,
+            Some(into.name.clone()),
+            Some(into_path.clone()),
+            Some(*coverage),
+        ),
     };
     Step {
         commit,
@@ -532,6 +578,18 @@ pub(crate) fn detail(step: &Step) -> String {
         StepKind::Moved => format!(
             "moved {} → {}",
             step.from_path.as_deref().unwrap_or("?"),
+            step.path
+        ),
+        StepKind::Split => format!(
+            "split from {} {} in {}",
+            step.from_name.as_deref().unwrap_or("?"),
+            step.label,
+            step.from_path.as_deref().unwrap_or("?")
+        ),
+        StepKind::Joined => format!(
+            "joined {} into {} in {}",
+            step.from_name.as_deref().unwrap_or("?"),
+            step.label,
             step.path
         ),
     };
