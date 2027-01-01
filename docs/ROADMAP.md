@@ -11,18 +11,21 @@ pick one up without the conversation that produced it.
 
 | Issue | Work | Size | Blocked by |
 |---|---|---|---|
-| [#95](https://github.com/YoannDev90/etymon/issues/95) | symbol identity: a split or a merge is one change | XL | nothing to code, a decision to confirm |
 | [#96](https://github.com/YoannDev90/etymon/issues/96) | audit: sign every entry, not only every checkpoint | M/L | a retention rule for the actor |
 | [#98](https://github.com/YoannDev90/etymon/issues/98) | `clone --depth`, partial clone, sparse worktrees | XL | nothing to code, three format decisions |
 
-Sequence, not importance: #95 next because it is the flagship and the longest, and
-it wants a clear head; the extractions it needs are already landed. #95 is the
-flagship and the longest; it wants a clear head and the extracted crates. #96
-waits for a policy decision that is not mine. #98 can run beside anything, but its
-format decisions have to be taken before the first line.
+Sequence, not importance: #96 waits for a policy decision that is not mine. #98 can
+run beside anything, but its format decisions have to be taken before the first
+line.
 
 ## Landed
 
+- [#95](https://github.com/YoannDev90/etymon/issues/95) — a split or a join is one
+  change: `Change::Split` and `Change::Joined`, detected from sketch coverage at
+  diff time, with the identity option rejected in `docs/SEMANTIC.md` and the reason
+  recorded. `semantic-diff`, `history`, `affected-tests`, `conflicts`, the review
+  screen and the ownership evaluator all follow the parts, and the corpus carries a
+  labelled split.
 - [#97](https://github.com/YoannDev90/etymon/issues/97) — `etymon undo`: the refs
   back from the log, as one entry that names what it reverses. It closes the "the
   reflog is the only undo" hole without rewriting anything.
@@ -44,7 +47,8 @@ format decisions have to be taken before the first line.
 - **A language server.** `etymon mcp` already gives an agent the symbol graph, and
   an LSP would duplicate it for editors before the semantic core has no holes.
 - **Grammars loaded at run time.** 31 are compiled in; a plugin that needs an
-  unknown language is rarer than a wrong lineage, which is #95.
+  unknown language is rarer than a wrong lineage. `docs/GRAMMARS.md` holds the
+  register of what is not compiled in, and how to add one.
 - **Per-path authorization.** Scopes are `read`/`append`/`admin`. `OWNERS.toml` is
   a review policy, not an ACL, and pretending otherwise would need a principal
   model the daemon does not have yet.

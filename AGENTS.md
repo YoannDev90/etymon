@@ -387,6 +387,17 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   other receiver is dropped rather than guessed. Go and Java modules are their
   package directories (a JVM source root is dropped), not file stems, so the
   Python, Go and Java extractors are version 2.
+- One symbol becoming several is one change: `Change::Split` and `Change::Joined`,
+  detected in `etymon-semantic/src/composition.rs` from sketch *containment* (Jaccard
+  punishes the bigger union, so the halves of a function can never add up to it) and
+  run over what no earlier pass could explain, before a single pairing is accepted.
+  When one part already explains most of the original the others must explain at
+  least half of what it left over, which is what keeps shared vocabulary from
+  reading as a split. The extract codec stays at 4: a stable id would make one
+  blob's extract depend on another file's symbols, and per-blob purity is what the
+  cache rests on. `conflicts` groups touches by the symbol they came from and pairs
+  inside the group, so two branches that split a function the same way are `Agreed`
+  and two that split it differently are one `Structural`.
 - `semantic-diff --noise` reports changed files whose only difference is layout,
   comments or top-level declaration order. `etymon-semantic::noise` hashes leaf
   tokens with and without comments; reordering compares top-level symbol

@@ -46,9 +46,9 @@ The disk table predates format 2 compression and reports raw object bytes.
 benches/semantic-corpus.sh
 ```
 
-Measured 2026-12-07 with the corpus in
-`crates/etymon-semantic/tests/corpus.rs`. The corpus has 13 cases and 17
-hand-labelled move, rename or shifted symbols:
+Measured 2026-12-31 with the corpus in
+`crates/etymon-semantic/tests/corpus.rs`. The corpus has 14 cases and 19
+hand-labelled move, rename, shifted or split symbols:
 
 | Metric | Value |
 |---|---|
@@ -56,10 +56,11 @@ hand-labelled move, rename or shifted symbols:
 | Recall | 1.000 |
 | Exact classification | 1.000 |
 
-Precision is the number of predicted move, rename or shifted pairs that match a
-label divided by every such prediction. Recall is the number of labels matched
-divided by all labels. Exact classification additionally requires the matcher to
-choose the same category as the label (`moved`, `renamed` or `shifted`).
+Precision is the number of predicted move, rename, shifted or split pairs that
+match a label divided by every such prediction. Recall is the number of labels
+matched divided by all labels. Exact classification additionally requires the
+matcher to choose the same category as the label (`moved`, `renamed`, `shifted` or
+`split`). A split labels each part against the symbol that became them.
 
 The corpus is deliberately small and is a regression floor, not a claim about
 all repositories. The `frame.rs` case is a real file rename from commit
@@ -69,7 +70,8 @@ hand-written transformation each. Negative cases cover ambiguous identical
 bodies, unrelated symbols and comment-only changes; the newer cases move two real
 helpers from `etymon-semantic` into one module with an edit, and swap two
 functions between files, which is the case where a matcher has two equally good
-candidates and must still pair each function with its own. Expand the corpus
+candidates and must still pair each function with its own. The split case is one
+function cut in two, labelled twice, once per part. Expand the corpus
 before quoting a precision or recall figure for a release.
 
 ## Signature corpus
