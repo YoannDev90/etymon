@@ -155,7 +155,7 @@ pub fn undo(selection: Selection, dry_run: bool, force: bool, json_output: bool)
 /// Reads the entries and works out where each ref goes.
 fn plan(log: &Log, selection: &Selection, force: bool) -> Result<Plan> {
     let entries = log.entries();
-    let (chosen, skipped) = select(&entries, selection)?;
+    let (chosen, skipped) = select(entries, selection)?;
 
     // A ref goes back to the `old` of the earliest chosen entry that moved it, and
     // stays put if the current value is not what the latest chosen entry left.
