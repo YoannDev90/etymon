@@ -11,9 +11,9 @@ header keeps its own major format version.
 - `docs/GRAMMARS.md`: the register of the grammars that are not compiled in — 74
   languages, the crate that would bring each one, the version and licence seen on
   2026-12-31, whether it ships `queries/tags.scm`, whether it links against
-  tree-sitter 0.25, and the six steps that add one. A test refuses a row whose crate
-  is already a dependency, so adding a grammar moves it into `docs/LANGUAGES.md`
-  (#100).
+  tree-sitter 0.25, and the six steps that add one. The entries are grouped by what it
+  takes rather than by alphabet. A test refuses an entry whose crate is already a
+  dependency, so adding a grammar moves it into `docs/LANGUAGES.md` (#100).
 - One symbol becoming several is one change, not a removal plus two additions:
   `semantic-diff` prints `split (2 parts)` and lists them, and `joined (N parts)`
   the other way round. `--json` carries `split_into` / `joined_from` with the name,

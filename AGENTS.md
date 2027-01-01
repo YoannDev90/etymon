@@ -401,9 +401,11 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
 - `docs/GRAMMARS.md` is the register of grammars that are **not** compiled in: 74
   languages with the crate, version, licence, `queries/tags.scm` and the
   `tree-sitter-language` link, plus the six steps that add one. 14 of them could be
-  added as they stand. `crates/etymon-semantic/tests/register.rs` reads the table and
-  fails when a crate it names is already in `etymon-semantic/Cargo.toml`, and when
-  the prose count disagrees with `LANGUAGES.len()`.
+  added as they stand; the page groups them by what it takes (addable, declarations
+  to write, link to check, data, no crate), because that is the reader's first
+  question. `crates/etymon-semantic/tests/register.rs` reads the list and fails when a
+  crate it names is already in `etymon-semantic/Cargo.toml`, and when the prose count
+  disagrees with `LANGUAGES.len()`.
 - `semantic-diff --noise` reports changed files whose only difference is layout,
   comments or top-level declaration order. `etymon-semantic::noise` hashes leaf
   tokens with and without comments; reordering compares top-level symbol

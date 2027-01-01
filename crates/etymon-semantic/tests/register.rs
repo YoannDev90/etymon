@@ -14,17 +14,15 @@ const MANIFEST: &str = include_str!("../Cargo.toml");
 fn crates() -> Vec<String> {
     let mut found = Vec::new();
     for line in REGISTER.lines() {
-        if !line.starts_with("| ") {
+        if !line.starts_with("- **") {
             continue;
         }
-        // Language | Crate | Extensions | ...
-        let mut cells = line.split('|').skip(1);
-        let Some(crate_cell) = cells.nth(1) else {
-            continue;
-        };
-        let cell = crate_cell.trim().trim_matches('`');
-        if cell.starts_with("tree-sitter-") && cell != "tree-sitter-language" {
-            found.push(cell.to_string());
+        // "- **Language** — `crate` version, licence, `extensions` (note)"
+        for span in line.split('`').skip(1).step_by(2) {
+            if span.starts_with("tree-sitter-") {
+                found.push(span.to_string());
+                break;
+            }
         }
     }
     found
@@ -33,7 +31,7 @@ fn crates() -> Vec<String> {
 #[test]
 fn every_crate_in_the_register_is_a_grammar_crate_not_a_dependency() {
     let found = crates();
-    assert!(found.len() >= 40, "the register lost its table: {found:?}");
+    assert!(found.len() >= 60, "the register lost its list: {found:?}");
 
     for name in &found {
         assert!(
