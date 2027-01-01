@@ -835,6 +835,7 @@ dependencies = [
 name = "etymon-odb"
 version = "0.5.0"
 dependencies = [
+ "blake3",
  "etymon-core",
  "etymon-storage",
  "tempfile",

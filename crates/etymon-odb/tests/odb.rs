@@ -514,3 +514,180 @@ fn a_missing_counter_is_rebuilt_from_the_files() {
     std::fs::remove_file(dir.path().join("store-bytes")).expect("remove counter");
     assert_eq!(db.stored_bytes().expect("size"), expected);
 }
+
+#[test]
+fn a_bundle_holds_objects_and_reads_them_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let mut batch = db.bundle_batch(64 * 1024 * 1024).expect("batch");
+    let blobs: Vec<Object> = (0..64)
+        .map(|index| Object::Blob(format!("object number {index}\n").into_bytes()))
+        .collect();
+    let mut oids = Vec::new();
+    for blob in &blobs {
+        oids.push(
+            db.write_bundle(
+                &mut batch,
+                blob.kind(),
+                &blob.encode_payload().expect("payload"),
+            )
+            .expect("write"),
+        );
+    }
+    let (bytes, deltas) = db.finish_bundle(batch).expect("finish");
+    assert!(bytes > 0);
+    assert_eq!(deltas, 0);
+
+    for (blob, oid) in blobs.iter().zip(&oids) {
+        assert!(db.contains(*oid), "contains {oid}");
+        assert_eq!(&db.read(*oid).expect("read"), blob);
+        assert!(
+            !db.path_for(*oid).exists(),
+            "a bundled object is not a loose file"
+        );
+    }
+    let listed = db.oids().expect("oids");
+    for oid in &oids {
+        assert!(listed.contains(oid), "oids lists {oid}");
+    }
+    // The counter covers the data file and its index, both of which are store bytes.
+    assert!(db.stored_bytes().expect("counted") >= bytes);
+}
+
+#[test]
+fn a_bundled_object_survives_a_new_handle() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let mut batch = db.bundle_batch(1 << 20).expect("batch");
+    let blob = Object::Blob(b"read me from a fresh handle\n".to_vec());
+    let oid = db
+        .write_bundle(
+            &mut batch,
+            blob.kind(),
+            &blob.encode_payload().expect("payload"),
+        )
+        .expect("write");
+    db.finish_bundle(batch).expect("finish");
+
+    let reopened = ObjectDb::open(dir.path().join("objects"));
+    assert_eq!(reopened.read(oid).expect("read"), blob);
+}
+
+#[test]
+fn a_delta_entry_reads_back_and_names_its_base() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+
+    let base_payload = b"fn main() {\n    println!(\"one\");\n}\n".repeat(40);
+    let base = Object::Blob(base_payload.clone());
+    let mut target_payload = base_payload.clone();
+    target_payload[60..63].copy_from_slice(b"two");
+    let target = Object::Blob(target_payload.clone());
+
+    let mut batch = db.bundle_batch(64 * 1024 * 1024).expect("batch");
+    let base_oid = db
+        .write_bundle(
+            &mut batch,
+            base.kind(),
+            &base.encode_payload().expect("payload"),
+        )
+        .expect("base");
+    let delta_oid = db
+        .write_bundle_delta(
+            &mut batch,
+            target.kind(),
+            &target_payload,
+            base_oid,
+            &base_payload,
+        )
+        .expect("delta")
+        .expect("a repeated file deltas");
+    let (_, deltas) = db.finish_bundle(batch).expect("finish");
+    assert_eq!(deltas, 1);
+
+    assert_eq!(db.read(delta_oid).expect("read target"), target);
+    assert_eq!(db.read(base_oid).expect("read base"), base);
+    assert!(db.stored_bytes().expect("counted") < (base_payload.len() * 2) as u64);
+}
+
+#[test]
+fn a_delta_that_does_not_pay_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let mut batch = db.bundle_batch(1 << 20).expect("batch");
+    let base_payload = b"completely unrelated bytes on one side".to_vec();
+    let target = b"and entirely different bytes on the other side".to_vec();
+    let base = Object::Blob(base_payload.clone());
+    let base_oid = db
+        .write_bundle(&mut batch, base.kind(), &base_payload)
+        .expect("base");
+    let outcome = db
+        .write_bundle_delta(
+            &mut batch,
+            ObjectType::Blob,
+            &target,
+            base_oid,
+            &base_payload,
+        )
+        .expect("delta");
+    assert!(
+        outcome.is_none(),
+        "an unrelated target should be stored whole"
+    );
+    db.finish_bundle(batch).expect("finish");
+}
+
+#[test]
+fn a_corrupt_bundle_index_is_refused_rather_than_ignored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let mut batch = db.bundle_batch(1 << 20).expect("batch");
+    let blob = Object::Blob(b"index me\n".to_vec());
+    let oid = db
+        .write_bundle(
+            &mut batch,
+            blob.kind(),
+            &blob.encode_payload().expect("payload"),
+        )
+        .expect("write");
+    db.finish_bundle(batch).expect("finish");
+
+    let index = std::fs::read_dir(dir.path().join("objects/bundles"))
+        .expect("bundles")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("idx"))
+        .expect("an index");
+    let mut bytes = std::fs::read(&index).expect("read index");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&index, &bytes).expect("damage index");
+
+    let reopened = ObjectDb::open(dir.path().join("objects"));
+    let error = reopened.read(oid).expect_err("a damaged index is refused");
+    assert!(matches!(error, Error::BundleFormat { .. }), "{error}");
+}
+
+#[test]
+fn loose_and_bundled_objects_live_side_by_side() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let loose = Object::Blob(b"written the old way\n".to_vec());
+    let loose_oid = db.write_object(&loose).expect("loose");
+
+    let mut batch = db.bundle_batch(1 << 20).expect("batch");
+    let bundled = Object::Blob(b"written the new way\n".to_vec());
+    let bundled_oid = db
+        .write_bundle(
+            &mut batch,
+            bundled.kind(),
+            &bundled.encode_payload().expect("payload"),
+        )
+        .expect("bundled");
+    db.finish_bundle(batch).expect("finish");
+
+    assert_eq!(db.read(loose_oid).expect("loose"), loose);
+    assert_eq!(db.read(bundled_oid).expect("bundled"), bundled);
+    assert!(db.path_for(loose_oid).is_file());
+    assert!(!db.path_for(bundled_oid).exists());
+}

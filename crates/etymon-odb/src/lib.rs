@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use etymon_core::error::Error as CoreError;
 use etymon_core::hash::{decode_object, encode_object, hash_payload};
@@ -17,8 +17,10 @@ use etymon_core::oid::Oid;
 use etymon_core::varint;
 use etymon_storage::atomic_write_relaxed;
 
+mod bundle;
 mod chunking;
 mod compression;
+mod delta;
 
 /// Maximum bytes a trained dictionary may contain.
 pub const MAX_DICTIONARY_SIZE: usize = 128 * 1024;
@@ -64,6 +66,9 @@ pub enum Error {
     /// A compressed object has no contiguous payload span.
     #[error("object {0} is compressed; it has no payload span")]
     Compressed(Oid),
+    /// A bundled object has no payload span of its own.
+    #[error("object {0} is in a bundle; it has no payload span")]
+    Bundled(Oid),
     /// A chunked object has no contiguous payload span.
     #[error("object {0} is chunked; it has no payload span")]
     Chunked(Oid),
@@ -73,6 +78,12 @@ pub enum Error {
         /// Identifier the object was requested by.
         oid: Oid,
         /// Detail from the frame decoder.
+        message: String,
+    },
+    /// A bundle or its index is malformed.
+    #[error("bundle: {message}")]
+    BundleFormat {
+        /// What is wrong with the bundle.
         message: String,
     },
     /// A chunk manifest is malformed or a chunk is missing or wrong.
@@ -147,6 +158,14 @@ pub struct ObjectDb {
     chunking: bool,
     dictionary: Option<Arc<[u8]>>,
     dictionaries: Dictionaries,
+    bundles: Arc<Mutex<Option<Arc<Bundles>>>>,
+}
+
+/// The bundles a store holds, loaded once per handle.
+#[derive(Debug, Default)]
+struct Bundles {
+    indexes: Vec<Arc<bundle::BundleIndex>>,
+    problems: Vec<String>,
 }
 
 impl ObjectDb {
@@ -187,6 +206,7 @@ impl ObjectDb {
             chunking,
             dictionary,
             dictionaries,
+            bundles: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -277,6 +297,9 @@ impl ObjectDb {
     /// A compressed object returns `Error::Compressed`; a chunked one returns
     /// `Error::Chunked`, because neither has the payload contiguously on disk.
     pub fn payload_span(&self, oid: Oid) -> Result<(ObjectType, PathBuf, u64, u64), Error> {
+        if self.find_bundled(oid)?.is_some() && !self.path_for(oid).is_file() {
+            return Err(Error::Bundled(oid));
+        }
         if self.is_chunked(oid)? {
             return Err(Error::Chunked(oid));
         }
@@ -300,13 +323,18 @@ impl ObjectDb {
     }
 
     fn stored_head(&self, oid: Oid) -> Result<Option<[u8; 4]>, Error> {
-        let mut file = File::open(self.path_for(oid)).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Error::NotFound(oid)
-            } else {
-                Error::Io(error)
+        let mut file = match File::open(self.path_for(oid)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some((data, entry)) = self.find_bundled(oid)? else {
+                    return Err(Error::NotFound(oid));
+                };
+                let mut file = File::open(data)?;
+                file.seek(SeekFrom::Start(entry.offset))?;
+                file
             }
-        })?;
+            Err(error) => return Err(Error::Io(error)),
+        };
         let mut head = [0u8; 4];
         let read = file.read(&mut head)?;
         Ok((read == head.len()).then_some(head))
@@ -342,6 +370,11 @@ impl ObjectDb {
         oid: Oid,
         direct: bool,
     ) -> Result<Option<(etymon_storage::CloneKind, u64)>, Error> {
+        if self.find_bundled(oid)?.is_some() && !self.path_for(oid).is_file() {
+            // The payload sits inside a shared file, so there is no descriptor to
+            // clone from; the caller falls back to copying the bytes.
+            return Ok(None);
+        }
         if self.is_chunked(oid)? || self.is_compressed(oid)? {
             return Ok(None);
         }
@@ -394,10 +427,75 @@ impl ObjectDb {
         Ok((kind, file, offset, length))
     }
 
-    /// Returns true when the object file exists.
+    /// Returns true when the object is a loose file or an entry in a bundle.
     #[must_use]
     pub fn contains(&self, oid: Oid) -> bool {
-        self.path_for(oid).is_file()
+        self.path_for(oid).is_file() || self.find_bundled(oid).ok().flatten().is_some()
+    }
+
+    /// Returns the bundles this database can read, loading them on first use.
+    ///
+    /// The cache is dropped when a bundle is written, so a handle that imported
+    /// and then read sees the objects it just stored.
+    fn bundles(&self) -> Arc<Bundles> {
+        let mut slot = self
+            .bundles
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(bundles) = slot.as_ref() {
+            return bundles.clone();
+        }
+        let loaded = Arc::new(load_bundles(&self.root));
+        *slot = Some(loaded.clone());
+        loaded
+    }
+
+    fn invalidate_bundles(&self) {
+        let mut slot = self
+            .bundles
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *slot = None;
+    }
+
+    /// Finds a bundled entry, refusing a store whose index cannot be read.
+    fn find_bundled(&self, oid: Oid) -> Result<Option<(PathBuf, bundle::Entry)>, Error> {
+        let bundles = self.bundles();
+        if let Some(problem) = bundles.problems.first() {
+            return Err(Error::BundleFormat {
+                message: problem.clone(),
+            });
+        }
+        Ok(bundles
+            .indexes
+            .iter()
+            .find_map(|index| index.find(oid).map(|entry| (index.data.clone(), entry))))
+    }
+
+    /// Returns the stored bytes of one object, from a loose file or a bundle.
+    fn stored_object_bytes(&self, oid: Oid) -> Result<Option<Vec<u8>>, Error> {
+        match fs::read(self.path_for(oid)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some((data, entry)) = self.find_bundled(oid)? else {
+                    return Ok(None);
+                };
+                if entry.flags & bundle::FLAG_DELTA != 0 {
+                    return Ok(None);
+                }
+                Ok(Some(self.bundled_bytes(&data, entry)?))
+            }
+            Err(error) => Err(Error::Io(error)),
+        }
+    }
+
+    /// Reads a bundled entry's bytes, without decoding them.
+    fn bundled_bytes(&self, data: &Path, entry: bundle::Entry) -> Result<Vec<u8>, Error> {
+        let mut file = File::open(data)?;
+        file.seek(SeekFrom::Start(entry.offset))?;
+        let mut bytes = vec![0u8; entry.length as usize];
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// Writes a decoded object and returns its identifier.
@@ -486,6 +584,17 @@ impl ObjectDb {
                 let object = object?;
                 if object.file_type()?.is_file() {
                     total = total.saturating_add(object.metadata()?.len());
+                }
+            }
+        }
+        if let Ok(bundles) = fs::read_dir(self.root.join("bundles")) {
+            for entry in bundles.flatten() {
+                if entry
+                    .file_type()
+                    .map(|kind| kind.is_file())
+                    .unwrap_or(false)
+                {
+                    total = total.saturating_add(entry.metadata()?.len());
                 }
             }
         }
@@ -670,10 +779,9 @@ impl ObjectDb {
     pub fn used_dictionary_ids(&self) -> Result<BTreeSet<u32>, Error> {
         let mut ids = BTreeSet::new();
         for oid in self.oids()? {
-            let bytes = match fs::read(self.path_for(oid)) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(Error::Io(error)),
+            let bytes = match self.stored_object_bytes(oid)? {
+                Some(bytes) => bytes,
+                None => continue,
             };
             if let Some(id) = compression::dictionary_id(&bytes) {
                 ids.insert(id);
@@ -687,12 +795,9 @@ impl ObjectDb {
     /// A blob that is stored raw or compressed has no chunks and returns an
     /// empty list. This is the read path the collector uses to keep chunks alive.
     pub fn chunk_oids(&self, oid: Oid) -> Result<Vec<Oid>, Error> {
-        let bytes = match fs::read(self.path_for(oid)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::NotFound(oid));
-            }
-            Err(error) => return Err(Error::Io(error)),
+        let bytes = match self.stored_object_bytes(oid)? {
+            Some(bytes) => bytes,
+            None => return Err(Error::NotFound(oid)),
         };
         if !chunking::is_chunked(&bytes) {
             return Ok(Vec::new());
@@ -738,12 +843,21 @@ impl ObjectDb {
                 }
             }
         }
+        for index in &self.bundles().indexes {
+            out.extend(index.entries.iter().map(|entry| entry.oid));
+        }
         out.sort_unstable();
+        out.dedup();
         Ok(out)
     }
 
     /// Removes an object file. Returns false when it was already absent.
     pub fn remove(&self, oid: Oid) -> Result<bool, Error> {
+        if self.find_bundled(oid)?.is_some() && !self.path_for(oid).is_file() {
+            // Removing one entry would rewrite the whole bundle; the collector
+            // drops a bundle whose objects are all unreachable instead.
+            return Ok(false);
+        }
         let length = fs::metadata(self.path_for(oid))
             .map(|metadata| metadata.len())
             .unwrap_or(0);
@@ -771,6 +885,12 @@ impl ObjectDb {
     }
 
     fn read_raw_inner(&self, oid: Oid, depth: usize) -> Result<(ObjectType, Vec<u8>), Error> {
+        if let Some((kind, payload)) = self.read_bundled(oid, depth)? {
+            if hash_payload(kind, &payload) != oid {
+                return Err(Error::Mismatch(oid));
+            }
+            return Ok((kind, payload));
+        }
         let bytes = match fs::read(self.path_for(oid)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -778,15 +898,27 @@ impl ObjectDb {
             }
             Err(error) => return Err(Error::Io(error)),
         };
-        let bytes = if chunking::is_chunked(&bytes) {
+        let bytes = self.inflate(oid, bytes, depth)?;
+        let (kind, payload) =
+            decode_object(&bytes).map_err(|source| Error::Corrupt { oid, source })?;
+        if hash_payload(kind, payload) != oid {
+            return Err(Error::Mismatch(oid));
+        }
+        Ok((kind, payload.to_vec()))
+    }
+
+    /// Turns stored bytes into the canonical object encoding.
+    fn inflate(&self, oid: Oid, bytes: Vec<u8>, depth: usize) -> Result<Vec<u8>, Error> {
+        if chunking::is_chunked(&bytes) {
             if depth > 0 {
                 return Err(Error::Chunking {
                     oid,
                     message: "a chunk cannot itself be a chunk manifest".to_string(),
                 });
             }
-            self.assemble_chunked(oid, &bytes)?
-        } else if compression::is_compressed(&bytes) {
+            return self.assemble_chunked(oid, &bytes);
+        }
+        if compression::is_compressed(&bytes) {
             let dictionary = match compression::dictionary_id(&bytes) {
                 Some(id) => self
                     .dictionaries
@@ -794,17 +926,48 @@ impl ObjectDb {
                     .map(|dictionary| dictionary.as_ref()),
                 None => None,
             };
-            compression::decode(&bytes, dictionary)
-                .map_err(|message| Error::Compression { oid, message })?
-        } else {
-            bytes
-        };
-        let (kind, payload) =
-            decode_object(&bytes).map_err(|source| Error::Corrupt { oid, source })?;
-        if hash_payload(kind, payload) != oid {
-            return Err(Error::Mismatch(oid));
+            return compression::decode(&bytes, dictionary)
+                .map_err(|message| Error::Compression { oid, message });
         }
-        Ok((kind, payload.to_vec()))
+        Ok(bytes)
+    }
+
+    /// Reads a bundled object, following one delta link at most.
+    fn read_bundled(&self, oid: Oid, depth: usize) -> Result<Option<(ObjectType, Vec<u8>)>, Error> {
+        let Some((data, entry)) = self.find_bundled(oid)? else {
+            return Ok(None);
+        };
+        if depth > 8 {
+            return Err(Error::BundleFormat {
+                message: format!("delta chain from {oid} is longer than 8 links"),
+            });
+        }
+        let bytes = self.bundled_bytes(&data, entry)?;
+        if entry.flags & bundle::FLAG_DELTA != 0 {
+            let (base_kind, base_payload) = self.read_raw_inner(entry.base, depth + 1)?;
+            if base_kind != entry.kind {
+                return Err(Error::BundleFormat {
+                    message: format!(
+                        "object {oid} is a {:?} delta against a {base_kind:?}",
+                        entry.kind
+                    ),
+                });
+            }
+            let payload = delta::decode(&base_payload, &bytes)?;
+            return Ok(Some((entry.kind, payload)));
+        }
+        let raw = self.inflate(oid, bytes, depth)?;
+        let (kind, payload) =
+            decode_object(&raw).map_err(|source| Error::Corrupt { oid, source })?;
+        if kind != entry.kind {
+            return Err(Error::BundleFormat {
+                message: format!(
+                    "object {oid} is a {kind:?}, its index says {:?}",
+                    entry.kind
+                ),
+            });
+        }
+        Ok(Some((kind, payload.to_vec())))
     }
 
     fn assemble_chunked(&self, oid: Oid, bytes: &[u8]) -> Result<Vec<u8>, Error> {
@@ -846,6 +1009,130 @@ impl ObjectDb {
         }
         Ok(encode_object(ObjectType::Blob, &payload))
     }
+}
+
+/// A bundle being written.
+#[derive(Debug)]
+pub struct BundleBatch {
+    writer: bundle::BundleWriter,
+    objects: u64,
+    deltas: u64,
+}
+
+impl ObjectDb {
+    /// Starts a bundle that holds objects until `limit` bytes are reached.
+    pub fn bundle_batch(&self, limit: u64) -> Result<BundleBatch, Error> {
+        Ok(BundleBatch {
+            writer: bundle::BundleWriter::create(&self.root, limit)?,
+            objects: 0,
+            deltas: 0,
+        })
+    }
+
+    /// Returns true when the open bundle has reached its size limit.
+    #[must_use]
+    pub fn bundle_full(&self, batch: &BundleBatch) -> bool {
+        batch.writer.full()
+    }
+
+    /// Returns how many objects the open bundle holds.
+    #[must_use]
+    pub fn bundle_objects(&self, batch: &BundleBatch) -> u64 {
+        batch.objects
+    }
+
+    /// Returns how many of them are stored as deltas.
+    #[must_use]
+    pub fn bundle_deltas(&self, batch: &BundleBatch) -> u64 {
+        batch.deltas
+    }
+
+    /// Appends an object to the open bundle and returns its identifier.
+    ///
+    /// The object is skipped when the store already holds it, which is what
+    /// makes an import idempotent.
+    pub fn write_bundle(
+        &self,
+        batch: &mut BundleBatch,
+        kind: ObjectType,
+        payload: &[u8],
+    ) -> Result<Oid, Error> {
+        let oid = hash_payload(kind, payload);
+        if self.contains(oid) {
+            return Ok(oid);
+        }
+        let stored = self.encode_stored(kind, payload, true, true)?;
+        batch.writer.push(oid, kind, &stored, None)?;
+        batch.objects += 1;
+        Ok(oid)
+    }
+
+    /// Appends an object as a delta against `base_payload`, when that is smaller.
+    ///
+    /// Returns `Ok(None)` when the delta would not pay for itself, so the caller
+    /// can store the object whole instead. The base must be an object the store
+    /// already holds: a delta names it by identifier and a read follows it.
+    pub fn write_bundle_delta(
+        &self,
+        batch: &mut BundleBatch,
+        kind: ObjectType,
+        payload: &[u8],
+        base: Oid,
+        base_payload: &[u8],
+    ) -> Result<Option<Oid>, Error> {
+        let oid = hash_payload(kind, payload);
+        if self.contains(oid) {
+            return Ok(Some(oid));
+        }
+        // A delta that is not clearly smaller is not worth a second read.
+        let full = self.encode_stored(kind, payload, true, true)?;
+        let candidate = delta::encode(base_payload, payload);
+        if candidate.len() * 5 >= full.len() * 3 {
+            return Ok(None);
+        }
+        batch.writer.push(oid, kind, &candidate, Some(base))?;
+        batch.objects += 1;
+        batch.deltas += 1;
+        Ok(Some(oid))
+    }
+
+    /// Writes the index, moves the bundle into place and counts its bytes.
+    ///
+    /// Returns the bytes written and the number of delta entries.
+    pub fn finish_bundle(&self, batch: BundleBatch) -> Result<(u64, u64), Error> {
+        if batch.objects == 0 {
+            return Ok((0, 0));
+        }
+        let bytes = batch.writer.finish()?;
+        self.invalidate_bundles();
+        match max_bytes(MAX_STORE_BYTES_ENV)? {
+            Some(limit) => self.reserve(bytes, limit)?,
+            None => self.adjust(bytes as i128)?,
+        }
+        Ok((bytes, batch.deltas))
+    }
+}
+
+/// Reads the bundle indexes under `<root>/bundles`.
+fn load_bundles(root: &Path) -> Bundles {
+    let mut bundles = Bundles::default();
+    let directory = root.join("bundles");
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return bundles;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("idx"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        match bundle::BundleIndex::load(&path) {
+            Ok(index) => bundles.indexes.push(Arc::new(index)),
+            Err(error) => bundles.problems.push(format!("{path:?}: {error}")),
+        }
+    }
+    bundles
 }
 
 /// Decoder entry points for the fuzz crate.
