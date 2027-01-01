@@ -362,7 +362,8 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   extensions, grammar function, `tags.scm`, wrappers, fallbacks) and `for_path`
   picks it; Rust keeps its own extractor for `impl` scopes. Built-ins cover every
   parser on the tree-sitter homepage, plus Dart, Elixir, Kotlin, Lua, Swift and
-  Zig; OCaml has a separate interface variant, so 31 values are registered. CSS,
+  Zig, plus WGSL; OCaml has a separate interface variant, so 32 values are registered.
+  CSS,
   ERB/EJS, HTML, JSDoc, JSON and Regex are parsed and cached but have no symbols.
   `tags.scm` defines declarations, the generic walk finds calls and imports; a
   grammar without tags can use fallbacks. `docs/LANGUAGES.md` maps the homepage

@@ -161,6 +161,9 @@ fn json() -> tree_sitter::Language {
 fn regex() -> tree_sitter::Language {
     tree_sitter_regex::LANGUAGE.into()
 }
+fn wgsl() -> tree_sitter::Language {
+    tree_sitter_wgsl_bevy::LANGUAGE.into()
+}
 
 /// Python.
 pub const PYTHON: Language = Language::new(
@@ -405,6 +408,13 @@ const OCAML_TAGS: &str = r#"
 (method_definition (method_name) @name) @definition.method
 "#;
 
+const WGSL_TAGS: &str = r#"
+(function_declaration name: (identifier) @name) @definition.function
+(struct_declaration name: (identifier) @name) @definition.struct
+(type_alias_declaration (identifier) @name) @definition.type
+(alias (identifier) @name) @definition.type
+"#;
+
 const VERILOG_TAGS: &str = r#"
 (module_declaration (module_header (simple_identifier) @name)) @definition.module
 (function_declaration (function_body_declaration (function_identifier (simple_identifier) @name))) @definition.function
@@ -416,6 +426,8 @@ const VERILOG_TAGS: &str = r#"
 
 /// Agda.
 pub const AGDA: Language = Language::new("agda", &["agda"], agda, AGDA_TAGS, &[], &[]);
+/// WGSL, through the grammar Bevy maintains.
+pub const WGSL: Language = Language::new("wgsl", &["wgsl"], wgsl, WGSL_TAGS, &[], &[]);
 /// Julia.
 pub const JULIA: Language = Language::new("julia", &["jl"], julia, JULIA_TAGS, &[], &[]);
 /// OCaml.
@@ -480,6 +492,7 @@ pub static LANGUAGES: &[Language] = &[
     OCAML,
     OCAML_INTERFACE,
     VERILOG,
+    WGSL,
     CSS,
     EMBEDDED_TEMPLATE,
     HTML,
@@ -985,6 +998,9 @@ fn collect_calls(
             | "apply"
             | "application_expression"
             | "command"
+            // WGSL calls a function and builds a type the same way; the callee is the
+            // first child either way, and a type name matches no symbol.
+            | "type_constructor_or_function_call_expression"
     );
     if call_kind
         && !context.by_node.contains_key(&node.id())

@@ -125,7 +125,12 @@ fn the_page_is_what_the_register_renders() {
         // empty needle would scatter the text between every character of the page.
         let start = PAGE.find(START).expect("start marker") + START.len();
         let end = PAGE.find(END).expect("end marker");
-        let page = format!("{}\n{}\n{}", &PAGE[..start], rendered.trim_end(), &PAGE[end..]);
+        let page = format!(
+            "{}\n{}\n{}",
+            &PAGE[..start],
+            rendered.trim_end(),
+            &PAGE[end..]
+        );
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         std::fs::write(root.join("docs/GRAMMARS.md"), page).expect("write the page");
         return;
@@ -229,7 +234,10 @@ version = "1.3.0"
 licence = "MIT"
 extensions = ["r"]
 "#;
-    assert!(Register::parse(shapeless).is_err(), "that is not a crate name");
+    assert!(
+        Register::parse(shapeless).is_err(),
+        "that is not a crate name"
+    );
 }
 
 #[test]
@@ -242,7 +250,9 @@ fn an_extension_finds_the_crate_that_would_read_it() {
 
     // `.R` and `.r` are the same extension; `.rs` is compiled in and must not appear.
     assert_eq!(
-        register.for_extension("R").map(|grammar| grammar.language.as_str()),
+        register
+            .for_extension("R")
+            .map(|grammar| grammar.language.as_str()),
         Some("R")
     );
     assert!(register.for_extension("rs").is_none());

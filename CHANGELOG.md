@@ -8,12 +8,17 @@ header keeps its own major format version.
 
 ### Added
 
-- `docs/GRAMMARS.md`: the register of the grammars that are not compiled in — 74
+- `docs/GRAMMARS.md`: the register of the grammars that are not compiled in — 73
   languages, the crate that would bring each one, the version and licence seen on
   2026-12-31, whether it ships `queries/tags.scm`, whether it links against
-  tree-sitter 0.25, and the six steps that add one. The entries are grouped by what it
-  takes rather than by alphabet. A test refuses an entry whose crate is already a
-  dependency, so adding a grammar moves it into `docs/LANGUAGES.md` (#100).
+  tree-sitter 0.25, and the six steps that add one. The facts live in
+  `docs/grammars.toml` and the page is rendered from it, so a count cannot drift from
+  what it counts. A test refuses an entry whose crate is already a dependency, so
+  adding a grammar moves it into `docs/LANGUAGES.md` (#100).
+- WGSL, as the 32nd compiled-in grammar, through `tree-sitter-wgsl-bevy`:
+  structs, functions, type aliases and same-file calls, with the tags query written
+  here because the crate ships none. `tree-sitter-wgsl` itself is CC0-1.0 and pins
+  tree-sitter 0.20, so it could never be linked (#101).
 - One symbol becoming several is one change, not a removal plus two additions:
   `semantic-diff` prints `split (2 parts)` and lists them, and `joined (N parts)`
   the other way round. `--json` carries `split_into` / `joined_from` with the name,

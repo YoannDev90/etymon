@@ -74,8 +74,8 @@ Grouped by what it takes, because that is the first question a reader has. Insid
 group the order is alphabetical.
 
 <!-- register:start -->
-74 languages, checked 2026-12-31. 14 addable today, 30 whose declarations would be
-written by hand, 18 whose link to tree-sitter 0.25 comes first, 8 that would be
+73 languages, checked 2026-12-31. 14 addable today, 30 whose declarations would be
+written by hand, 17 whose link to tree-sitter 0.25 comes first, 8 that would be
 parsed with nothing to index, and 4 with no crate at all.
 
 ### Addable as they stand (14)
@@ -135,7 +135,7 @@ inside whatever it is told to read; it is a day, not an hour.
 - **VHDL** — `tree-sitter-vhdl` 1.4.0, MIT, `vhd, vhdl`
 - **Zsh** — `tree-sitter-zsh` 0.64.3, MIT, `zsh`
 
-### Check the link to tree-sitter 0.25 first (18)
+### Check the link to tree-sitter 0.25 first (17)
 
 These do not declare `tree-sitter-language` in their manifest. Some still expose
 `LANGUAGE` and only pin an old tree-sitter for their own tests; others really pin 0.20
@@ -159,7 +159,6 @@ fork, or a wait.
 - **Thrift** — `tree-sitter-thrift` 0.5.0, MIT, `thrift`
 - **Vim script** — `tree-sitter-vim` 0.4.0, MIT, `vim`
 - **Vue** — `tree-sitter-vue` 0.0.3, MIT, `vue`
-- **WGSL** — `tree-sitter-wgsl` 0.0.6, CC0-1.0, `wgsl`
 
 ### Data and configuration: parsed, nothing to index (8)
 

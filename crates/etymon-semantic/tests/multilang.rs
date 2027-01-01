@@ -669,3 +669,47 @@ fn a_go_call_resolves_through_the_receiver_variable_only() {
         "b.Run() is a call on a *B, not on the *A receiver"
     );
 }
+
+#[test]
+fn wgsl_reads_structs_functions_and_calls() {
+    let extract = extract(
+        "shader.wgsl",
+        "\
+struct VertexOutput {
+    position: vec4<f32>,
+};
+
+fn shade(input: VertexOutput) -> vec4<f32> {
+    return input.position * 2.0;
+}
+
+@fragment
+fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    return shade(input);
+}
+",
+    );
+
+    assert_eq!(named(&extract, "VertexOutput").kind, Kind::Struct);
+    assert_eq!(named(&extract, "shade").kind, Kind::Function);
+    assert_eq!(named(&extract, "fragment").kind, Kind::Function);
+    assert!(
+        extract
+            .links
+            .iter()
+            .any(|link| link.from == "fragment" && link.to == "shade"),
+        "the call to shade should resolve inside the same file: {:?}",
+        extract
+            .links
+            .iter()
+            .map(|link| format!("{} -> {}", link.from, link.to))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn wgsl_is_claimed_by_its_extension_alone() {
+    let extractor = for_path(Path::new("shader.wgsl")).expect("extractor");
+    assert_eq!(extractor.language(), "wgsl");
+    assert!(for_path(Path::new("shader.hlsl")).is_none());
+}

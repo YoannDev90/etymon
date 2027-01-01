@@ -594,10 +594,3 @@ version = "0.64.3"
 licence = "MIT"
 extensions = ["zsh"]
 links = true
-
-[[grammar]]
-language = "WGSL"
-crate = "tree-sitter-wgsl"
-version = "0.0.6"
-licence = "CC0-1.0"
-extensions = ["wgsl"]

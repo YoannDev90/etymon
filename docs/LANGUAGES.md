@@ -40,10 +40,14 @@ uses.
 | Scala | `scala` | `scala`, `sc` | classes, traits, objects, functions |
 | TypeScript | `typescript`, `tsx` | `ts`, `mts`, `cts`, `tsx` | classes, interfaces, functions, methods |
 | Verilog | `verilog` | `v`, `vh`, `sv`, `svh` | modules, functions, tasks, classes |
+| WGSL | `wgsl` | `wgsl` | structs, functions, type aliases, calls |
 
-Etymon also registers Dart, Elixir, Kotlin, Lua, Swift and Zig, which are not in
-the homepage parser list but have upstream grammars. They are code languages and
-extract declarations like the rest.
+Etymon also registers Dart, Elixir, Kotlin, Lua, Swift, WGSL and Zig, which are not
+in the homepage parser list but have upstream grammars. They are code languages and
+extract declarations like the rest. WGSL comes from `tree-sitter-wgsl-bevy`, the
+grammar Bevy maintains: `tree-sitter-wgsl` itself is CC0-1.0 and pins tree-sitter
+0.20, so it cannot be linked; its tags query is written here, in
+`etymon_semantic::tree::WGSL_TAGS`.
 
 ## Languages that appear only as bindings
 
