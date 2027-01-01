@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::similarity;
 use crate::{Kind, Symbol};
+use crate::{composition, similarity};
 
 /// One symbol that changed between two revisions.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +56,29 @@ pub enum Change {
         signature_changed: bool,
         /// The declaration prefix before the change.
         from_signature: String,
+    },
+    /// One symbol became several, recognised by sketch coverage rather than by a
+    /// stable id. The parts are the additions that together explain it.
+    Split {
+        /// The symbol that went away.
+        from: Symbol,
+        /// File that held it.
+        from_path: String,
+        /// What it became, in the order the parts are reported.
+        into: Vec<crate::composition::Part>,
+        /// How much of the removed symbol's sketch the parts explain together.
+        coverage: f32,
+    },
+    /// Several symbols became one.
+    Joined {
+        /// What it was made of.
+        from: Vec<crate::composition::Part>,
+        /// The symbol that is there now.
+        into: Symbol,
+        /// File holding it.
+        into_path: String,
+        /// How much of the joined symbol's sketch the parts explain together.
+        coverage: f32,
     },
     /// Only in the newer revision.
     Added {
@@ -234,9 +257,75 @@ pub fn compare(old: &Symbols, new: &Symbols) -> Vec<Change> {
             if paired[old_index] || used[new_index] {
                 continue;
             }
+
+            // One function that became two looks like a rewrite of one of the
+            // halves plus a stray addition, because half of a function can be more
+            // than 60% of it. That is only the right answer when the single
+            // pairing explains what the halves do together; when the parts explain
+            // clearly more, the symbol was split.
+            let (path, symbol) = &still_leftover[old_index];
+            let pool: Vec<(usize, String, Symbol)> = newer
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !used[*index])
+                .map(|(index, (pool_path, pool_symbol))| {
+                    (index, pool_path.clone(), pool_symbol.clone())
+                })
+                .collect();
+            let best = similarity::containment(&symbol.sketch, &newer[new_index].1.sketch);
+            // The same question the other way round: several symbols that became
+            // this one. The pool is what no one else has claimed.
+            let older_pool: Vec<(usize, String, Symbol)> = still_leftover
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !paired[*index])
+                .map(|(index, (pool_path, pool_symbol))| {
+                    (index, pool_path.clone(), pool_symbol.clone())
+                })
+                .collect();
+            if let Some((parts, coverage)) =
+                composition::explain(&newer[new_index].1.sketch, &older_pool, best)
+            {
+                paired[old_index] = true;
+                used[new_index] = true;
+                for part in &parts {
+                    paired[*part] = true;
+                }
+                changes.push(Change::Joined {
+                    from: parts
+                        .iter()
+                        .map(|part| {
+                            composition::Part::new(
+                                &still_leftover[*part].0,
+                                &still_leftover[*part].1,
+                            )
+                        })
+                        .collect(),
+                    into: newer[new_index].1.clone(),
+                    into_path: newer[new_index].0.clone(),
+                    coverage,
+                });
+                continue;
+            }
+            if let Some((parts, coverage)) = composition::explain(&symbol.sketch, &pool, best) {
+                paired[old_index] = true;
+                for part in &parts {
+                    used[*part] = true;
+                }
+                changes.push(Change::Split {
+                    from: symbol.clone(),
+                    from_path: path.clone(),
+                    coverage,
+                    into: parts
+                        .iter()
+                        .map(|part| composition::Part::new(&newer[*part].0, &newer[*part].1))
+                        .collect(),
+                });
+                continue;
+            }
+
             paired[old_index] = true;
             used[new_index] = true;
-            let (path, symbol) = &still_leftover[old_index];
             changes.push(Change::Shifted {
                 signature_changed: symbol.signature != newer[new_index].1.signature,
                 from_signature: symbol.signature.clone(),
@@ -261,5 +350,8 @@ pub fn compare(old: &Symbols, new: &Symbols) -> Vec<Change> {
         }
     }
 
-    changes
+    // What is left as a removal and additions may be one symbol that became
+    // several, or the reverse. This runs last so that it can only explain what no
+    // earlier pass could.
+    composition::detect(changes)
 }

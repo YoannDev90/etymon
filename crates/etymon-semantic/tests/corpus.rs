@@ -651,7 +651,11 @@ fn predictions(changes: &[Change]) -> Vec<Prediction> {
                 new_name: symbol.name.clone(),
                 kind: LabelKind::Shifted,
             }),
-            Change::Modified { .. } | Change::Added { .. } | Change::Removed { .. } => {}
+            Change::Modified { .. }
+            | Change::Added { .. }
+            | Change::Removed { .. }
+            | Change::Split { .. }
+            | Change::Joined { .. } => {}
         }
     }
     out

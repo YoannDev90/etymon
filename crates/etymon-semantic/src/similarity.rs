@@ -44,3 +44,36 @@ pub fn jaccard(left: &[u64], right: &[u64]) -> f32 {
 
     shared as f32 / sample.len() as f32
 }
+
+/// Estimates how much of `left` is inside `right`.
+///
+/// Jaccard punishes a right-hand side that holds more than the left one, and that
+/// is exactly the case for a symbol and the parts it became: two halves of one
+/// function hold twice as many tokens as the function did. Containment asks the
+/// question a split asks — how much of it is explained — over the same sample of
+/// the union, so it stays an estimate of the sets rather than of the sketches.
+#[must_use]
+pub fn containment(left: &[u64], right: &[u64]) -> f32 {
+    if left.is_empty() || right.len() < MIN_TOKENS {
+        return 0.0;
+    }
+    let mut union: Vec<u64> = left.iter().chain(right).copied().collect();
+    union.sort_unstable();
+    union.dedup();
+    let sample = &union[..union.len().min(SKETCH)];
+    let mine = sample
+        .iter()
+        .filter(|hash| left.binary_search(hash).is_ok());
+    let mut total = 0usize;
+    let mut shared = 0usize;
+    for hash in mine {
+        total += 1;
+        if right.binary_search(hash).is_ok() {
+            shared += 1;
+        }
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    shared as f32 / total as f32
+}

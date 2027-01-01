@@ -11,6 +11,7 @@
 
 pub mod cache;
 pub mod compare;
+pub mod composition;
 pub mod conflicts;
 pub mod diff;
 pub mod extractor;

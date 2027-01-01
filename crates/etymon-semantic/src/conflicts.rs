@@ -161,8 +161,8 @@ pub fn conflicts(base: &Symbols, ours: &Symbols, theirs: &Symbols) -> Vec<Confli
 fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
     compare(base, side)
         .into_iter()
-        .map(|change| match change {
-            Change::Added { symbol, path } => Touch {
+        .flat_map(|change| match change {
+            Change::Added { symbol, path } => vec![Touch {
                 base: None,
                 new: Some((path.clone(), symbol.name.clone())),
                 verb: "added",
@@ -171,8 +171,8 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 fingerprint: symbol.fingerprint,
                 signature_changed: false,
                 signature: symbol.signature.clone(),
-            },
-            Change::Removed { symbol, path } => Touch {
+            }],
+            Change::Removed { symbol, path } => vec![Touch {
                 base: Some((path.clone(), symbol.name.clone())),
                 new: None,
                 verb: "removed",
@@ -181,13 +181,13 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 fingerprint: symbol.fingerprint,
                 signature_changed: false,
                 signature: symbol.signature.clone(),
-            },
+            }],
             Change::Modified {
                 symbol,
                 path,
                 signature_changed,
                 ..
-            } => Touch {
+            } => vec![Touch {
                 base: Some((path.clone(), symbol.name.clone())),
                 new: Some((path.clone(), symbol.name.clone())),
                 verb: "modified",
@@ -200,13 +200,13 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 fingerprint: symbol.fingerprint,
                 signature_changed,
                 signature: symbol.signature.clone(),
-            },
+            }],
             Change::Renamed {
                 symbol,
                 path,
                 from,
                 to,
-            } => Touch {
+            } => vec![Touch {
                 base: Some((path.clone(), from.clone())),
                 new: Some((path.clone(), to.clone())),
                 verb: "renamed",
@@ -215,8 +215,8 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 fingerprint: symbol.fingerprint,
                 signature_changed: false,
                 signature: symbol.signature.clone(),
-            },
-            Change::Moved { symbol, from, to } => Touch {
+            }],
+            Change::Moved { symbol, from, to } => vec![Touch {
                 base: Some((from.clone(), symbol.name.clone())),
                 new: Some((to.clone(), symbol.name.clone())),
                 verb: "moved",
@@ -225,7 +225,7 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 fingerprint: symbol.fingerprint,
                 signature_changed: false,
                 signature: symbol.signature.clone(),
-            },
+            }],
             Change::Shifted {
                 symbol,
                 from_path,
@@ -234,7 +234,7 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 similarity,
                 signature_changed,
                 ..
-            } => Touch {
+            } => vec![Touch {
                 base: Some((from_path.clone(), from_name.clone())),
                 new: Some((to_path.clone(), symbol.name.clone())),
                 verb: "moved",
@@ -247,9 +247,57 @@ fn touches(base: &Symbols, side: &Symbols) -> Vec<Touch> {
                 fingerprint: symbol.fingerprint,
                 signature_changed,
                 signature: symbol.signature.clone(),
-            },
+            }],
+            Change::Split {
+                from,
+                from_path,
+                into,
+                ..
+            } => into
+                .iter()
+                .map(|part| Touch {
+                    base: Some((from_path.clone(), from.name.clone())),
+                    new: Some((part.path.clone(), part.symbol.name.clone())),
+                    verb: "split",
+                    detail: format!(
+                        "split into {} parts ({}) in {from_path}",
+                        into.len(),
+                        part.symbol.name
+                    ),
+                    symbol: label(&from),
+                    fingerprint: from.fingerprint,
+                    signature_changed: false,
+                    signature: from.signature.clone(),
+                })
+                .collect::<Vec<Touch>>(),
+            Change::Joined {
+                from,
+                into,
+                into_path,
+                ..
+            } => from
+                .iter()
+                .map(|part| Touch {
+                    base: Some((part.path.clone(), part.symbol.name.clone())),
+                    new: Some((into_path.clone(), into.name.clone())),
+                    verb: "joined",
+                    detail: format!(
+                        "joined {} parts into {} in {into_path}",
+                        from.len(),
+                        into.name
+                    ),
+                    symbol: label(part_symbol(part)),
+                    fingerprint: part.symbol.fingerprint,
+                    signature_changed: false,
+                    signature: part.symbol.signature.clone(),
+                })
+                .collect::<Vec<Touch>>(),
         })
         .collect()
+}
+
+fn part_symbol(part: &crate::composition::Part) -> &Symbol {
+    &part.symbol
 }
 
 fn label(symbol: &Symbol) -> String {
