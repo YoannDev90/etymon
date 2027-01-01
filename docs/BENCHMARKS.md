@@ -892,6 +892,12 @@ What each row cost:
 A compression level of 19 instead of 3 was measured and refused: 325 MB to
 308 MB for 519 s instead of 24 s.
 
+A window of 200 with eight candidates, and the extension constraint dropped
+after the fourth, measured **worse**: 299 MB in 195 s against 195 MB in 89 s. A
+mediocre delta taken early spends the depth budget of an object that a later
+version would have used better, and it stops being a base. Narrow and strict
+wins.
+
 ### Bundles: the same rows on one file per store
 
 `repack --bundle` moves the store from one file per object to a handful of files,
