@@ -6173,6 +6173,58 @@ fn completion_scripts_are_generated() {
 }
 
 #[test]
+fn every_shell_gets_the_symbol_completion_it_can_take() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let bash = stdout(&run(
+        dir.path(),
+        &["completion", "bash", "--symbols"],
+    ));
+    assert!(bash.contains("_etymon_symbols"));
+    assert!(bash.contains("etymon names --prefix"));
+
+    let zsh = stdout(&run(dir.path(), &["completion", "zsh", "--symbols"]));
+    assert!(zsh.contains("_etymon_symbols"));
+    assert!(zsh.contains("compdef _etymon_with_symbols etymon"));
+    assert!(zsh.contains("etymon names --prefix"));
+
+    let fish = stdout(&run(
+        dir.path(),
+        &["completion", "fish", "--symbols"],
+    ));
+    assert!(fish.contains("__fish_seen_subcommand_from"));
+    assert!(fish.contains("etymon names --prefix"));
+
+    // A shell with no wrapper still gets a script that runs.
+    let plain = stdout(&run(dir.path(), &["completion", "zsh"]));
+    assert!(!plain.contains("_etymon_symbols"));
+    assert!(plain.contains("_etymon"));
+}
+
+#[test]
+fn man_pages_render_for_every_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let top = stdout(&run(dir.path(), &["man"]));
+    assert!(top.contains(".TH etymon 1"));
+    assert!(top.contains("Version control that understands your code"));
+
+    let out = dir.path().join("man");
+    let written = run(
+        dir.path(),
+        &["man", "--out", out.to_str().expect("utf8")],
+    );
+    assert!(written.status.success());
+    let page = fs::read_to_string(out.join("etymon-commit.1")).expect("commit page");
+    assert!(page.contains(".TH etymon-commit 1"));
+    assert!(page.contains("Record the working directory as a commit"));
+    let nested = fs::read_to_string(out.join("etymon-git-import.1")).expect("nested page");
+    assert!(nested.contains("etymon\\-git\\-import"));
+    let pages = fs::read_dir(&out).expect("dir").count();
+    assert!(pages > 100, "only {pages} pages");
+}
+
+#[test]
 fn push_refuses_history_it_has_not_fetched_and_then_accepts_it() {
     let source = tempfile::tempdir().expect("source");
     let remote = tempfile::tempdir().expect("remote");

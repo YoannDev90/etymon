@@ -16,11 +16,14 @@ mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/doc/etymon"
 mkdir -p "$root/usr/share/bash-completion/completions"
 mkdir -p "$root/usr/share/zsh/vendor-completions"
 mkdir -p "$root/usr/share/fish/vendor_completions.d"
+mkdir -p "$root/usr/share/man/man1"
 
 install -m 0755 "$stage/etymon" "$root/usr/bin/etymon"
 "$stage/etymon" completion bash > "$root/usr/share/bash-completion/completions/etymon"
 "$stage/etymon" completion zsh > "$root/usr/share/zsh/vendor-completions/_etymon"
 "$stage/etymon" completion fish > "$root/usr/share/fish/vendor_completions.d/etymon.fish"
+"$stage/etymon" man --out "$root/usr/share/man/man1" 2>/dev/null
+gzip -9 -n "$root/usr/share/man/man1/"*.1
 install -m 0755 "$stage/etyemond" "$root/usr/bin/etyemond"
 if [ -x "$stage/etymon-server" ]; then
   install -m 0755 "$stage/etymon-server" "$root/usr/bin/etymon-server"

@@ -152,9 +152,15 @@ HEAD tree.
   never listed.
 - `etymon names [REV] [--prefix TEXT] [--path PREFIX]` prints the symbol names of a
   revision, sorted and deduplicated. `completion <shell> --symbols` appends a block
-  that completes the first argument of `context`, `risk`, `history`, `origin` and
-  `blame` from it. Only the bash block is generated and tested; `docs/CLI.md` holds
-  the zsh and fish recipes, which call the same query.
+  that completes the first argument of `context`, `risk`, `history`, `origin`,
+  `callers` and `impact` from it, by calling back into `etymon names --prefix`.
+  Bash, zsh and fish get a real block; a shell with no wrapper gets a comment
+  saying where the query is. `blame` takes a path, so it keeps file completion.
+- `etymon man [--out DIR]` renders the manual from the same `clap` definition the
+  binary parses with, so a page cannot drift from `--help`. Without `--out` the
+  top-level page goes to stdout; with it, one page per command is written, nested
+  ones named the way a man database expects (`etymon-git-import.1`). The Debian
+  package generates and compresses them into `/usr/share/man/man1` at build time.
 - `fsck` warns about `path-collision` when one tree holds two names that differ
   only by ASCII case or Unicode form, because such a tree cannot be checked out on
   a case-insensitive filesystem. The warning does not change the exit status.

@@ -6,6 +6,7 @@ mod backup;
 mod bisect;
 mod cas;
 mod completion;
+mod man;
 mod config;
 mod context;
 mod credentials;
@@ -928,6 +929,13 @@ enum Command {
         /// Also complete symbol names, from `etymon names`.
         #[arg(long)]
         symbols: bool,
+    },
+    /// Print a man page, or write one per command.
+    Man {
+        /// Directory to write the pages into; without it, the top-level page
+        /// goes to stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Import or export a Git repository.
     Git {
@@ -2246,6 +2254,7 @@ fn run_human(command: Command) -> Result<()> {
             }
             Ok(())
         }
+        Command::Man { out } => crate::man::run(out.as_deref()),
         Command::Names { rev, prefix, path } => {
             names::run(&rev, prefix.as_deref(), path.as_deref())
         }
