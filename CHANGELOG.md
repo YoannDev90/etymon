@@ -8,6 +8,11 @@ header keeps its own major format version.
 
 ### Added
 
+- `etymon undo` puts the refs back where the operation log says they were, as one
+  new entry that names what it reverses (`op: undo sequences=...`): `--dry-run`,
+  `--to <sequence>`, `--actor <principal>`, `--force` and `--json`. The refs move
+  as a set, so an undo of an undo is a redo; it refuses a ref that moved since and
+  refuses to delete the branch the worktree is standing on (#97).
 - The daemon refuses a move of a protected ref that `OWNERS.toml` forbids, so a
   client that skips its own gate — `--no-verify`, an older build, another
   machine — cannot land the change. `ETYMON_PROTECTED_REFS` is a comma-separated

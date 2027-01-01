@@ -198,6 +198,16 @@ HEAD tree.
 - `etymon restore [--staged] [--source REV] <path>...` restores from the stage
   entry when there is one, otherwise from HEAD (or `--source`). `--staged`
   resets the stage entries instead.
+- `etymon undo [--dry-run] [--to SEQUENCE] [--actor PRINCIPAL] [--force]` puts
+  the refs back where the operation log says they were, as one new entry, and
+  syncs the worktree. `--to` takes every entry after a sequence, `--actor` only
+  the moves one principal made, `--dry-run` writes nothing, `--json` reports the
+  reverted sequences and the moves. The refs are moved as a set, so the value a
+  ref returns to is the `old` of the earliest chosen entry that touched it: an
+  undo of an undo is a redo. It refuses a ref that moved since (`--force` leaves
+  that ref alone instead) and refuses to delete the branch the worktree is
+  standing on. `revert` is the other question: it undoes a commit's content by
+  writing a commit, where `undo` moves refs and writes none.
 
 ## Stash
 

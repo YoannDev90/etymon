@@ -257,6 +257,13 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   everything unapproved for a merge. A ref that appears (zero oid) and a deletion
   are not judged; `review` therefore guards the merge, not the branch.
   `docs/OWNERS.md` has the limits.
+- `etymon undo` reverts ref moves as one entry whose `op: undo sequences=...`
+  names them; the `ref.updated` beside it do the work, and `Undo` changes no
+  state. The value a ref returns to is the `old` of the earliest chosen entry that
+  touched it, so a range nets to where the ref was and an undo of an undo is a
+  redo. It refuses a ref that moved since (`--force` leaves it alone) and refuses
+  to delete the branch the worktree has checked out; nothing is written before the
+  log accepts the append.
 - `etymon audit` signs checkpoints: `audit keygen` writes `.etymon/audit.key` and
   `.etymon/audit.pub`, `audit checkpoint` appends `op: audit.checkpoint`
   attesting the state before the entry, and `audit verify` replays from the
