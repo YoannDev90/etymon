@@ -65,14 +65,21 @@ are all closed; what remains is design detail to settle as the code lands.
       end. The comparison is between subjects — the log actors that sealed
       `base..tip`, never the Git `author` line — and a commit with no sealing
       entry has no author, so it disqualifies nobody (#93).
-- [ ] **A protected ref.** Whether the daemon should refuse an append that
-      violates a `forbidden` rule for a protected ref. It needs the policy on the
-      daemon side — `owners` lives in the CLI binary today, so the evaluator has
-      to move into a crate the daemon can link — and a decision on which refs are
-      protected (a default of `refs/heads/*`, with a way to opt out). The
-      integration gate is the prerequisite, and it is done (#92, #93); the
-      offline append path would remain ungated, because it runs as the same uid on
-      the same machine and pretends nothing.
+- [x] **A protected ref.** The daemon refuses a move of a protected ref that the
+      policy forbids, judged by the same crate the CLI uses (`etymon-owners`), so
+      the two cannot disagree: `forbidden` for a commit-shaped move, everything
+      unapproved for a merge (#99). `ETYMON_PROTECTED_REFS` is a list of globs over
+      full ref names, defaulting to `refs/heads/main,refs/heads/master`; empty
+      turns the gate off. Three answers were chosen deliberately:
+      a ref that appears (zero oid) is not judged, because a policy governs
+      changes and `clone` or `git import` would otherwise be refused by the
+      history they carry; a deletion is not judged, because there is no tree to
+      judge; and `review` stays what it was, a gate on integration, so a direct
+      commit to a protected branch still carries a `review` change, exactly as the
+      client's own `commit` gate allows. The last one is the limit worth knowing:
+      it means `review` protects the merge, not the branch. Closing it needs an
+      approval that can name a commit no ref points at yet, which is a design
+      change in `review`, not a switch in the daemon.
 
 ## 1. Identity and format
 

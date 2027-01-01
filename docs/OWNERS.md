@@ -159,16 +159,55 @@ not have.
   approval for this commit by one of the rule's owners — somebody the branch's
   commits were not written by, unless the rule sets `self = true`.
 
-All three live in `crates/etymon-cli/src/owners.rs`, and the merge gate runs on
-`base..theirs` — what the branch brings — before the fast-forward shortcut, so a
-fast-forward is judged too. `--force` stays about conflicts: it never overrides a
-rule. The policy is read from the result first and from what it replaces second,
-so a change that deletes `OWNERS.toml` is still judged by the file it deleted
-instead of leaving the policy behind by removing it.
+The evaluator lives in `crates/etymon-owners`, and the CLI keeps only the
+commands and the printing: `check`, `who` and `list`, in
+`crates/etymon-cli/src/owners.rs`. The package exists so that the daemon can link
+the same judgement — see below.
+
+The merge gate runs on `base..theirs` — what the branch brings — before the
+fast-forward shortcut, so a fast-forward is judged too. `--force` stays about
+conflicts: it never overrides a rule. The policy is read from the result first and
+from what it replaces second, so a change that deletes `OWNERS.toml` is still
+judged by the file it deleted instead of leaving the policy behind by removing it.
 
 All three call the same function, so a bypassed commit-time check is not a
 bypassed policy: the integration gate is the one that counts, and the commit-time
 one exists for fast feedback, which is where a check earns its keep.
+
+## The daemon is the boundary
+
+A client that skips its own gate — `--no-verify`, an older build, another
+machine — would otherwise reach a shared branch. So the daemon judges the change
+before it appends, and `etyemond` refuses the entry:
+
+```
+etymon: refs/heads/main: commit refused: 1 change(s) are forbidden by OWNERS.toml;
+key.pem: forbidden: `key.pem` is not open to changes (keys)
+```
+
+What is protected is `ETYMON_PROTECTED_REFS`, a comma-separated list of globs over
+full ref names, `refs/heads/main,refs/heads/master` by default; an empty value
+turns the gate off, which is what a single-user repository wants and what the
+offline append path already is.
+
+The daemon applies the same rule the command that would have produced the entry
+applies, and tells the two apart by the shape of the new commit: a merge is what
+`integrate` writes, so a merge is judged by the integration gate, and anything
+else by the commit gate. A direct commit to a protected branch therefore cannot
+land a `forbidden` change, and an integration cannot land an unapproved one.
+
+Three answers are deliberate, and they are the limits worth knowing:
+
+- A ref that appears is not judged. `old` is the zero oid for a creation, and a
+  policy governs changes; without this, `clone` and `git import` would be refused
+  by the history they carry, which is not a change to a shared branch.
+- A deletion is not judged, because there is no tree to judge. Moving a protected
+  ref to the zero oid is a gap, and it is named rather than guessed at.
+- `review` remains a gate on integration. A direct commit to a protected branch
+  carries a `review` change exactly as the client's own `commit` allows, so
+  `review` protects the merge and not the branch. Closing that needs an approval
+  that can name a commit no ref points at yet, which is a design change in
+  `review`, not a switch in the daemon.
 
 `etymon review`'s queue says which rule would refuse a branch before the merge is
 attempted, through the same evaluator.
@@ -273,7 +312,7 @@ Git bridge imported, whose author the log never named.
 
 ## Open, and deliberately so
 
-- Whether a `forbidden` violation should be refused by the daemon on append for
-  a protected ref. That would need the policy on the daemon side and a decision
-  about which refs are protected; it is the natural follow-up of the
-  integration gate, not a prerequisite.
+- `review` on the branch rather than on the merge, which needs an approval that
+  can name a commit no ref points at yet.
+- Judging a deletion on a protected ref, which needs the evaluator to take "the
+  tree that is gone" instead of a tree.

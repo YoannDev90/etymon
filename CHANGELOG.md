@@ -8,6 +8,18 @@ header keeps its own major format version.
 
 ### Added
 
+- The daemon refuses a move of a protected ref that `OWNERS.toml` forbids, so a
+  client that skips its own gate — `--no-verify`, an older build, another
+  machine — cannot land the change. `ETYMON_PROTECTED_REFS` is a comma-separated
+  list of globs over full ref names, `refs/heads/main,refs/heads/master` by
+  default and empty to turn the gate off; `forbidden` is refused for a
+  commit-shaped move and everything unapproved for a merge, which is the same rule
+  the producing command applies. A ref that appears and a deletion are not judged,
+  a policy that cannot be read refuses rather than passes, and the refusal carries
+  the rule and the path (#99).
+- The policy and the repository-side semantic plumbing are now the `etymon-owners`
+  and `etymon-changes` crates, so the CLI, `integrate` and the daemon run the same
+  code instead of two versions of it (#99).
 - `OWNERS.toml` is now enforced, not just answered: `etymon commit` refuses a
   `forbidden` change (`--no-verify` skips it, like the hooks), and `integrate` /
   `integrate --all` refuse `forbidden` and refuse `review` unless

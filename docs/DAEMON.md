@@ -231,6 +231,21 @@ surface of v1, together with stderr diagnostics and the versioned JSON output of
 commands. There is no metrics exporter or trace collector; a deployment that needs
 one scrapes the process from outside.
 
+## Ownership gate
+
+Before an entry is appended, the daemon judges every `ref.updated` in it whose name
+`ETYMON_PROTECTED_REFS` matches — a comma-separated list of globs over full ref
+names, `refs/heads/main,refs/heads/master` by default, empty to turn the gate off.
+The judgement is `etymon-owners`, the same crate the CLI and `integrate` use, so
+the daemon cannot answer differently from the command that produced the entry:
+`forbidden` for a commit-shaped move, everything unapproved for a merge, which is
+how the integration gate is recognised.
+
+A refused append is an error, not a silent drop, and the branch does not move. A
+policy that cannot be read — a parse error, an object the daemon does not have —
+refuses the move rather than passing it. A ref that appears (zero oid) and a
+deletion are not judged; `docs/OWNERS.md` says why, and what that leaves open.
+
 ## What the daemon does not do
 
 It does not compute commits, trees or merges. Clients do that locally, because

@@ -11,28 +11,25 @@ pick one up without the conversation that produced it.
 
 | Issue | Work | Size | Blocked by |
 |---|---|---|---|
-| [#99](https://github.com/YoannDev90/etymon/issues/99) | the daemon refuses a `forbidden` or unapproved ref move on a protected ref | M/L | nothing |
 | [#97](https://github.com/YoannDev90/etymon/issues/97) | `etymon undo`: put the refs back from the log | M | nothing |
 | [#95](https://github.com/YoannDev90/etymon/issues/95) | symbol identity: a split or a merge is one change | XL | nothing to code, a decision to confirm |
 | [#96](https://github.com/YoannDev90/etymon/issues/96) | audit: sign every entry, not only every checkpoint | M/L | a retention rule for the actor |
 | [#98](https://github.com/YoannDev90/etymon/issues/98) | `clone --depth`, partial clone, sparse worktrees | XL | nothing to code, three format decisions |
 
-Sequence, not importance: #99 first because it closes a promise the last three
-issues made, and because it forces the extraction (`etymon-changes`,
-`etymon-owners`) that #95 needs anyway. #97 next because it is small, it is
-additive, and it removes the "the reflog is the only undo" hole. #95 is the
+Sequence, not importance: #97 first because it is small, it is additive, and it
+removes the "the reflog is the only undo" hole. #95 is the
 flagship and the longest; it wants a clear head and the extracted crates. #96
 waits for a policy decision that is not mine. #98 can run beside anything, but its
 format decisions have to be taken before the first line.
 
-## Extractions that pay twice
+## Landed
 
-- `etymon-changes` (from #99): the repository-side semantic plumbing the CLI
-  currently owns — extracting a tree, module paths, `changes_between`. #95 needs
-  the same functions on both sides of a comparison, and the daemon needs them
-  without a worktree.
-- `etymon-owners` (from #99): the policy, so the review queue, the CLI gate and
-  the daemon cannot answer differently.
+- [#99](https://github.com/YoannDev90/etymon/issues/99) — the daemon refuses a
+  `forbidden` or unapproved ref move on a protected ref. It landed with the two
+  extractions it needed, `etymon-changes` and `etymon-owners`, which #95 consumes:
+  the semantic plumbing the CLI owned (extract a tree, module paths,
+  `changes_between`) and the policy, now one implementation for the review queue,
+  the CLI gate, `integrate` and the daemon.
 
 ## Parked, on purpose
 

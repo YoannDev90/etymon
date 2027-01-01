@@ -248,6 +248,15 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   anchor (`last`); a version 1 one has none, so the first entry after it is written
   unchained. Editing entry N is caught by entry N+1's link, so a log with a single
   entry cannot be checked against itself.
+- `etymon-owners` holds the `OWNERS.toml` policy (rules, subjects, `evaluate_trees`,
+  `refusal`) and `etymon-changes` the repository-side semantic plumbing it needs;
+  the CLI keeps the commands and the printing. The daemon refuses a move of a ref
+  `ETYMON_PROTECTED_REFS` matches (default `refs/heads/main,refs/heads/master`,
+  empty to disable) when the policy forbids it, judged by the same crate and by the
+  same rule the producing command applies: `forbidden` for a commit-shaped move,
+  everything unapproved for a merge. A ref that appears (zero oid) and a deletion
+  are not judged; `review` therefore guards the merge, not the branch.
+  `docs/OWNERS.md` has the limits.
 - `etymon audit` signs checkpoints: `audit keygen` writes `.etymon/audit.key` and
   `.etymon/audit.pub`, `audit checkpoint` appends `op: audit.checkpoint`
   attesting the state before the entry, and `audit verify` replays from the
