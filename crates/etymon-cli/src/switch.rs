@@ -11,6 +11,38 @@ use crate::semantic::{resolve, tree_of};
 use crate::stage::Stage;
 use crate::{actor, discover, now_seconds, remote};
 
+/// Refuses to rewrite a worktree that holds work no commit knows about.
+///
+/// The stage is checked too: a staged change would be lost by the same rewrite.
+pub(crate) fn refuse_local_changes(repo: &Repo, current: Option<Oid>) -> Result<()> {
+    let stage = Stage::read(repo)?;
+    if !stage.is_empty() {
+        bail!("staged changes; commit or reset them first");
+    }
+    let current_tree = match current {
+        Some(commit) => Some(tree_of(repo, commit)?),
+        None => None,
+    };
+    let changes = diff_with(repo.root(), current_tree, repo.objects(), &repo.ignore()?)?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let paths: Vec<String> = changes
+        .keys()
+        .take(5)
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    bail!(
+        "local changes would be overwritten: {}{}",
+        paths.join(", "),
+        if changes.len() > paths.len() {
+            ", ..."
+        } else {
+            ""
+        }
+    )
+}
+
 /// Appends a `ref.updated` operation.
 pub(crate) fn move_ref(repo: &Repo, name: &str, old: Oid, new: Oid) -> Result<()> {
     validate_ref_name(name)?;
@@ -66,31 +98,11 @@ pub fn switch(branch: Option<&str>, create: Option<&str>, start: Option<&str>) -
     let log = Log::open(repo.log_dir())?;
     let head = Head::read_or_default(&repo.head_path())?;
     let current = head.resolve(&log);
-    let stage = Stage::read(&repo)?;
-    if !stage.is_empty() {
-        bail!("staged changes; commit or reset them first");
-    }
+    refuse_local_changes(&repo, current)?;
     let current_tree = match current {
         Some(commit) => Some(tree_of(&repo, commit)?),
         None => None,
     };
-    let changes = diff_with(repo.root(), current_tree, repo.objects(), &repo.ignore()?)?;
-    if !changes.is_empty() {
-        let paths: Vec<String> = changes
-            .keys()
-            .take(5)
-            .map(|path| String::from_utf8_lossy(path).into_owned())
-            .collect();
-        bail!(
-            "local changes would be overwritten: {}{}",
-            paths.join(", "),
-            if changes.len() > paths.len() {
-                ", ..."
-            } else {
-                ""
-            }
-        );
-    }
 
     let (target_ref, target) = if let Some(create) = create {
         let name = branch_ref(create);
@@ -144,27 +156,11 @@ pub fn detach(oid: Oid) -> Result<()> {
         Head::Detached(oid).write(&repo.head_path())?;
         return Ok(());
     }
+    refuse_local_changes(&repo, current)?;
     let current_tree = match current {
         Some(commit) => Some(tree_of(&repo, commit)?),
         None => None,
     };
-    let changes = diff_with(repo.root(), current_tree, repo.objects(), &repo.ignore()?)?;
-    if !changes.is_empty() {
-        let paths: Vec<String> = changes
-            .keys()
-            .take(5)
-            .map(|path| String::from_utf8_lossy(path).into_owned())
-            .collect();
-        bail!(
-            "local changes would be overwritten: {}{}",
-            paths.join(", "),
-            if changes.len() > paths.len() {
-                ", ..."
-            } else {
-                ""
-            }
-        );
-    }
     let previous = current_tree.unwrap_or(fold(None, &PathChanges::new(), repo.objects())?);
     sync_tree(tree_of(&repo, oid)?, previous, repo.root(), repo.objects())?;
     Head::Detached(oid).write(&repo.head_path())?;

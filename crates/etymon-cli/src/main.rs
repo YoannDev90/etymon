@@ -43,6 +43,7 @@ mod stash;
 mod switch;
 mod sync;
 mod task;
+mod undo;
 mod update;
 mod workspace;
 
@@ -669,6 +670,21 @@ enum Command {
         /// Paths to unstage; after `--`.
         #[arg(last = true)]
         paths: Vec<String>,
+    },
+    /// Put the refs back where the log says they were, without rewriting it.
+    Undo {
+        /// Show what would be reverted and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Revert every entry after this sequence number.
+        #[arg(long, conflicts_with = "actor")]
+        to: Option<u64>,
+        /// Revert every ref move this principal made.
+        #[arg(long, conflicts_with = "to")]
+        actor: Option<String>,
+        /// Leave the refs that moved since alone instead of refusing.
+        #[arg(long)]
+        force: bool,
     },
     /// Restore paths from the stage or a revision.
     Restore {
@@ -1519,6 +1535,15 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
+/// Which entries `undo` was asked to reverse.
+fn selection(to: Option<u64>, actor: Option<String>) -> undo::Selection {
+    match (to, actor) {
+        (Some(sequence), _) => undo::Selection::To(sequence),
+        (None, Some(who)) => undo::Selection::Actor(who),
+        (None, None) => undo::Selection::Last,
+    }
+}
+
 fn run_json(command: Command) -> Result<()> {
     match command {
         Command::Config {
@@ -1789,6 +1814,12 @@ fn run_json(command: Command) -> Result<()> {
         } => outline::run(&rev, path.as_deref(), max_bytes, limit, true),
         Command::Plugin { action } => run_plugin(action, true),
         Command::Owners { action } => run_owners(action, true),
+        Command::Undo {
+            dry_run,
+            to,
+            actor,
+            force,
+        } => undo::undo(selection(to, actor), dry_run, force, true),
         Command::Risk { target, rev, churn } => risk::run(&target, &rev, churn, true),
         Command::Backup {
             target,
@@ -2018,6 +2049,12 @@ fn run_human(command: Command) -> Result<()> {
             };
             reset::reset(mode, target.as_deref(), &paths)
         }
+        Command::Undo {
+            dry_run,
+            to,
+            actor,
+            force,
+        } => undo::undo(selection(to, actor), dry_run, force, false),
         Command::Restore {
             staged,
             source,
