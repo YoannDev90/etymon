@@ -162,19 +162,28 @@ the base, an unknown operation, and a result that is not exactly `target_len`
 bytes. The object identity is verified after reconstruction, exactly as for a
 loose object.
 
-A delta's base is never itself a delta: a chain is one link, so a read is at most
-two. The reader tolerates up to eight links and refuses a longer chain, so a
-future writer may chain; the writer keeps one link because a chain of the same
-plan measured larger on a real repository. A chunk manifest (§3, "Chunked blobs")
-is never stored as a delta, because the collector follows it to the chunks.
+A delta's entry bytes may be a compressed object (§3, "Compressed objects"): the
+reader sees the magic, inflates, and decodes the delta from the result. A delta
+is mostly literal runs of the new file, so it compresses like the file does. A
+bundle written before this rule holds its deltas raw, and both forms stay
+readable, because the magic tells them apart.
+
+A delta's base may itself be a delta. The reader follows the chain and refuses
+more than eight links, so a read is at most nine payloads; a chain deeper than
+that is a corrupt store, not a slow one. The writer bounds its chains to seven
+links and checks the depth as it plans, because the bound is what keeps a read
+cheap. A chunk manifest (§3, "Chunked blobs") is never stored as a delta,
+because the collector follows it to the chunks.
 
 Which base the writer picks is not part of the format, but the choice is what the
 size depends on. `repack --bundle` walks the history once, diffs each commit
-against its first parent and records `path -> oid`, so the versions of one file
-are known to each other; the largest version of a path is written whole and the
-others are stored against it. Git sorts its window by path for the same reason.
-The two candidates per object are the largest version and a neighbour the walk
-saw, and the smaller delta wins.
+against its first parent and records `path -> oid`, for blobs, for trees and for
+commits alike. It then sorts every object by path and, inside a path, by size,
+and tries the objects just before it in that order — up to four of them, within
+a factor of four in size, and either a version of the same path or a file with
+the same extension. Git searches a window of its path-sorted order for the same
+reason. The smallest delta wins, and a delta that is not smaller than the
+compressed object is dropped.
 
 Loose objects stay readable beside bundles and are read first. A repository that
 holds both is valid; `etymon repack --bundle` rewrites the loose files into

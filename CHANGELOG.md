@@ -6,10 +6,12 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
-- `repack --bundle` chooses delta bases by path instead of by size. The history is
-  walked once and each file's versions are delta-ed against the largest one, so
-  `rust-lang/cargo` goes from 489 MB to 325 MB and the rewrite from 124 s to 24 s,
-  with 39 142 entries stored as deltas instead of 12 347. Refs #107.
+- `repack --bundle` stores far less. The history is walked once, every object is
+  sorted by path, and a base is chosen from a window of that order, so a file
+  that never changed can lean on a similar one; trees and commits are deltas too,
+  a delta's own bytes are compressed, and a chain may be seven links deep.
+  `rust-lang/cargo` goes from 489 MB to 195 MB (a Git pack of it is 85 MB) and
+  from 12 347 to 104 332 entries stored as deltas. Refs #107.
 
 ### Added
 

@@ -848,38 +848,49 @@ Read that table with its three traps:
   a stat-only path over a warm index. The gap is the same shape: etymon has no
   cheap stamp for a repository it has not committed into yet.
 
-### Bundles: choosing the base by path
+### Bundles: what the rewrite stores, and how it chooses
 
 The first bundle rewrite picked a delta base by size: an object was stored
 against one of the four most recent objects of a similar size. Two versions of
 one file have no reason to be near each other in that order, so only 24 328 of
-427 057 entries were deltas and `git.git` went from 4.25 GB to 3.67 GB.
+427 057 entries on `git.git` were deltas, and it went from 4.25 GB to 3.67 GB.
 
-The rewrite now walks the history once, diffs each commit against its first
-parent and records `path -> oid`; the largest version of a path is written whole
-and the other versions are stored against it, with a second candidate (a
-neighbour the walk saw) tried as well. On `rust-lang/cargo` (202 118 objects,
-489 MB of store):
+Each change below was measured alone, in this order, on `rust-lang/cargo`
+(202 118 objects; the import writes 440 MB):
 
-| | by size | by path |
-|---|---|---|
-| Store | 489 MB | **325 MB** |
-| `repack --bundle` | 124 s | **24 s** |
-| Entries stored as deltas | 12 347 | **39 142** |
+| what changed | store | rewrite | deltas |
+|---|---|---|---|
+| base by size, whole objects | 489 MB | 124 s | 12 347 |
+| base by path: one file's versions against its longest | 325 MB | 24 s | 27 940 |
+| a window over every object sorted by path | 304 MB | 30 s | 35 048 |
+| delta entries compressed like objects | 278 MB | 31 s | 35 303 |
+| trees and commits delta-ed too | 233 MB | 40 s | 87 744 |
+| chains up to seven links | **195 MB** | 89 s | 104 332 |
 
-The rewrite got five times faster because the walk replaces the per-object
-search: an object is tried against at most two known bases instead of four
-guessed ones, and the base is read once per file family.
+A Git pack of the same repository is 85 MB, so the remaining gap is a factor of
+2.3. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
+of blobs, 94 MB of trees, 18 MB of commits and 0.1 MB of tags; Git deltas 114 435
+trees and 25 139 commits into almost nothing, and searches a window across every
+object, where this only pairs a file with itself or with a file of the same
+extension.
 
-A delta chain, where a base is itself a delta, was measured on the same plan and
-made the store **larger** (325 MB to 354 MB): a version that is a base for one
-path and a version of another is better stored whole. The reader still accepts
-up to eight links, so a later writer can chain.
+What each row cost:
 
-What this does not reach: `git.git` was 3.67 GB with the size plan and has not
-been re-measured with the path plan (the machine was reset before the run), and
-the remaining gap to a Git pack is that Git searches a window of candidates
-regardless of path, while this only pairs versions of the same file.
+- The window is 48 objects wide and tries at most four, within a factor of four
+  in size, and requires the same path or the same extension. Widening it is the
+  next lever; it costs one delta encode per candidate.
+- Compressing a delta needs no new format byte: the object envelope's magic
+  already says "inflate me", and a reader that finds a raw delta still reads it.
+- Trees and commits are small and always worth a delta, so the size limits that
+  guard a blob do not apply to them.
+- A chain is what makes a version that is also a base possible. The plan carries
+  a depth, the reader refuses more than eight links, and the writer stops at
+  seven. Depth three measured 211 MB and depth seven 195 MB, for 77 s and 89 s.
+- Reading costs a little more: `etymon diff HEAD~1 HEAD` on the result takes
+  0.153 s against 0.132 s for the one-link store.
+
+A compression level of 19 instead of 3 was measured and refused: 325 MB to
+308 MB for 519 s instead of 24 s.
 
 ### Bundles: the same rows on one file per store
 
