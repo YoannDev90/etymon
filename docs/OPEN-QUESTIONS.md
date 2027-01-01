@@ -462,6 +462,17 @@ are all closed; what remains is design detail to settle as the code lands.
       file and its index, with the pack durable before any ref names it.
 - [x] The fidelity report lists every skipped ref or unsupported tree mode, and the
       same fields are available with `--json`.
+- [ ] **Git metadata that is not UTF-8.** The format's strings are UTF-8 and the
+      bridge promises that export rebuilds the Git bytes, so the two cannot both
+      hold for a commit header with a Latin-1 or Shift-JIS name. Today the ref is
+      refused: `git/git` has exactly one such commit in 83 404 (`7eb93c8`) and that
+      loses `refs/heads/master`. The four routes — raw bytes in the object model,
+      a declared-or-guessed charset recorded in `extra`, a per-commit refusal, a
+      lossy decode — are laid out with their costs in issue #105. This is a format
+      decision, not a bridge bug.
+- [x] A tree mode is read by its type and its execute bit, not by an exact string:
+      git.git's `100664` (a regular file with the group-write bit, only warned
+      about by Git's `fsck`) imports as a regular file.
 
 ## 10. Signed audit trail
 
