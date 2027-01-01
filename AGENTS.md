@@ -47,8 +47,9 @@ few minutes and leaves the toolchain in `~/.cargo/bin`. The cargo helper tools
 
 ## Open work
 
-The open design questions are in `docs/OPEN-QUESTIONS.md`; the release history
-is in `CHANGELOG.md`. Ownership is settled in `docs/OWNERS.md` (#73): a tracked
+The open design questions are in `docs/OPEN-QUESTIONS.md`; the sequence of what is
+left, with the issue that carries each plan, is `docs/ROADMAP.md` (#99, #97, #95,
+#96, #98). The release history is in `CHANGELOG.md`. Ownership is settled in `docs/OWNERS.md` (#73): a tracked
 root `OWNERS.toml` — not under `.etymon`, which the scan skips — with rules over
 changed symbols, `path`/`symbol`/`signature` globs, first match wins, the log's
 actors as subjects, and the checker in the core rather than a plugin, because a
