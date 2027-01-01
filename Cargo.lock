@@ -621,6 +621,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "etymon-changes"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "etymon-core",
+ "etymon-repo",
+ "etymon-semantic",
+ "tempfile",
+]
+
+[[package]]
 name = "etymon-cli"
 version = "0.5.0"
 dependencies = [
@@ -632,6 +643,7 @@ dependencies = [
  "etymon-audit",
  "etymon-auth",
  "etymon-cas",
+ "etymon-changes",
  "etymon-client",
  "etymon-codegraph",
  "etymon-core",

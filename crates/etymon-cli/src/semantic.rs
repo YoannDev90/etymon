@@ -12,7 +12,7 @@ use etymon_log::Log;
 use etymon_refs::Head;
 use etymon_repo::tree_builder::fold;
 use etymon_repo::worktree::diff_reusing_with;
-use etymon_repo::{ObjectStore, PathChanges, Repo, TreeCache, merge_base};
+use etymon_repo::{ObjectStore, PathChanges, Repo, merge_base};
 use etymon_review::{
     App, Body, Call, Caller, Candidate, Outcome, Overlap, View, key, render_once, run,
     terminal_size,
@@ -22,6 +22,12 @@ use etymon_semantic::{
 };
 use etymon_workspace::{Stats, Workspace};
 use serde_json::{Value, json};
+
+pub(crate) use etymon_changes::{
+    cache_for, changed_path_names, changed_paths, changed_paths_between, changes_between, collect,
+    collect_files, collect_files_tree, collect_where, flatten_tree_oid, module_of, symbols_of,
+    test_module_of, tree_cache_for, tree_of,
+};
 
 use crate::history::MAIN;
 use crate::json;
@@ -798,45 +804,6 @@ struct Comparison<'a> {
     worktree: bool,
 }
 
-/// The paths that differ between two trees. A missing old tree means every path
-/// of the newer one is new, which is what a root commit carries.
-pub(crate) fn changed_path_names(
-    repo: &Repo,
-    old_tree: Option<Oid>,
-    new_tree: Oid,
-) -> Result<Vec<String>> {
-    let paths = match old_tree {
-        Some(old) => changed_paths_between(repo, old, new_tree, &mut HashMap::new())?,
-        None => {
-            let trees = tree_cache_for(repo)?;
-            trees
-                .flatten(new_tree, repo.objects())?
-                .into_keys()
-                .collect()
-        }
-    };
-    Ok(paths
-        .into_iter()
-        .map(|path| String::from_utf8_lossy(&path).into_owned())
-        .collect())
-}
-
-/// What changed between two trees, in symbols. A missing old tree means the
-/// newer one is the whole change, which is what a root commit carries.
-pub(crate) fn changes_between(
-    repo: &Repo,
-    cache: &Cache,
-    old_tree: Option<Oid>,
-    new_tree: Oid,
-) -> Result<Vec<Change>> {
-    let before = match old_tree {
-        Some(tree) => symbols_of(&collect_files_tree(repo, cache, tree, module_of, None)?),
-        None => Symbols::new(),
-    };
-    let after = symbols_of(&collect_files_tree(repo, cache, new_tree, module_of, None)?);
-    Ok(etymon_semantic::compare(&before, &after))
-}
-
 fn diff_trees(repo: &Repo, cache: &Cache, comparison: &Comparison<'_>) -> Result<()> {
     let changes = changes_between(repo, cache, Some(comparison.old_tree), comparison.new_tree)?;
     let noise = if comparison.noise {
@@ -1037,15 +1004,6 @@ fn noise_files_trees(repo: &Repo, old_tree: Oid, new_tree: Oid) -> Result<Vec<(S
         }
     }
     Ok(out)
-}
-
-fn flatten_tree_oid(repo: &Repo, tree: Oid) -> Result<BTreeMap<Vec<u8>, Oid>> {
-    let trees = tree_cache_for(repo)?;
-    Ok(trees
-        .flatten(tree, repo.objects())?
-        .into_iter()
-        .map(|(path, (blob, _))| (path, blob))
-        .collect())
 }
 
 fn change_json(change: &Change) -> Value {
@@ -1448,97 +1406,6 @@ fn label(symbol: &etymon_semantic::Symbol) -> String {
     format!("{} {}", symbol.kind.as_str(), symbol.name)
 }
 
-pub(crate) fn cache_for(repo: &Repo) -> Result<Cache> {
-    Ok(Cache::open_with_artifacts(
-        Repo::metadata_dir(repo.root()).join("semantic"),
-        Some(repo.artifacts_dir()),
-    )?)
-}
-
-pub(crate) fn tree_cache_for(repo: &Repo) -> Result<TreeCache> {
-    Ok(TreeCache::open_with_artifacts(
-        Repo::metadata_dir(repo.root()).join("trees-v1"),
-        Some(repo.artifacts_dir()),
-    )?)
-}
-
-/// Extracts every supported file of a commit, through the cache.
-pub(crate) fn collect(
-    repo: &Repo,
-    cache: &Cache,
-    commit: Oid,
-) -> Result<Vec<(String, String, Extract)>> {
-    collect_files(repo, cache, commit, module_of, None)
-}
-
-fn collect_where(
-    repo: &Repo,
-    cache: &Cache,
-    commit: Oid,
-    module_of: fn(&str) -> Option<String>,
-) -> Result<Vec<(String, String, Extract)>> {
-    collect_files(repo, cache, commit, module_of, None)
-}
-
-/// The files of a commit, or only those named.
-///
-/// Reading a whole repository to answer a question about two files is the cost this
-/// avoids; the cache makes it affordable, not free.
-fn collect_files(
-    repo: &Repo,
-    cache: &Cache,
-    commit: Oid,
-    module_of: fn(&str) -> Option<String>,
-    only: Option<&BTreeSet<Vec<u8>>>,
-) -> Result<Vec<(String, String, Extract)>> {
-    let tree = tree_of(repo, commit)?;
-    collect_files_tree(repo, cache, tree, module_of, only)
-}
-
-/// The files of one tree, or only those named.
-fn collect_files_tree(
-    repo: &Repo,
-    cache: &Cache,
-    tree: Oid,
-    module_of: fn(&str) -> Option<String>,
-    only: Option<&BTreeSet<Vec<u8>>>,
-) -> Result<Vec<(String, String, Extract)>> {
-    let mut files = Vec::new();
-    let trees = tree_cache_for(repo)?;
-
-    for (path, (blob, _)) in trees.flatten(tree, repo.objects())? {
-        if let Some(only) = only
-            && !only.contains(&path)
-        {
-            continue;
-        }
-        let path = String::from_utf8_lossy(&path).into_owned();
-        let Some(extractor) = for_path(Path::new(&path)) else {
-            continue;
-        };
-        let Some(module) = module_of(&path) else {
-            continue;
-        };
-
-        let extract = match cache.get(blob, extractor.language(), extractor.version()) {
-            Some(extract) => extract,
-            None => {
-                let source = repo.objects().read_blob(blob)?;
-                // A file that does not parse is a file, not an error.
-                let Ok(extract) = extractor.extract(&source) else {
-                    continue;
-                };
-                cache.put(blob, extractor.version(), &extract)?;
-                extract
-            }
-        };
-
-        files.push((path, module, extract));
-    }
-
-    Ok(files)
-}
-
 /// The symbols of a revision, through the cache.
 pub(crate) fn symbols_at(repo: &Repo, cache: &Cache, commit: Oid) -> Result<Symbols> {
     Ok(symbols_of(&collect(repo, cache, commit)?))
@@ -1569,10 +1436,6 @@ pub(crate) fn extract_paths(
 
 fn any_module(path: &str) -> Option<String> {
     Some(path.to_string())
-}
-
-fn symbols_of(files: &[(String, String, Extract)]) -> Symbols {
-    symbols_of_all(files, &[])
 }
 
 fn symbols_of_all(
@@ -1641,77 +1504,6 @@ pub(crate) fn collect_tests(
     commit: Oid,
 ) -> Result<Vec<(String, String, Extract)>> {
     collect_where(repo, cache, commit, test_module_of)
-}
-
-fn test_module_of(path: &str) -> Option<String> {
-    let path = path.strip_prefix("./").unwrap_or(path);
-    let rest = path.strip_prefix("tests/")?;
-    let rest = rest.rsplit_once('.').map_or(rest, |(stem, _)| stem);
-    let mut parts: Vec<&str> = rest.split('/').collect();
-    let stem = parts.pop()?;
-    if !matches!(stem, "lib" | "main" | "mod" | "__init__" | "index") {
-        parts.push(stem);
-    }
-    Some(if parts.is_empty() {
-        "test".to_string()
-    } else {
-        format!("test::{}", parts.join("::"))
-    })
-}
-
-fn module_of(path: &str) -> Option<String> {
-    let path = path.strip_prefix("./").unwrap_or(path);
-    for excluded in ["tests/", "examples/", "benches/", "src/bin/"] {
-        if path.starts_with(excluded) {
-            return None;
-        }
-    }
-    for_path(Path::new(path))?;
-    let path = strip_source_root(path);
-
-    let (stem, extension) = path
-        .rsplit_once('.')
-        .map_or((path, ""), |(stem, extension)| (stem, extension));
-    let mut segments: Vec<&str> = stem.split('/').collect();
-    let stem = segments.pop()?;
-
-    let mut parts: Vec<String> = segments
-        .into_iter()
-        .filter(|part| !part.is_empty() && *part != "src")
-        .map(str::to_string)
-        .collect();
-
-    // A Go file belongs to its directory's package and a Java file to its
-    // package, so the file stem is not a module segment for them.
-    if !matches!(extension, "go" | "java")
-        && !matches!(stem, "lib" | "main" | "mod" | "__init__" | "index")
-    {
-        parts.push(stem.to_string());
-    }
-
-    Some(if parts.is_empty() {
-        "crate".to_string()
-    } else {
-        format!("crate::{}", parts.join("::"))
-    })
-}
-
-/// Drops the build-tool directory that precedes a JVM package path.
-fn strip_source_root(path: &str) -> &str {
-    const ROOTS: [&str; 8] = [
-        "src/main/java/",
-        "src/test/java/",
-        "src/main/kotlin/",
-        "src/test/kotlin/",
-        "src/main/scala/",
-        "src/test/scala/",
-        "src/main/groovy/",
-        "src/test/groovy/",
-    ];
-    ROOTS
-        .iter()
-        .find_map(|root| path.strip_prefix(root))
-        .unwrap_or(path)
 }
 
 /// Resolves a branch, a tag or an object identifier.
@@ -2170,61 +1962,6 @@ struct Pending {
     paths: Vec<Vec<u8>>,
 }
 
-/// The files whose content differs between two commits.
-fn changed_paths(
-    repo: &Repo,
-    base: Oid,
-    tip: Oid,
-    memo: &mut HashMap<Oid, BTreeMap<Vec<u8>, Oid>>,
-) -> Result<Vec<Vec<u8>>> {
-    let before_tree = tree_of(repo, base)?;
-    let after_tree = tree_of(repo, tip)?;
-    changed_paths_between(repo, before_tree, after_tree, memo)
-}
-
-pub(crate) fn changed_paths_between(
-    repo: &Repo,
-    before_tree: Oid,
-    after_tree: Oid,
-    memo: &mut HashMap<Oid, BTreeMap<Vec<u8>, Oid>>,
-) -> Result<Vec<Vec<u8>>> {
-    for tree in [before_tree, after_tree] {
-        if memo.contains_key(&tree) {
-            continue;
-        }
-        let mut map = BTreeMap::new();
-        let trees = tree_cache_for(repo)?;
-        for (path, (blob, _)) in trees.flatten(tree, repo.objects())? {
-            map.insert(path, blob);
-        }
-        memo.insert(tree, map);
-    }
-
-    let (before, after) = (&memo[&before_tree], &memo[&after_tree]);
-    let mut paths: Vec<Vec<u8>> = before
-        .iter()
-        .filter(|(path, blob)| after.get(*path) != Some(blob))
-        .map(|(path, _)| path.clone())
-        .chain(
-            after
-                .iter()
-                .filter(|(path, _)| !before.contains_key(*path))
-                .map(|(path, _)| path.clone()),
-        )
-        .collect();
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
-}
-
-/// The tree of a commit.
-pub(crate) fn tree_of(repo: &Repo, commit: Oid) -> Result<Oid> {
-    match repo.read_object(commit)? {
-        Object::Commit(commit) => Ok(commit.tree),
-        _ => bail!("{commit} is not a commit"),
-    }
-}
-
 /// How many commits `tip` has that `base` does not.
 fn count_between(repo: &Repo, base: Oid, tip: Oid) -> Result<usize> {
     let mut seen: HashSet<Oid> = HashSet::new();
@@ -2426,7 +2163,8 @@ pub fn conflicts(ours: &str, theirs: &str, base: Option<&str>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RevisionOp, module_of, split_revision, strip_source_root};
+    use super::{RevisionOp, split_revision};
+    use etymon_changes::{module_of, strip_source_root};
 
     #[test]
     fn a_jvm_source_root_is_not_part_of_the_module() {

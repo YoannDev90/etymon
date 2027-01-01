@@ -25,6 +25,7 @@ blake3 = { workspace = true }
 etymon-audit = { path = "../etymon-audit", version = "0.5.0" }
 etymon-auth = { path = "../etymon-auth", version = "0.5.0" }
 etymon-cas = { path = "../etymon-cas", version = "0.5.0" }
+etymon-changes = { path = "../etymon-changes", version = "0.5.0" }
 etymon-client = { path = "../etymon-client", version = "0.5.0" }
 etymon-codegraph = { path = "../etymon-codegraph", version = "0.5.0" }
 etymon-core = { path = "../etymon-core", version = "0.5.0" }
