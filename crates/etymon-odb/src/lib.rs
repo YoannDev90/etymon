@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -167,6 +168,7 @@ pub struct ObjectDb {
     dictionary: Option<Arc<[u8]>>,
     dictionaries: Dictionaries,
     bundles: Arc<Mutex<Option<Arc<Bundles>>>>,
+    readers: Arc<Mutex<HashMap<PathBuf, Arc<File>>>>,
 }
 
 /// The bundles a store holds, loaded once per handle.
@@ -243,6 +245,7 @@ impl ObjectDb {
             dictionary,
             dictionaries,
             bundles: Arc::new(Mutex::new(None)),
+            readers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -592,11 +595,27 @@ impl ObjectDb {
 
     /// Reads a bundled entry's bytes, without decoding them.
     fn bundled_bytes(&self, data: &Path, entry: bundle::Entry) -> Result<Vec<u8>, Error> {
-        let mut file = File::open(data)?;
-        file.seek(SeekFrom::Start(entry.offset))?;
+        let file = self.bundle_reader(data)?;
         let mut bytes = vec![0u8; entry.length as usize];
-        file.read_exact(&mut bytes)?;
+        file.read_exact_at(&mut bytes, entry.offset)?;
         Ok(bytes)
+    }
+
+    /// Returns a descriptor for a bundle file, kept open across reads.
+    ///
+    /// A diff or a log reads thousands of entries from the same few bundles;
+    /// opening and seeking the file for each one costs more than reading it.
+    fn bundle_reader(&self, data: &Path) -> Result<Arc<File>, Error> {
+        let mut readers = self
+            .readers
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(file) = readers.get(data) {
+            return Ok(file.clone());
+        }
+        let file = Arc::new(File::open(data)?);
+        readers.insert(data.to_path_buf(), file.clone());
+        Ok(file)
     }
 
     /// Writes a decoded object and returns its identifier.

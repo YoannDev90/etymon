@@ -811,6 +811,8 @@ etymon, `git` and `jj`, on a copy each. Nothing here is a claim about the others
 designs: it is what one machine, one afternoon and one shape say.
 
 Shape: `git/git` at 83 404 commits and 4 882 files at HEAD, a bare clone of 330 MB.
+The etymon rows are measured on the store the import produced, which already holds
+its objects in 28 bundles.
 Machine: 15 GiB RAM, 4 cores, overlayfs on a container disk, `git 2.47.3`,
 `jj 0.48.0`, etymon built `--release`. Each row is the median of four to six runs
 after one warm-up, on an otherwise quiet machine; the adoption rows are one run on
@@ -819,28 +821,51 @@ a fresh copy, because they cannot be repeated on the same repository.
 
 | Operation | etymon | git | jj |
 |---|---|---|---|
-| Adopt the repository | 110 s, 5.0 GB store | 1.33 s, 79 MiB | 2.83 s, 233 MiB |
-| `status`, clean | 237 ms, 14 MiB | 18 ms, 14 MiB | 40 ms, 233 MiB |
-| `status`, clean, index warm | 104 ms | — | — |
-| `log --oneline`, whole history | 2 016 ms, 107 MiB | 746 ms, 66 MiB | 40 ms, 233 MiB |
-| `diff HEAD~1 HEAD` | 10 ms | 3 ms | 40 ms |
+| Adopt the repository | 101 s, 4.0 GB store in 28 files | 1.21 s, 79 MiB | 3.58 s, 230 MiB |
+| Then `repack --bundle` | 620 s, 3.5 GB, 28 files | — | — |
+| `status`, clean | 341 ms, 99 MiB | 17 ms, 10 MiB | 44 ms, 38 MiB |
+| `log --oneline`, whole history | 1 311 ms, 188 MiB | 775 ms, 66 MiB | 41 ms, 37 MiB |
+| `diff HEAD~1 HEAD` | 132 ms, 99 MiB | 4 ms, 10 MiB | 48 ms, 39 MiB |
+| `commit` ten files | 347 ms, 101 MiB | 17 ms, 16 MiB | 106 ms, 55 MiB |
 
 Read that table with its three traps:
 
 - **"Adopt" is not the same work.** `git clone` copies a pack it already has. `jj`
   copies nothing: it references Git's objects and keeps 9.4 MB of its own state.
-  Etymon decodes every object, re-encodes it canonically and writes it as its own
-  file. The like-for-like comparison for the write side is `git unpack-objects` on
-  the same pack, which takes **317 s** and produces 4.6 GB of loose objects, against
-  etymon's 110 s and 5.0 GB.
-- **The store is 15× the pack.** 330 MB of packed Git becomes 5.0 GB of objects,
-  because every version of every file is stored whole where Git keeps deltas. That
+  Etymon decodes every object, re-encodes it canonically and writes it into its
+  own store. The like-for-like comparison for the write side is `git unpack-objects`
+  on the same pack, which takes **317 s** and produces 4.6 GB of loose objects,
+  against etymon's 101 s and 4.0 GB in 28 files.
+- **The store is 10× the pack.** 330 MB of packed Git becomes 4.0 GB of objects,
+  because every version of every file is stored whole where Git keeps deltas.
+  Storing many objects per file and delta-ing the versions against each other
+  brings it to 3.5 GB (below); the remaining gap is that a delta here is against
+  the previous version only, while Git searches its whole window for a base. That
   ratio, not the seconds, is what keeps a large repository out of reach: linux
-  (~5.5 GB pack) needs ~80 GB and gecko more, which is issue #106.
+  (~5.5 GB pack) needs ~60 GB and gecko more, which is issue #106.
 - **`status` without an index hashes the whole worktree.** 237 ms is the cold path;
   with an index built by a commit through the daemon it is 104 ms, and git's 18 ms is
   a stat-only path over a warm index. The gap is the same shape: etymon has no
   cheap stamp for a repository it has not committed into yet.
+
+### Bundles: the same rows on one file per store
+
+`repack --bundle` moves the store from one file per object to a handful of files,
+which is the change that makes the file *count* stop depending on the repository.
+Measured on the same shape: 427 057 objects in 427 057 files before, 28 files
+after, 4.25 GB to 3.67 GB, in 620 s, with 24 328 of the entries stored as deltas
+against a base. `rust-lang/cargo` (202 118 objects) goes from 489 MB in 202 118
+files to 367 MB in 4 files in 124 s.
+
+The bundle itself is not faster or slower to read than a loose file once the
+descriptor is kept open — `diff HEAD~1 HEAD` on the `cargo` shape is 62 ms bundled
+against 70 ms loose, `status` 226 ms against 1 094 ms, because 200 000 files cost
+more to look up in the directory than 4 do. What changed is the write side and
+the file count.
+
+The import's peak RSS is 8.7 GB on this shape, up from 4.0 GB of store: the
+importer holds the batch it has not written yet plus one index entry per object.
+It is the next thing to attack, and it is why the daemon story mentions memory.
 
 `etymon blame` is not in the table on purpose: it attributes *symbols* to the commit
 that introduced them, not lines to commits, so putting it beside `git blame` would
