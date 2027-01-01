@@ -29,7 +29,6 @@ impl Identity {
         if name.is_empty()
             || name.trim_end() != name
             || name.contains(['<', '>', '\n', '\r'])
-            || email.is_empty()
             || email.trim_end() != email
             || email.contains(['<', '>', '\n', '\r'])
         {

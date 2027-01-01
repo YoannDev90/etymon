@@ -208,6 +208,9 @@ committer: <identity>
 
 `identity` is `Name <email> <unix-seconds> <tz>`, for example
 `Ada <ada@example.com> 1795000000 +0100`. The timezone is `+HHMM` or `-HHMM`.
+The name is non-empty; the email may be empty (`Deploy from CI <>`), because Git
+writes that for an unconfigured or automated committer and a repository that
+contains one must still import.
 
 `tree`, `author` and `committer` are required. `parent` may repeat. A commit
 with no parent is a root commit.

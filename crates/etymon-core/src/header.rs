@@ -142,6 +142,16 @@ impl HeaderBlock {
     }
 }
 
+/// Whether a header key is representable in this format.
+///
+/// Git allows any key without a space, including `HG:extra` from a Mercurial
+/// bridge; such a key is not this format's, so the Git bridge stores it escaped
+/// instead of refusing the commit.
+#[must_use]
+pub fn is_valid_header_key(key: &str) -> bool {
+    valid_key(key)
+}
+
 fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key

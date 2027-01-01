@@ -462,14 +462,15 @@ are all closed; what remains is design detail to settle as the code lands.
       file and its index, with the pack durable before any ref names it.
 - [x] The fidelity report lists every skipped ref or unsupported tree mode, and the
       same fields are available with `--json`.
-- [ ] **Git metadata that is not UTF-8.** The format's strings are UTF-8 and the
-      bridge promises that export rebuilds the Git bytes, so the two cannot both
-      hold for a commit header with a Latin-1 or Shift-JIS name. Today the ref is
-      refused: `git/git` has exactly one such commit in 83 404 (`7eb93c8`) and that
-      loses `refs/heads/master`. The four routes — raw bytes in the object model,
-      a declared-or-guessed charset recorded in `extra`, a per-commit refusal, a
-      lossy decode — are laid out with their costs in issue #105. This is a format
-      decision, not a bridge bug.
+- [x] **Git metadata that is not UTF-8.** Settled by carrying the bytes rather than
+      guessing a charset: a header value that is not UTF-8 is decoded as Latin-1,
+      which is a bijection over bytes, and the field is marked in `extra` with
+      `etymon-git-latin1-<field>: 1`; export writes the original bytes back, so the
+      commit keeps its Git object id. A header key outside this format's grammar is
+      stored as `etymon-git-raw-header: <hex key> <hex value>`. Both are bridge
+      metadata, never written to Git. `git/git`'s `7eb93c8` and `rust-lang/cargo`'s
+      `HG:extra` commits now import (#105), and an identity may have an empty email
+      because Git writes `Deploy from CI <>`.
 - [x] A tree mode is read by its type and its execute bit, not by an exact string:
       git.git's `100664` (a regular file with the group-write bit, only warned
       about by Git's `fsck`) imports as a regular file.
