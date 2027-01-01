@@ -829,3 +829,105 @@ fn backup_restores_child_repositories() {
     assert!(child.join(".etymon/repo").is_file());
     ok(run(&target, &["fsck", "--recursive"]));
 }
+
+/// A Git worktree with one commit, ready to attach to.
+fn git_repository(dir: &Path) {
+    git(dir, &["init", "-q"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "user.name", "Test User"]);
+    write(dir, "a.txt", "one\n");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "one"]);
+}
+
+#[test]
+fn a_colocated_commit_is_visible_to_git_and_a_git_commit_is_visible_after_a_sync() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_repository(dir.path());
+
+    let attached = ok(run(dir.path(), &["init", "--git"]));
+    assert!(attached.contains("attached"), "{attached}");
+    // Git's index and the worktree are untouched by attaching.
+    assert_eq!(git(dir.path(), &["status", "--porcelain"]), "");
+    assert_eq!(git(dir.path(), &["ls-files"]), "a.txt\n");
+
+    // A commit made here is a Git commit too.
+    write(dir.path(), "a.txt", "one\ntwo\n");
+    commit(dir.path(), "two");
+    let log = git(dir.path(), &["log", "--format=%s"]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["two", "one"]);
+    assert_eq!(git(dir.path(), &["status", "--porcelain"]), "");
+    // The Git database is metadata, never content.
+    assert_eq!(git(dir.path(), &["ls-files"]), "a.txt\n");
+
+    // A commit made by Git is visible here after a sync.
+    write(dir.path(), "a.txt", "one\ntwo\nthree\n");
+    git(dir.path(), &["commit", "-qam", "three"]);
+    ok(run(dir.path(), &["git", "sync"]));
+    let history = ok(run(dir.path(), &["log", "--oneline"]));
+    assert!(history.contains("three"), "{history}");
+    assert!(history.contains("two"), "{history}");
+}
+
+#[test]
+fn a_mirror_refuses_a_branch_git_moved_and_says_what_to_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_repository(dir.path());
+    ok(run(dir.path(), &["init", "--git"]));
+
+    write(dir.path(), "a.txt", "one\ntwo\n");
+    git(dir.path(), &["commit", "-qam", "two"]);
+
+    let refused = run(dir.path(), &["git", "mirror"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("moved since the last sync"), "{stderr}");
+    assert!(stderr.contains("etymon git sync"), "{stderr}");
+
+    ok(run(dir.path(), &["git", "sync"]));
+    ok(run(dir.path(), &["git", "mirror"]));
+}
+
+#[test]
+fn a_colocated_commit_can_skip_the_mirror_and_a_mirror_can_repair_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_repository(dir.path());
+    ok(run(dir.path(), &["init", "--git"]));
+
+    write(dir.path(), "a.txt", "one\ntwo\n");
+    ok(run(dir.path(), &["commit", "-m", "two", "--no-mirror"]));
+    // The commit is in the log and not in Git.
+    let log = git(dir.path(), &["log", "--format=%s"]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["one"]);
+
+    ok(run(dir.path(), &["git", "mirror"]));
+    let log = git(dir.path(), &["log", "--format=%s"]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["two", "one"]);
+
+    // The switch turns it off for a script too.
+    write(dir.path(), "a.txt", "one\ntwo\nthree\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_etymon"))
+        .current_dir(dir.path())
+        .env("ETYMON_NO_DAEMON", "1")
+        .env("ETYMON_COLOCATED_MIRROR", "0")
+        .args(["commit", "-m", "three"])
+        .output()
+        .expect("run etymon");
+    assert!(output.status.success());
+    let log = git(dir.path(), &["log", "--format=%s"]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), vec!["two", "one"]);
+}
+
+#[test]
+fn detaching_leaves_the_git_repository_exactly_as_git_left_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_repository(dir.path());
+    ok(run(dir.path(), &["init", "--git"]));
+    write(dir.path(), "a.txt", "one\ntwo\n");
+    commit(dir.path(), "two");
+
+    fs::remove_dir_all(dir.path().join(".etymon")).expect("remove the metadata");
+    assert_eq!(git(dir.path(), &["status", "--porcelain"]), "");
+    assert_eq!(git(dir.path(), &["log", "--format=%s"]).lines().count(), 2);
+    assert!(git(dir.path(), &["fsck", "--no-progress"]).is_empty());
+}

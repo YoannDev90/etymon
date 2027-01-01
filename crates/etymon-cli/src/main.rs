@@ -5,8 +5,8 @@ mod audit;
 mod backup;
 mod bisect;
 mod cas;
+mod colocated;
 mod completion;
-mod man;
 mod config;
 mod context;
 mod credentials;
@@ -24,6 +24,7 @@ mod index;
 mod journal;
 mod json;
 mod lineage;
+mod man;
 mod mcp;
 mod merge;
 mod names;
@@ -346,6 +347,14 @@ pub enum GitAction {
         #[arg(long)]
         pack: bool,
     },
+    /// Write this repository's commits into the Git repository beside it.
+    Mirror {
+        /// Branch to mirror; defaults to the branch HEAD follows.
+        #[arg(short, long)]
+        branch: Option<String>,
+    },
+    /// Bring commits made by Git into this repository.
+    Sync,
 }
 
 /// What to do with the content-addressed object plane.
@@ -519,6 +528,9 @@ enum Command {
         /// Directory to initialise.
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Import the Git repository beside it and mirror commits into it.
+        #[arg(long)]
+        git: bool,
     },
     /// Resolve a revision to an object id.
     RevParse {
@@ -819,6 +831,9 @@ enum Command {
         /// Skip the pre-commit and commit-msg hooks.
         #[arg(long)]
         no_verify: bool,
+        /// Do not mirror the commit into the Git repository beside this one.
+        #[arg(long)]
+        no_mirror: bool,
     },
     /// Send queued offline commits to the daemon.
     Sync,
@@ -2108,7 +2123,13 @@ fn run_human(command: Command) -> Result<()> {
             &paths,
             false,
         ),
-        Command::Init { path } => objects::init(&path),
+        Command::Init { path, git } => {
+            objects::init(&path)?;
+            if git {
+                crate::colocated::attach(&path)?;
+            }
+            Ok(())
+        }
         Command::HashObject { stdin, write, path } => {
             objects::hash_object(stdin, write, path.as_deref())
         }
@@ -2130,13 +2151,21 @@ fn run_human(command: Command) -> Result<()> {
             branch,
             offline,
             no_verify,
-        } => history::commit(
-            message.as_deref(),
-            branch.as_deref(),
-            offline || std::env::var_os("ETYMON_OFFLINE").is_some(),
-            !no_verify,
-            amend,
-        ),
+            no_mirror,
+        } => {
+            let offline = offline || std::env::var_os("ETYMON_OFFLINE").is_some();
+            history::commit(
+                message.as_deref(),
+                branch.as_deref(),
+                offline,
+                !no_verify,
+                amend,
+            )?;
+            if !offline && !no_mirror {
+                crate::colocated::after_commit()?;
+            }
+            Ok(())
+        }
         Command::Sync => history::sync(),
         Command::Hook { action } => hooks::run(action, false),
         Command::Clone {

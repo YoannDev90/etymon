@@ -118,6 +118,21 @@ plugin can be swapped out of review. `review` needs the approver recorded in
   workflow builds x86-64 and arm64 for Linux, generates a CycloneDX SBOM per
   architecture, signs every artifact with Sigstore keyless signing, and renders
   `etymon.rb` from the two archive checksums.
+- Colocated mode (#102): `etymon init --git` imports the Git repository beside the
+  worktree and writes `.etymon/colocated` (`colocated: 1`, `git: <path>`, and one
+  `mirror: <ref> <git id> <etymon id>` line per ref). The recorded pair is what
+  makes a mirror cheap (the export starts there) and safe (a ref Git moved is
+  refused). A commit mirrors by default through `etymon_git::mirror`, then
+  `git reset -q --mixed` refreshes Git's index; `--no-mirror` and
+  `ETYMON_COLOCATED_MIRROR=0` skip it, `etymon git mirror`/`sync` are the manual
+  repairs. A mirror costs the tree of the new commit, not the history. `.git` is
+  metadata: the watcher path in `etymon_repo::worktree::ignored` drops it, and it
+  had to — before that, a colocated commit recorded `.git/objects` as content.
+- `etymon man [--out DIR]` renders the manual from the `clap` definition
+  (`clap_mangen`), one page per command, nested ones named `etymon-git-import.1`;
+  the `.deb` installs them compressed. `clap` needs its `string` feature for
+  `Command::name(String)`. Symbol completion exists for bash, zsh and fish in
+  `crates/etymon-cli/src/completion.rs`, all of it calling `etymon names --prefix`.
 - `install.sh` is the Linux installer: it resolves the latest tag (or
   `ETYMON_VERSION`), verifies the archive `.sha256`, and installs `etymon` and
   `etyemond`. `--auto-update` writes `etymon-update.service`/`.timer` for

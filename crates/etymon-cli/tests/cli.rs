@@ -6176,10 +6176,7 @@ fn completion_scripts_are_generated() {
 fn every_shell_gets_the_symbol_completion_it_can_take() {
     let dir = tempfile::tempdir().expect("tempdir");
 
-    let bash = stdout(&run(
-        dir.path(),
-        &["completion", "bash", "--symbols"],
-    ));
+    let bash = stdout(&run(dir.path(), &["completion", "bash", "--symbols"]));
     assert!(bash.contains("_etymon_symbols"));
     assert!(bash.contains("etymon names --prefix"));
 
@@ -6188,10 +6185,7 @@ fn every_shell_gets_the_symbol_completion_it_can_take() {
     assert!(zsh.contains("compdef _etymon_with_symbols etymon"));
     assert!(zsh.contains("etymon names --prefix"));
 
-    let fish = stdout(&run(
-        dir.path(),
-        &["completion", "fish", "--symbols"],
-    ));
+    let fish = stdout(&run(dir.path(), &["completion", "fish", "--symbols"]));
     assert!(fish.contains("__fish_seen_subcommand_from"));
     assert!(fish.contains("etymon names --prefix"));
 
@@ -6210,10 +6204,7 @@ fn man_pages_render_for_every_command() {
     assert!(top.contains("Version control that understands your code"));
 
     let out = dir.path().join("man");
-    let written = run(
-        dir.path(),
-        &["man", "--out", out.to_str().expect("utf8")],
-    );
+    let written = run(dir.path(), &["man", "--out", out.to_str().expect("utf8")]);
     assert!(written.status.success());
     let page = fs::read_to_string(out.join("etymon-commit.1")).expect("commit page");
     assert!(page.contains(".TH etymon-commit 1"));

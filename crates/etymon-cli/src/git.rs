@@ -1,5 +1,7 @@
 //! Git import and export commands.
 
+use std::path::Path;
+
 use anyhow::{Context, Result};
 use etymon_git::Report;
 use serde_json::json;
@@ -34,6 +36,8 @@ pub fn run(action: GitAction, json_output: bool) -> Result<()> {
                 .with_context(|| format!("import {}", path.display()))?;
             emit("git-import", &report, json_output)
         }
+        GitAction::Mirror { branch } => crate::colocated::mirror(Path::new("."), branch.as_deref()),
+        GitAction::Sync => crate::colocated::sync(Path::new(".")),
         GitAction::Export { path, pack } => {
             let repo = discover()?;
             let report = if pack {

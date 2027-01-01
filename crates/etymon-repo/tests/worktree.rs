@@ -204,6 +204,40 @@ fn nested_repository_state_and_workspaces_are_not_content() {
 }
 
 #[test]
+fn the_git_database_is_not_content_even_when_the_watcher_names_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+    let work = repo.root().join("work");
+    fs::create_dir_all(work.join(".git/objects/ab")).expect("mkdir");
+    fs::write(work.join(".git/index"), b"index").expect("write");
+    fs::write(work.join(".git/objects/ab/cdef"), b"object").expect("write");
+    fs::create_dir_all(work.join("nested/.git")).expect("mkdir");
+    fs::write(work.join("nested/.git/HEAD"), b"ref: refs/heads/main\n").expect("write");
+    fs::write(work.join("kept.txt"), b"kept\n").expect("write");
+
+    let scan = scan_files_reusing(&work, repo.objects(), &Index::default()).expect("scan");
+    assert!(scan.files.contains_key(b"kept.txt".as_slice()));
+    assert!(!scan.files.contains_key(b".git/index".as_slice()));
+    assert!(!scan.files.contains_key(b".git/objects/ab/cdef".as_slice()));
+    assert!(!scan.files.contains_key(b"nested/.git/HEAD".as_slice()));
+
+    // The watcher reports the Git database changing on every commit; those paths
+    // must not reach the tree through the dirty list either.
+    let mut dirty = std::collections::BTreeSet::new();
+    dirty.insert(b".git/index".to_vec());
+    dirty.insert(b".git/objects/ab/cdef".to_vec());
+    let watched =
+        scan_files_watching(&work, repo.objects(), &scan.index, &dirty).expect("watching scan");
+    assert!(!watched.files.contains_key(b".git/index".as_slice()));
+    assert!(
+        !watched
+            .files
+            .contains_key(b".git/objects/ab/cdef".as_slice())
+    );
+    assert!(watched.files.contains_key(b"kept.txt".as_slice()));
+}
+
+#[test]
 fn a_fifo_is_skipped_instead_of_blocking_the_scan() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = Repo::init(dir.path()).expect("init");

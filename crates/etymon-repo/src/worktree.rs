@@ -558,13 +558,15 @@ fn mode_of(metadata: &fs::Metadata) -> EntryMode {
 
 /// Whether `path` is repository or workspace metadata rather than content.
 ///
-/// A watcher path is relative to the tree root. `.etymon` is skipped at any depth
-/// so a nested repository's state is not committed, and every directory carrying a
-/// workspace marker is skipped with its subtree.
+/// A watcher path is relative to the tree root. `.etymon` and `.git` are skipped at
+/// any depth so a nested repository's state is not committed — including the Git
+/// database of the repository this one is colocated with, which the watcher sees
+/// change on every commit — and every directory carrying a workspace marker is
+/// skipped with its subtree.
 fn ignored(root: &Path, path: &[u8], ignore: &Ignore) -> bool {
     if path
         .split(|&byte| byte == b'/')
-        .any(|part| part == b".etymon")
+        .any(|part| part == b".etymon" || part == b".git")
     {
         return true;
     }

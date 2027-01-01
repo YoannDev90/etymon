@@ -51,6 +51,8 @@ fn write_pages(
 /// `clap_mangen` reads the page's name from the command, so the command is named
 /// after the page rather than after the binary.
 fn rename(mut command: Command, name: &str) -> Command {
-    command = command.name(name.to_string()).bin_name(name.replace('-', " "));
+    command = command
+        .name(name.to_string())
+        .bin_name(name.replace('-', " "));
     command
 }

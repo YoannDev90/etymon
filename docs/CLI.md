@@ -101,6 +101,16 @@ and `EDITOR`; `etymon commit` without `-m` opens it on
 clap parses the arguments. `color.ui = never|auto|always` controls color on a
 terminal; `--json` is the machine form.
 
+## Colocated mode
+
+`etymon init --git` creates the repository and imports the Git repository in the
+same directory, recording the link in `.etymon/colocated`; `docs/GIT.md` has the
+format and the guarantees. From then on `etymon commit` mirrors into Git by
+default, `--no-mirror` (or `ETYMON_COLOCATED_MIRROR=0`) skips that, `etymon git
+mirror [--branch NAME]` writes the commits by hand, and `etymon git sync` imports
+what `git` did. Leaving is `rm -rf .etymon`: no Git object, ref or tracked file is
+ever modified by the mode, and `.etymon/` is added to `.git/info/exclude`.
+
 ## Staging
 
 `.etymon/stage` holds the paths staged for the next commit, relative to the

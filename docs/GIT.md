@@ -205,6 +205,63 @@ every nesting level.
 
 ## Tests
 
+## Colocated mode
+
+Trying a version control system costs a migration, and that is the reason most
+people never try one. A colocated repository removes the cost: `.etymon` sits
+beside `.git`, both tools see the same worktree, and nothing in Git's history is
+ever rewritten.
+
+```sh
+cd existing-git-repo
+etymon init --git          # import, then record the link
+etymon commit -m "…"       # the commit is a Git commit too
+git commit -am "…"         # and this one is visible after the next line
+etymon git sync
+rm -rf .etymon             # leave: Git is exactly what Git left
+```
+
+`init --git` imports the repository, points `.etymon/HEAD` at the branch Git has
+checked out, writes `.etymon/colocated` and adds `.etymon/` to
+`.git/info/exclude` so `git status` stays clean. It does not modify a Git object,
+ref or tracked file.
+
+`.etymon/colocated` is local metadata:
+
+```text
+colocated: 1
+git: .git
+mirror: refs/heads/main <git id> <etymon id>
+```
+
+The `mirror:` line is the last Git id written for that ref and the Etymon commit
+it came from. It is what makes a mirror cheap and safe:
+
+- **cheap**, because the export starts from the recorded Etymon commit, so it
+  encodes the new commit and its tree, not the history behind it;
+- **safe**, because a ref whose Git value no longer matches the recorded one
+  refuses the mirror. Overwriting a Git commit is the one thing this mode must
+  never do; `etymon git sync` is the way forward, and it says so.
+
+A commit in a colocated repository mirrors by default: the objects are written
+into `.git/objects`, the branch ref moves, and `git reset --mixed` rewrites Git's
+index from `HEAD` so `git status` does not report the previous tree. `git reset`
+never touches a file, and a Git that is missing only costs a warning.
+`--no-mirror` and `ETYMON_COLOCATED_MIRROR=0` turn the automatic mirror off, for a
+script that wants the log alone; `etymon git mirror` repairs a commit that was not
+mirrored, and `etymon git sync` imports what Git did.
+
+What a mirror costs is the tree of the new commit: every blob and subtree is
+re-encoded to learn its Git id, and only the ones Git does not already have are
+written. On a repository of tens of thousands of files that is a noticeable pause
+per commit, which is what `ETYMON_COLOCATED_MIRROR=0` is for.
+
+The Git database is metadata: `.git` is skipped by the scan at any depth, and so
+is a `.git` file (a worktree or a submodule). The daemon's watcher sees `.git`
+change on every commit, so the dirty path drops it too — a colocated commit once
+recorded `.git/objects` as content, and the test
+`the_git_database_is_not_content_even_when_the_watcher_names_it` is that lesson.
+
 `crates/etymon-git/tests/roundtrip.rs` uses the real `git` command to build:
 a repository with a nested tree, an executable, a symlink and an annotated tag;
 a merge commit and a gitlink; a commit with an unknown header; packed

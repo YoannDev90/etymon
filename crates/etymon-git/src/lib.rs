@@ -1456,6 +1456,206 @@ impl Importer<'_> {
     }
 }
 
+/// The link between an Etymon repository and the Git repository beside it.
+///
+/// A colocated repository is the way to try Etymon on work that already lives in
+/// Git: `.etymon` sits next to `.git`, both tools see the same worktree, and
+/// neither rewrites the other's history. The file records the last Git id written
+/// for each ref, so a branch that moved on the Git side is noticed instead of
+/// overwritten, and the Etymon commit that id belongs to, so a mirror encodes only
+/// what changed since.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Colocated {
+    /// The Git directory, as written; relative paths are relative to the root.
+    pub git_dir: PathBuf,
+    /// One entry per mirrored ref: the Git id and the Etymon commit it came from.
+    pub mirrored: BTreeMap<String, (GitOid, Oid)>,
+}
+
+/// The version line of `.etymon/colocated`.
+const COLOCATED_HEADER: &str = "colocated: 1";
+
+/// Where the link is recorded.
+#[must_use]
+pub fn colocated_path(repo: &Repo) -> PathBuf {
+    Repo::metadata_dir(repo.root()).join("colocated")
+}
+
+impl Colocated {
+    /// Reads the link, or `None` when this repository is not colocated.
+    pub fn read(repo: &Repo) -> Result<Option<Self>, Error> {
+        let path = colocated_path(repo);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(Error::Io(error)),
+        };
+        let mut colocated = Colocated::default();
+        for (number, line) in text.lines().enumerate() {
+            if number == 0 {
+                if line != COLOCATED_HEADER {
+                    return Err(Error::Malformed(format!(
+                        "{}: unknown header {line:?}",
+                        path.display()
+                    )));
+                }
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("git: ") {
+                colocated.git_dir = PathBuf::from(value);
+            } else if let Some(rest) = line.strip_prefix("mirror: ") {
+                let mut parts = rest.split(' ');
+                let (Some(name), Some(git), Some(oid), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(Error::Malformed(format!(
+                        "{}:{}: expected `mirror: <ref> <git id> <etymon id>`",
+                        path.display(),
+                        number + 1
+                    )));
+                };
+                let git = GitOid::from_hex(git)?;
+                let oid = Oid::from_hex(oid)
+                    .map_err(|error| Error::Malformed(format!("{}: {error}", path.display())))?;
+                colocated.mirrored.insert(name.to_string(), (git, oid));
+            } else if !line.trim().is_empty() {
+                return Err(Error::Malformed(format!(
+                    "{}:{}: unknown line {line:?}",
+                    path.display(),
+                    number + 1
+                )));
+            }
+        }
+        if colocated.git_dir.as_os_str().is_empty() {
+            return Err(Error::Malformed(format!(
+                "{}: no `git:` line",
+                path.display()
+            )));
+        }
+        Ok(Some(colocated))
+    }
+
+    /// Records the link, durably enough: losing it only loses the refusal.
+    pub fn write(&self, repo: &Repo) -> Result<(), Error> {
+        let mut text = String::from(COLOCATED_HEADER);
+        text.push('\n');
+        text.push_str(&format!("git: {}\n", self.git_dir.display()));
+        for (name, (git, oid)) in &self.mirrored {
+            text.push_str(&format!(
+                "mirror: {name} {} {}\n",
+                git.to_hex(),
+                oid.to_hex()
+            ));
+        }
+        let path = colocated_path(repo);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        atomic_write_relaxed(&path, text.as_bytes())?;
+        Ok(())
+    }
+
+    /// The Git directory, resolved against the repository root.
+    #[must_use]
+    pub fn resolved_git_dir(&self, repo: &Repo) -> PathBuf {
+        if self.git_dir.is_absolute() {
+            self.git_dir.clone()
+        } else {
+            repo.root().join(&self.git_dir)
+        }
+    }
+}
+
+/// What Git has checked out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitHead {
+    /// A symbolic ref, such as `refs/heads/main`.
+    Branch(String),
+    /// A raw commit id, when Git is on a detached head.
+    Detached(GitOid),
+}
+
+impl GitHead {
+    /// The ref name, when Git is on a branch.
+    #[must_use]
+    pub fn ref_name(&self) -> Option<&str> {
+        match self {
+            Self::Branch(name) => Some(name),
+            Self::Detached(_) => None,
+        }
+    }
+}
+
+/// Reads the refs of a Git repository, without importing anything.
+pub fn git_refs(worktree: &Path) -> Result<BTreeMap<String, GitOid>, Error> {
+    let git_dir = resolve_git_dir(worktree)?;
+    let hash = read_git_hash(&git_dir)?;
+    read_refs(&git_dir, hash)
+}
+
+/// Reads what Git has checked out in `worktree`.
+pub fn git_head(worktree: &Path) -> Result<GitHead, Error> {
+    let git_dir = resolve_git_dir(worktree)?;
+    let text = fs::read_to_string(git_dir.join("HEAD"))?;
+    let text = text.trim();
+    if let Some(name) = text.strip_prefix("ref:") {
+        return Ok(GitHead::Branch(name.trim().to_string()));
+    }
+    Ok(GitHead::Detached(GitOid::from_hex(text)?))
+}
+
+/// Writes the objects of `names` into the Git repository beside this one and
+/// moves those refs, leaving every other ref and `HEAD` alone.
+///
+/// `known` are pairs the caller already knows — normally the tip of each ref at
+/// the last sync — so the export stops there instead of re-encoding history.
+pub fn mirror(
+    repo: &Repo,
+    git_dir: &Path,
+    names: &[String],
+    known: &[(Oid, GitOid)],
+) -> Result<(Report, BTreeMap<String, GitOid>), Error> {
+    if !git_dir.join("objects").is_dir() {
+        return Err(Error::Unsupported(format!(
+            "{} is not a Git object store",
+            git_dir.display()
+        )));
+    }
+    let hash = read_git_hash(git_dir)?;
+    let sidecar = read_git_sidecar(repo)?;
+    if sidecar.hash != hash {
+        return Err(Error::Unsupported(format!(
+            "the imported repository uses {}, but the target uses {}",
+            sidecar.hash.name(),
+            hash.name()
+        )));
+    }
+    let log = Log::open(repo.log_dir())?;
+    let mut exporter = Exporter {
+        repo,
+        git_dir: git_dir.to_path_buf(),
+        hash,
+        objects: known.iter().copied().collect(),
+        packed: None,
+        report: Report::default(),
+    };
+    let mut written = BTreeMap::new();
+    for name in names {
+        let Some(oid) = log.state().refs.get(name).copied() else {
+            return Err(Error::Unsupported(format!("{name} is not a ref here")));
+        };
+        let git_oid = exporter.export_object(oid)?;
+        written.insert(name.clone(), git_oid);
+    }
+    // Objects are durable before a ref names them, as everywhere else.
+    for (name, git_oid) in &written {
+        write_ref(git_dir, name, *git_oid)?;
+    }
+    let mut report = exporter.report;
+    report.refs = written.len();
+    Ok((report, written))
+}
+
 struct Exporter<'a> {
     repo: &'a Repo,
     git_dir: PathBuf,

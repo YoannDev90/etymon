@@ -8,6 +8,25 @@ header keeps its own major format version.
 
 ### Added
 
+- Colocated mode: `etymon init --git` imports the Git repository beside the
+  worktree and records the link in `.etymon/colocated`, so the repository can be
+  tried on real work and left with `rm -rf .etymon` — Git is never rewritten. A
+  commit then mirrors into Git by default (objects first, then the branch ref, then
+  `git reset --mixed` so `git status` stays clean), `--no-mirror` and
+  `ETYMON_COLOCATED_MIRROR=0` turn that off, `etymon git mirror` repairs a commit
+  that was not mirrored, and `etymon git sync` brings in a commit made with `git`.
+  A mirror refuses a branch Git moved since the last sync instead of overwriting
+  it. `.etymon/` is added to `.git/info/exclude`, and the Git database is skipped
+  by the scan even when the watcher names it (#102).
+- `etymon man [--out DIR]` renders the manual from the `clap` definition the binary
+  parses with — the top-level page to stdout, or one page per command into a
+  directory, nested ones named `etymon-git-import.1`. The Debian package installs
+  them compressed (#104).
+- Symbol completion reaches zsh and fish, not only bash: `completion <shell>
+  --symbols` appends a block that completes the first argument of `context`,
+  `risk`, `history`, `origin`, `callers` and `impact` from `etymon names
+  --prefix`. `blame` takes a path, so it keeps file completion (#104).
+
 - `docs/GRAMMARS.md`: the register of the grammars that are not compiled in — 73
   languages, the crate that would bring each one, the version and licence seen on
   2026-12-31, whether it ships `queries/tags.scm`, whether it links against
@@ -192,6 +211,14 @@ header keeps its own major format version.
   for `info/exclude`, and supports escaped trailing spaces and literal `\#`/`\!`.
   `etymon ignore import` converts a nested `.gitignore` to a sibling
   `.etyignore`; `--recursive` converts every `.gitignore` in the repository.
+
+### Fixed
+
+- The Git database is metadata even when the daemon's watcher names it: a
+  colocated commit used to be able to record `.git/objects`, `.git/index` and the
+  reflogs as content, which then made `git reset` refuse the mirrored tree. The
+  watcher path now drops a `.git` component at any depth, as the directory walk
+  already did (#102).
 
 ## [0.5.0] - 2026-12-16
 
