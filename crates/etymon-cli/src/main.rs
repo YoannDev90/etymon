@@ -1331,6 +1331,12 @@ enum Command {
         /// Remove objects no ref, reflog, ready branch, change, workspace or epoch reaches.
         #[arg(long)]
         prune: bool,
+        /// Write the objects into bundles instead of one file each.
+        #[arg(long)]
+        bundle: bool,
+        /// Store similar versions whole instead of as deltas (with --bundle).
+        #[arg(long = "no-delta", requires = "bundle")]
+        no_delta: bool,
     },
     /// Serve this repository so other agents can write to it.
     Daemon {
@@ -1869,7 +1875,9 @@ fn run_json(command: Command) -> Result<()> {
             dry_run,
             progress,
             prune,
-        } => objects::repack(dry_run, progress, prune, true),
+            bundle,
+            no_delta,
+        } => objects::repack_all(dry_run, progress, prune, true, bundle, !no_delta),
         Command::Git { action } => git::run(action, true),
         Command::Index { action } => index::run(action, true),
         Command::Raft { action } => raft::run(action, true),
@@ -2502,7 +2510,9 @@ fn run_human(command: Command) -> Result<()> {
             dry_run,
             progress,
             prune,
-        } => objects::repack(dry_run, progress, prune, false),
+            bundle,
+            no_delta,
+        } => objects::repack_all(dry_run, progress, prune, false, bundle, !no_delta),
         Command::Daemon {
             stop,
             listen,

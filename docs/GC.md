@@ -54,6 +54,16 @@ an epoch whose ref id does not match its blob, or a missing epoch root is an
 error; collection never guesses. `etymon gc` reports the number of active epochs
 before its plan.
 
+## Bundled objects
+
+An object stored inside a bundle (`docs/FORMAT.md`, "Bundled objects") cannot be
+removed on its own: the file is shared with its neighbours, and rewriting a
+bundle to drop one entry costs a full rewrite of it. `ObjectDb::remove` therefore
+reports a bundled object as not removed, and a bundle whose objects are all
+unreachable is dropped as a whole — that is what `repack --bundle --prune` does
+after the rewrite. A store that has been repacked once keeps its objects in a
+handful of files and stops paying a collection pass per object.
+
 ## Writer guard
 
 Collection takes the collection guard (`.etymon/gc.lock`) exclusively and the

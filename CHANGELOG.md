@@ -8,6 +8,16 @@ header keeps its own major format version.
 
 ### Added
 
+- Objects can be stored many to a file. `repack --bundle` rewrites a store into
+  bundles: a data file plus a checksummed index deciding where every entry sits,
+  with similar versions of a file stored as their difference. Adopting `git.git`
+  (427 057 objects, 4.9 GB of payload) went from 427 057 files to 28 lines, from
+  4.25 GB to 3.67 GB, and an import now writes 28 files instead of 427 057.
+  `repack --bundle --dry-run` reports what it would write, `--no-delta` stores
+  every entry whole, and `docs/FORMAT.md` has the byte layout.
+- `etymon git export` walks the graph with its own stack. It used to recurse
+  through commits and overflowed the stack on `rust-lang/cargo` (24 354 commits);
+  it now exports it in 72 s with a clean `git fsck`.
 - Git metadata the format cannot hold is now carried instead of refusing a whole
   branch: a header value that is not UTF-8 is decoded as Latin-1 and marked in
   `extra`, a header key outside the grammar (`HG:extra`) is stored hex-escaped as

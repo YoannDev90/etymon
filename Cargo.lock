@@ -766,6 +766,7 @@ dependencies = [
  "crc32fast",
  "etymon-core",
  "etymon-log",
+ "etymon-odb",
  "etymon-refs",
  "etymon-repo",
  "etymon-storage",

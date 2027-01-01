@@ -84,23 +84,56 @@ pub(crate) fn decode(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+/// A candidate base with the block table the encoder needs, built once.
+///
+/// A rewrite tries the same few bases against every version of a file; building
+/// the table per attempt turns that into a quadratic scan of the base.
+#[derive(Debug)]
+pub struct Base {
+    payload: Vec<u8>,
+    table: HashMap<u64, usize>,
+}
+
+impl Base {
+    /// Prepares `payload` as a base.
+    #[must_use]
+    pub fn new(payload: Vec<u8>) -> Self {
+        // One offset per block hash: a later block replaces an earlier one, which
+        // keeps the table small and still finds a match when the file is unchanged.
+        let mut table: HashMap<u64, usize> = HashMap::with_capacity(payload.len() / BLOCK + 1);
+        let mut at = 0;
+        while at + BLOCK <= payload.len() {
+            table.insert(hash_block(&payload[at..at + BLOCK]), at);
+            at += BLOCK;
+        }
+        Self { payload, table }
+    }
+
+    /// Returns the base bytes.
+    #[must_use]
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// Returns a delta that [`decode`] turns back into `target` from this base.
+    #[must_use]
+    pub fn encode(&self, target: &[u8]) -> Vec<u8> {
+        encode_with(&self.payload, &self.table, target)
+    }
+}
+
 /// Returns a delta that `decode` turns back into `target`, given `base`.
 ///
 /// The result is never larger than the target plus a header: a target that shares
 /// nothing with the base is one insert.
 pub(crate) fn encode(base: &[u8], target: &[u8]) -> Vec<u8> {
+    Base::new(base.to_vec()).encode(target)
+}
+
+fn encode_with(base: &[u8], table: &HashMap<u64, usize>, target: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(target.len() / 4 + 16);
     varint::write(&mut out, target.len() as u64);
     varint::write(&mut out, base.len() as u64);
-
-    // One offset per block hash: a later block replaces an earlier one, which
-    // keeps the table small and still finds a match when the file is unchanged.
-    let mut table: HashMap<u64, usize> = HashMap::with_capacity(base.len() / BLOCK + 1);
-    let mut at = 0;
-    while at + BLOCK <= base.len() {
-        table.insert(hash_block(&base[at..at + BLOCK]), at);
-        at += BLOCK;
-    }
 
     let mut literal_from = 0;
     let mut position = 0;

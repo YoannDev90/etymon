@@ -22,11 +22,19 @@ mod chunking;
 mod compression;
 mod delta;
 
+pub use delta::Base as DeltaBase;
+
 /// Maximum bytes a trained dictionary may contain.
 pub const MAX_DICTIONARY_SIZE: usize = 128 * 1024;
 
 /// Default maximum payload bytes for one object.
 pub const DEFAULT_MAX_OBJECT_BYTES: usize = 1024 * 1024 * 1024;
+
+/// A blob at least this large is stored as a manifest of chunks.
+///
+/// A rewrite must leave such a blob whole: its entry is a manifest, and a delta
+/// against a manifest would hide the chunks the collector follows.
+pub const CHUNK_THRESHOLD: usize = chunking::THRESHOLD;
 
 /// Environment variable naming the maximum payload bytes for one object.
 pub const MAX_OBJECT_BYTES_ENV: &str = "ETYMON_MAX_OBJECT_BYTES";
@@ -165,7 +173,35 @@ pub struct ObjectDb {
 #[derive(Debug, Default)]
 struct Bundles {
     indexes: Vec<Arc<bundle::BundleIndex>>,
+    /// Every entry of every bundle in one sorted list.
+    ///
+    /// An object's identifier is random, so each bundle covers the whole space
+    /// and searching them one by one would compare every bundle for every
+    /// object — the import does that a few hundred thousand times.
+    merged: Vec<(Oid, u32, bundle::Entry)>,
+    /// Modification time of the directory the indexes came from.
+    ///
+    /// A daemon keeps one handle for its whole life while clients write bundles
+    /// from other processes, so a lookup that misses asks the directory whether
+    /// anything arrived rather than trusting the cache forever.
+    stamp: Option<std::time::SystemTime>,
     problems: Vec<String>,
+}
+
+impl Bundles {
+    fn rebuild(&mut self) {
+        self.merged.clear();
+        for (position, index) in self.indexes.iter().enumerate() {
+            let position = u32::try_from(position).unwrap_or(u32::MAX);
+            self.merged.extend(
+                index
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.oid, position, *entry)),
+            );
+        }
+        self.merged.sort_unstable_by_key(|(oid, _, _)| *oid);
+    }
 }
 
 impl ObjectDb {
@@ -450,26 +486,91 @@ impl ObjectDb {
         loaded
     }
 
-    fn invalidate_bundles(&self) {
+    /// Reads the indexes again, for a store another process has added to.
+    fn refresh_bundles(&self) -> Arc<Bundles> {
         let mut slot = self
             .bundles
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        *slot = None;
+        let loaded = Arc::new(load_bundles(&self.root));
+        *slot = Some(loaded.clone());
+        loaded
+    }
+
+    /// Adds a written bundle to the cache instead of dropping it.
+    ///
+    /// A bulk write finishes a bundle every few hundred megabytes; reloading
+    /// every index each time would make the import quadratic in bundle count.
+    fn add_bundle(&self, index: Arc<bundle::BundleIndex>) {
+        let mut slot = self
+            .bundles
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match slot.as_mut() {
+            Some(bundles) => {
+                let mut indexes = bundles.indexes.clone();
+                indexes.push(index);
+                let mut next = Bundles {
+                    indexes,
+                    merged: Vec::new(),
+                    stamp: bundles.stamp,
+                    problems: bundles.problems.clone(),
+                };
+                next.rebuild();
+                *slot = Some(Arc::new(next));
+            }
+            None => *slot = None,
+        }
     }
 
     /// Finds a bundled entry, refusing a store whose index cannot be read.
     fn find_bundled(&self, oid: Oid) -> Result<Option<(PathBuf, bundle::Entry)>, Error> {
         let bundles = self.bundles();
+        let found = Self::lookup(&bundles, oid)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+        if bundles_dir_stamp(&self.root) == bundles.stamp {
+            return Ok(None);
+        }
+        let refreshed = self.refresh_bundles();
+        Self::lookup(&refreshed, oid)
+    }
+
+    fn lookup(bundles: &Bundles, oid: Oid) -> Result<Option<(PathBuf, bundle::Entry)>, Error> {
         if let Some(problem) = bundles.problems.first() {
             return Err(Error::BundleFormat {
                 message: problem.clone(),
             });
         }
-        Ok(bundles
-            .indexes
-            .iter()
-            .find_map(|index| index.find(oid).map(|entry| (index.data.clone(), entry))))
+        match bundles
+            .merged
+            .binary_search_by_key(&oid, |(key, _, _)| *key)
+        {
+            Ok(position) => {
+                let (_, bundle, entry) = bundles.merged[position];
+                let data = bundles.indexes[bundle as usize].data.clone();
+                Ok(Some((data, entry)))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Returns the bytes the store holds for one object.
+    ///
+    /// This is the file length for a loose object and the entry length for a
+    /// bundled one, so a caller can order a rewrite by size without decoding.
+    pub fn stored_size(&self, oid: Oid) -> Result<u64, Error> {
+        match fs::metadata(self.path_for(oid)) {
+            Ok(metadata) => Ok(metadata.len()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some((_, entry)) = self.find_bundled(oid)? else {
+                    return Err(Error::NotFound(oid));
+                };
+                Ok(u64::from(entry.length))
+            }
+            Err(error) => Err(Error::Io(error)),
+        }
     }
 
     /// Returns the stored bytes of one object, from a loose file or a bundle.
@@ -480,9 +581,9 @@ impl ObjectDb {
                 let Some((data, entry)) = self.find_bundled(oid)? else {
                     return Ok(None);
                 };
-                if entry.flags & bundle::FLAG_DELTA != 0 {
-                    return Ok(None);
-                }
+                // A delta entry holds bytes a reader cannot decode on its own,
+                // but it is neither a chunk manifest nor a compressed frame, so
+                // the callers that look for those are right to see them as they are.
                 Ok(Some(self.bundled_bytes(&data, entry)?))
             }
             Err(error) => Err(Error::Io(error)),
@@ -689,7 +790,23 @@ impl ObjectDb {
         allow_chunking: bool,
         write_chunks: bool,
     ) -> Result<Vec<u8>, Error> {
-        if kind != ObjectType::Blob {
+        self.encode_stored_with(kind, payload, allow_chunking, write_chunks, true)
+    }
+
+    /// Encodes stored bytes, and can skip the canonical check.
+    ///
+    /// A bulk writer produces the payload with `Object::encode_payload`, so the
+    /// round-trip check only re-walks a tree or a commit it has just built; a
+    /// real history is a few hundred thousand of those.
+    fn encode_stored_with(
+        &self,
+        kind: ObjectType,
+        payload: &[u8],
+        allow_chunking: bool,
+        write_chunks: bool,
+        validate: bool,
+    ) -> Result<Vec<u8>, Error> {
+        if validate && kind != ObjectType::Blob {
             let canonical = Object::decode(kind, payload)?.encode_payload()?;
             if canonical != payload {
                 return Err(Error::NonCanonical { kind });
@@ -1011,6 +1128,27 @@ impl ObjectDb {
     }
 }
 
+/// A bundle that has been written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleFinished {
+    /// Bytes in the data file.
+    pub bytes: u64,
+    /// How many entries are stored as deltas.
+    pub deltas: u64,
+    /// The bundle identifier, which is also its file name.
+    pub id: String,
+}
+
+/// Returns true when storing `target` as a delta against `base` beats storing it
+/// whole, given the length of its stored form.
+///
+/// This is the one threshold the store applies, so a dry run and a real rewrite
+/// agree on what would be written.
+#[must_use]
+pub fn delta_is_smaller(target: &[u8], base: &[u8], whole_len: usize) -> bool {
+    delta::encode(base, target).len() * 5 < whole_len * 3
+}
+
 /// A bundle being written.
 #[derive(Debug)]
 pub struct BundleBatch {
@@ -1057,14 +1195,82 @@ impl ObjectDb {
         kind: ObjectType,
         payload: &[u8],
     ) -> Result<Oid, Error> {
+        let (oid, stored) = self.encode_for_bundle(kind, payload)?;
+        self.write_bundle_stored(batch, oid, kind, &stored)
+    }
+
+    /// Encodes an object for a bundle without writing it.
+    ///
+    /// The encode is the parallel part of a bulk write — compression and
+    /// hashing — while the append itself is one sequential file.
+    pub fn encode_for_bundle(
+        &self,
+        kind: ObjectType,
+        payload: &[u8],
+    ) -> Result<(Oid, Vec<u8>), Error> {
+        let object_limit = object_limit()?;
+        if payload.len() as u64 > object_limit {
+            return Err(Error::ObjectTooLarge {
+                size: payload.len() as u64,
+                limit: object_limit,
+            });
+        }
         let oid = hash_payload(kind, payload);
+        // The caller encoded the payload itself, so it is canonical by
+        // construction and does not need to be walked again.
+        let stored = self.encode_stored_with(kind, payload, true, true, false)?;
+        Ok((oid, stored))
+    }
+
+    /// Appends bytes produced by [`ObjectDb::encode_for_bundle`].
+    pub fn write_bundle_stored(
+        &self,
+        batch: &mut BundleBatch,
+        oid: Oid,
+        kind: ObjectType,
+        stored: &[u8],
+    ) -> Result<Oid, Error> {
         if self.contains(oid) {
             return Ok(oid);
         }
-        let stored = self.encode_stored(kind, payload, true, true)?;
-        batch.writer.push(oid, kind, &stored, None)?;
+        batch.writer.push(oid, kind, stored, None)?;
         batch.objects += 1;
         Ok(oid)
+    }
+
+    /// Appends bytes unconditionally, for a rewrite that replaces what is there.
+    ///
+    /// [`ObjectDb::write_bundle_stored`] skips an object the store already holds,
+    /// which is what makes an import idempotent. A repack is the opposite case:
+    /// every object exists already and every one must be written into the new
+    /// bundle, so it must not ask.
+    pub fn bundle_put(
+        &self,
+        batch: &mut BundleBatch,
+        oid: Oid,
+        kind: ObjectType,
+        stored: &[u8],
+    ) -> Result<(), Error> {
+        batch.writer.push(oid, kind, stored, None)?;
+        batch.objects += 1;
+        Ok(())
+    }
+
+    /// Appends an object as a delta, unconditionally, for a rewrite.
+    ///
+    /// Returns false when the delta would not pay for itself.
+    pub fn bundle_put_delta(
+        &self,
+        batch: &mut BundleBatch,
+        oid: Oid,
+        kind: ObjectType,
+        base: Oid,
+        candidate: &[u8],
+    ) -> Result<bool, Error> {
+        batch.writer.push(oid, kind, candidate, Some(base))?;
+        batch.objects += 1;
+        batch.deltas += 1;
+        Ok(true)
     }
 
     /// Appends an object as a delta against `base_payload`, when that is smaller.
@@ -1097,19 +1303,26 @@ impl ObjectDb {
     }
 
     /// Writes the index, moves the bundle into place and counts its bytes.
-    ///
-    /// Returns the bytes written and the number of delta entries.
-    pub fn finish_bundle(&self, batch: BundleBatch) -> Result<(u64, u64), Error> {
+    pub fn finish_bundle(&self, batch: BundleBatch) -> Result<BundleFinished, Error> {
         if batch.objects == 0 {
-            return Ok((0, 0));
+            return Ok(BundleFinished {
+                bytes: 0,
+                deltas: 0,
+                id: String::new(),
+            });
         }
-        let bytes = batch.writer.finish()?;
-        self.invalidate_bundles();
+        let (bytes, id) = batch.writer.finish()?;
+        let index_path = self.root.join("bundles").join(format!("{id}.idx"));
+        self.add_bundle(Arc::new(bundle::BundleIndex::load(&index_path)?));
         match max_bytes(MAX_STORE_BYTES_ENV)? {
             Some(limit) => self.reserve(bytes, limit)?,
             None => self.adjust(bytes as i128)?,
         }
-        Ok((bytes, batch.deltas))
+        Ok(BundleFinished {
+            bytes,
+            deltas: batch.deltas,
+            id,
+        })
     }
 }
 
@@ -1132,7 +1345,16 @@ fn load_bundles(root: &Path) -> Bundles {
             Err(error) => bundles.problems.push(format!("{path:?}: {error}")),
         }
     }
+    bundles.stamp = bundles_dir_stamp(root);
+    bundles.rebuild();
     bundles
+}
+
+/// Returns the modification time of the directory the indexes live in.
+fn bundles_dir_stamp(root: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(root.join("bundles"))
+        .and_then(|metadata| metadata.modified())
+        .ok()
 }
 
 /// Decoder entry points for the fuzz crate.

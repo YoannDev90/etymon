@@ -43,7 +43,9 @@ more entries existed than were returned. The `*_total` fields, where present,
 always report the full count. `map` keeps whole nodes and only the edges whose
 two endpoints survived, and adds `total_nodes`; `outline` stops at a declaration
 boundary and counts the rest in `omitted`. `repack` does not accept a limit: it either finishes or fails; `--dry-run`
-is the safe way to see its size first.
+is the safe way to see its size first. Its result carries `bundles` and `deltas`
+when it ran with `--bundle`: how many bundle files the store now holds and how
+many entries are stored as deltas.
 
 ## Commands
 

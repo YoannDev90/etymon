@@ -467,8 +467,12 @@ fn import_inner(
         packs,
         objects: HashMap::new(),
         report: Report::default(),
+        batch: None,
         pending: Vec::new(),
         pending_bytes: 0,
+        bundled: 0,
+        bundle_bytes: 0,
+        bundle_deltas: 0,
     };
     let mut imported_refs = BTreeMap::new();
     for (name, git_oid) in &refs {
@@ -537,6 +541,7 @@ fn import_inner(
     // The objects must be on disk before the log entry that names them, and the
     // append syncs the filesystem.
     importer.flush()?;
+    importer.finish_bundles()?;
 
     let managed = imported_refs.keys().cloned().collect::<BTreeSet<_>>();
     write_git_sidecar(
@@ -1173,6 +1178,29 @@ fn relative_path(from: &Path, to: &Path) -> PathBuf {
     result
 }
 
+/// What an object must be written after.
+///
+/// A tree needs its entries, a commit its tree and its parents, a tag its target.
+/// A gitlink is not an object here, so it is not a dependency.
+fn dependencies(object: &Object) -> Vec<Oid> {
+    match object {
+        Object::Blob(_) => Vec::new(),
+        Object::Tree(tree) => tree
+            .entries()
+            .iter()
+            .filter(|entry| entry.mode != EntryMode::Gitlink)
+            .map(|entry| entry.oid)
+            .collect(),
+        Object::Commit(commit) => {
+            let mut out = Vec::with_capacity(1 + commit.parents.len());
+            out.push(commit.tree);
+            out.extend(commit.parents.iter().copied());
+            out
+        }
+        Object::Tag(tag) => vec![tag.object],
+    }
+}
+
 fn export_submodules(
     repo: &Repo,
     worktree: &Path,
@@ -1303,29 +1331,38 @@ struct Importer<'a> {
     packs: PackSet,
     objects: HashMap<GitOid, Oid>,
     report: Report,
-    pending: Vec<Object>,
+    batch: Option<etymon_odb::BundleBatch>,
+    pending: Vec<(Oid, ObjectType, Vec<u8>)>,
     pending_bytes: usize,
+    bundled: u64,
+    bundle_bytes: u64,
+    bundle_deltas: u64,
 }
 
-/// How much encoded object the import holds before it writes a batch.
+/// How much payload the import holds before it encodes and appends a batch.
 ///
-/// One object per file is the store's shape, so the import is a few hundred
-/// thousand small writes; they are independent and content-addressed, so they go
-/// out in parallel batches instead of one at a time.
+/// Encoding — canonical re-encode, compression, hashing — is the parallel part
+/// and runs on every core. The append itself is one sequential file: a bundle is
+/// the difference between one write per object and one write per 256 MiB.
 const WRITE_BATCH_BYTES: usize = 64 * 1024 * 1024;
+
+/// How large one bundle grows before the import starts the next one.
+const BUNDLE_LIMIT: u64 = 256 * 1024 * 1024;
 
 impl Importer<'_> {
     /// Queues an object and returns its id, which is known before it is written.
     fn write(&mut self, object: Object) -> Result<Oid, Error> {
         let oid = object.oid()?;
-        self.pending_bytes += object.encode_payload()?.len();
-        self.pending.push(object);
+        let payload = object.encode_payload()?;
+        self.pending_bytes += payload.len();
+        self.pending.push((oid, object.kind(), payload));
         if self.pending_bytes >= WRITE_BATCH_BYTES {
             self.flush()?;
         }
         Ok(oid)
     }
 
+    /// Encodes the queued payloads on every core, then appends them in order.
     fn flush(&mut self) -> Result<(), Error> {
         if self.pending.is_empty() {
             return Ok(());
@@ -1339,24 +1376,72 @@ impl Importer<'_> {
             .clamp(1, 8);
         let per_worker = batch.len().div_ceil(workers).max(1);
         let failure = std::sync::Mutex::new(None);
-        std::thread::scope(|scope| {
-            for part in batch.chunks(per_worker) {
-                let failure = &failure;
-                scope.spawn(move || {
-                    for object in part {
-                        if let Err(error) = repo.write_object(object) {
-                            let mut slot = failure.lock().expect("write failure lock");
-                            slot.get_or_insert(error);
-                            return;
+        let parts: Vec<Vec<(Oid, ObjectType, Vec<u8>)>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .chunks(per_worker)
+                .map(|part| {
+                    let failure = &failure;
+                    scope.spawn(move || {
+                        let mut encoded = Vec::with_capacity(part.len());
+                        for (oid, kind, payload) in part {
+                            match repo.encode_for_bundle(*kind, payload) {
+                                Ok((_, stored)) => encoded.push((*oid, *kind, stored)),
+                                Err(error) => {
+                                    let mut slot = failure.lock().expect("write failure lock");
+                                    slot.get_or_insert(error);
+                                    return encoded;
+                                }
+                            }
                         }
-                    }
-                });
-            }
+                        encoded
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("encode thread"))
+                .collect()
         });
-        match failure.into_inner().expect("write failure lock") {
-            Some(error) => Err(Error::Repo(error)),
-            None => Ok(()),
+        if let Some(error) = failure.into_inner().expect("write failure lock") {
+            return Err(Error::Repo(error));
         }
+        for (oid, kind, stored) in parts.into_iter().flatten() {
+            self.append(oid, kind, &stored)?;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, oid: Oid, kind: ObjectType, stored: &[u8]) -> Result<(), Error> {
+        if self
+            .batch
+            .as_ref()
+            .is_some_and(|batch| self.repo.bundle_full(batch))
+        {
+            let batch = self.batch.take().expect("open bundle");
+            let finished = self.repo.finish_bundle(batch)?;
+            self.bundle_bytes += finished.bytes;
+            self.bundle_deltas += finished.deltas;
+        }
+        if self.batch.is_none() {
+            self.batch = Some(self.repo.bundle_batch(BUNDLE_LIMIT)?);
+        }
+        let batch = self.batch.as_mut().expect("open bundle");
+        let before = self.repo.bundle_objects(batch);
+        self.repo.write_bundle_stored(batch, oid, kind, stored)?;
+        if self.repo.bundle_objects(batch) > before {
+            self.bundled += 1;
+        }
+        Ok(())
+    }
+
+    /// Closes the bundle in progress.
+    fn finish_bundles(&mut self) -> Result<(), Error> {
+        if let Some(batch) = self.batch.take() {
+            let finished = self.repo.finish_bundle(batch)?;
+            self.bundle_bytes += finished.bytes;
+            self.bundle_deltas += finished.deltas;
+        }
+        Ok(())
     }
 }
 
@@ -1817,35 +1902,61 @@ struct Exporter<'a> {
 }
 
 impl Exporter<'_> {
-    fn export_object(&mut self, oid: Oid) -> Result<GitOid, Error> {
-        if let Some(git_oid) = self.objects.get(&oid) {
+    /// Writes `root` and everything it reaches, children first.
+    ///
+    /// The walk keeps its own stack: a history is thousands of commits long and
+    /// a recursive export overflows the thread's stack on a real repository.
+    fn export_object(&mut self, root: Oid) -> Result<GitOid, Error> {
+        if let Some(git_oid) = self.objects.get(&root) {
             return Ok(*git_oid);
         }
-        let object = self.repo.read_object(oid)?;
-        let (kind, payload) = match object {
-            Object::Blob(bytes) => {
-                self.report.blobs += 1;
-                (GitKind::Blob, bytes)
+        // (object, expanded): a first visit enumerates what the object needs,
+        // the second writes it once every one of those is written.
+        let mut stack: Vec<(Object, bool)> = Vec::new();
+        stack.push((self.repo.read_object(root)?, false));
+        while let Some((object, expanded)) = stack.pop() {
+            let oid = object.oid()?;
+            if self.objects.contains_key(&oid) {
+                continue;
             }
-            Object::Tree(tree) => {
-                self.report.trees += 1;
-                (GitKind::Tree, self.export_tree(&tree)?)
+            if !expanded {
+                let children = dependencies(&object);
+                stack.push((object, true));
+                for child in children {
+                    if !self.objects.contains_key(&child) {
+                        stack.push((self.repo.read_object(child)?, false));
+                    }
+                }
+                continue;
             }
-            Object::Commit(commit) => {
-                self.report.commits += 1;
-                (GitKind::Commit, self.export_commit(&commit)?)
-            }
-            Object::Tag(tag) => {
-                self.report.tags += 1;
-                (GitKind::Tag, self.export_tag(&tag)?)
-            }
-        };
-        let git_oid = match &mut self.packed {
-            Some(pack) => pack.add(kind, &payload)?,
-            None => write_loose(&self.git_dir, kind, &payload, self.hash)?,
-        };
-        self.objects.insert(oid, git_oid);
-        Ok(git_oid)
+            let (kind, payload) = match object {
+                Object::Blob(bytes) => {
+                    self.report.blobs += 1;
+                    (GitKind::Blob, bytes)
+                }
+                Object::Tree(tree) => {
+                    self.report.trees += 1;
+                    (GitKind::Tree, self.export_tree(&tree)?)
+                }
+                Object::Commit(commit) => {
+                    self.report.commits += 1;
+                    (GitKind::Commit, self.export_commit(&commit)?)
+                }
+                Object::Tag(tag) => {
+                    self.report.tags += 1;
+                    (GitKind::Tag, self.export_tag(&tag)?)
+                }
+            };
+            let git_oid = match &mut self.packed {
+                Some(pack) => pack.add(kind, &payload)?,
+                None => write_loose(&self.git_dir, kind, &payload, self.hash)?,
+            };
+            self.objects.insert(oid, git_oid);
+        }
+        self.objects
+            .get(&root)
+            .copied()
+            .ok_or_else(|| Error::Unsupported(format!("{root} was not exported")))
     }
 
     fn export_tree(&mut self, tree: &Tree) -> Result<Vec<u8>, Error> {

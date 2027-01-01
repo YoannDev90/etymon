@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 etymon-core = { path = "../etymon-core", version = "0.5.0" }
+etymon-odb = { path = "../etymon-odb", version = "0.5.0" }
 etymon-log = { path = "../etymon-log", version = "0.5.0" }
 etymon-refs = { path = "../etymon-refs", version = "0.5.0" }
 etymon-repo = { path = "../etymon-repo", version = "0.5.0" }

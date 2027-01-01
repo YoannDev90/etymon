@@ -13,10 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use etymon_core::Error as CoreError;
 use etymon_core::commit::Commit;
 use etymon_core::header::HeaderBlock;
-use etymon_core::object::Object;
+use etymon_core::object::{Object, ObjectType};
 use etymon_core::oid::Oid;
 use etymon_graph::{CommitGraph, CommitSource};
-use etymon_odb::{Error as OdbError, ObjectDb};
+use etymon_odb::{BundleBatch, Error as OdbError, ObjectDb};
 use etymon_refs::Head;
 use etymon_storage::{LockFile, atomic_write};
 
@@ -524,6 +524,82 @@ impl Repo {
     /// Writes an object and returns its identifier.
     pub fn write_object(&self, object: &Object) -> Result<Oid, Error> {
         Ok(self.objects.write_object(object)?)
+    }
+
+    /// Starts a bundle that collects objects into one file.
+    ///
+    /// A bulk writer — an import, a repack — uses this instead of one file per
+    /// object: the bundle is the shape a large repository needs to be adoptable.
+    pub fn bundle_batch(&self, limit: u64) -> Result<BundleBatch, Error> {
+        Ok(self.objects.bundle_batch(limit)?)
+    }
+
+    /// Returns true when the open bundle has reached its size limit.
+    #[must_use]
+    pub fn bundle_full(&self, batch: &BundleBatch) -> bool {
+        self.objects.bundle_full(batch)
+    }
+
+    /// Returns how many objects the open bundle holds.
+    #[must_use]
+    pub fn bundle_objects(&self, batch: &BundleBatch) -> u64 {
+        self.objects.bundle_objects(batch)
+    }
+
+    /// Returns how many of them are stored as deltas.
+    #[must_use]
+    pub fn bundle_deltas(&self, batch: &BundleBatch) -> u64 {
+        self.objects.bundle_deltas(batch)
+    }
+
+    /// Encodes an object for a bundle without writing it.
+    pub fn encode_for_bundle(
+        &self,
+        kind: ObjectType,
+        payload: &[u8],
+    ) -> Result<(Oid, Vec<u8>), Error> {
+        Ok(self.objects.encode_for_bundle(kind, payload)?)
+    }
+
+    /// Appends bytes produced by [`Repo::encode_for_bundle`].
+    pub fn write_bundle_stored(
+        &self,
+        batch: &mut BundleBatch,
+        oid: Oid,
+        kind: ObjectType,
+        stored: &[u8],
+    ) -> Result<Oid, Error> {
+        Ok(self.objects.write_bundle_stored(batch, oid, kind, stored)?)
+    }
+
+    /// Appends an already-encoded object unconditionally, for a rewrite.
+    pub fn bundle_put(
+        &self,
+        batch: &mut BundleBatch,
+        oid: Oid,
+        kind: ObjectType,
+        stored: &[u8],
+    ) -> Result<(), Error> {
+        Ok(self.objects.bundle_put(batch, oid, kind, stored)?)
+    }
+
+    /// Appends an object as a delta unconditionally, for a rewrite.
+    pub fn bundle_put_delta(
+        &self,
+        batch: &mut BundleBatch,
+        oid: Oid,
+        kind: ObjectType,
+        base: Oid,
+        candidate: &[u8],
+    ) -> Result<bool, Error> {
+        Ok(self
+            .objects
+            .bundle_put_delta(batch, oid, kind, base, candidate)?)
+    }
+
+    /// Finishes a bundle and returns what was written.
+    pub fn finish_bundle(&self, batch: BundleBatch) -> Result<etymon_odb::BundleFinished, Error> {
+        Ok(self.objects.finish_bundle(batch)?)
     }
 
     /// Reads an object, verifying it.

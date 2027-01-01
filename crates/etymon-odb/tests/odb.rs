@@ -534,9 +534,9 @@ fn a_bundle_holds_objects_and_reads_them_back() {
             .expect("write"),
         );
     }
-    let (bytes, deltas) = db.finish_bundle(batch).expect("finish");
-    assert!(bytes > 0);
-    assert_eq!(deltas, 0);
+    let finished = db.finish_bundle(batch).expect("finish");
+    assert!(finished.bytes > 0);
+    assert_eq!(finished.deltas, 0);
 
     for (blob, oid) in blobs.iter().zip(&oids) {
         assert!(db.contains(*oid), "contains {oid}");
@@ -551,7 +551,7 @@ fn a_bundle_holds_objects_and_reads_them_back() {
         assert!(listed.contains(oid), "oids lists {oid}");
     }
     // The counter covers the data file and its index, both of which are store bytes.
-    assert!(db.stored_bytes().expect("counted") >= bytes);
+    assert!(db.stored_bytes().expect("counted") >= finished.bytes);
 }
 
 #[test]
@@ -602,8 +602,8 @@ fn a_delta_entry_reads_back_and_names_its_base() {
         )
         .expect("delta")
         .expect("a repeated file deltas");
-    let (_, deltas) = db.finish_bundle(batch).expect("finish");
-    assert_eq!(deltas, 1);
+    let finished = db.finish_bundle(batch).expect("finish");
+    assert_eq!(finished.deltas, 1);
 
     assert_eq!(db.read(delta_oid).expect("read target"), target);
     assert_eq!(db.read(base_oid).expect("read base"), base);

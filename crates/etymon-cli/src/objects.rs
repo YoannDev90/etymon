@@ -148,7 +148,7 @@ pub fn dictionary(
     }
 
     let applied = if apply {
-        Some(repack_repo(&mut repo, false, false, false)?)
+        Some(repack_repo(&mut repo, false, false, false, false, true)?)
     } else {
         None
     };
@@ -229,9 +229,22 @@ pub fn dictionary(
 }
 
 /// Rewrites every object with the current format, compression and dictionary.
-pub fn repack(dry_run: bool, progress: bool, prune: bool, json_output: bool) -> Result<()> {
+/// Rewrites every object with the current settings.
+///
+/// `bundle` folds the objects into bundles — a handful of files with an index
+/// each instead of one file per object — and `delta` lets a version of a file be
+/// stored as its difference from a similar version, which is where a real
+/// history's size comes from.
+pub fn repack_all(
+    dry_run: bool,
+    progress: bool,
+    prune: bool,
+    json_output: bool,
+    bundle: bool,
+    delta: bool,
+) -> Result<()> {
     let mut repo = discover()?;
-    let report = repack_repo(&mut repo, dry_run, progress, prune)?;
+    let report = repack_repo(&mut repo, dry_run, progress, prune, bundle, delta)?;
     if json_output {
         json::emit(&json::value("repack", report.json()))?;
     } else {
@@ -252,6 +265,8 @@ struct RepackReport {
     bytes_after: Option<u64>,
     pruned: usize,
     would_prune: usize,
+    bundles: usize,
+    deltas: usize,
 }
 
 impl RepackReport {
@@ -267,6 +282,8 @@ impl RepackReport {
             "bytes_after": self.bytes_after,
             "pruned": self.pruned,
             "would_prune": self.would_prune,
+            "bundles": self.bundles,
+            "deltas": self.deltas,
         })
     }
 }
@@ -278,6 +295,14 @@ fn print_repack(report: &RepackReport) {
             report.checked, report.would_rewrite, report.bytes_before, report.would_prune
         );
         return;
+    }
+    if report.bundles > 0 || report.deltas > 0 {
+        println!(
+            "bundled {} object(s) into {} bundle(s), {} as deltas",
+            report.objects_after.unwrap_or(0),
+            report.bundles,
+            report.deltas
+        );
     }
     println!(
         "repacked {} of {} object(s); objects {} -> {}; bytes {} -> {}; pruned {}",
@@ -300,7 +325,12 @@ fn repack_repo(
     dry_run: bool,
     progress: bool,
     prune: bool,
+    bundle: bool,
+    delta: bool,
 ) -> Result<RepackReport> {
+    if bundle {
+        return bundle_repo(repo, dry_run, progress, prune, delta);
+    }
     let _gc = repo.lock_gc_exclusive()?;
     let bytes_before = directory_bytes(repo.objects().root())?;
     let objects_before = repo.objects().oids()?;
@@ -361,7 +391,226 @@ fn repack_repo(
         bytes_after,
         pruned,
         would_prune,
+        bundles: 0,
+        deltas: 0,
     })
+}
+
+/// How large one bundle becomes before the next one starts.
+const BUNDLE_LIMIT: u64 = 256 * 1024 * 1024;
+
+/// The largest payload kept as a delta base.
+///
+/// A base's block table costs a hash per sixteen bytes, so a few megabytes is
+/// where an attempt stops paying for itself — larger files are compressed
+/// already and rarely rewritten piecemeal.
+const MAX_BASE_BYTES: usize = 1024 * 1024;
+
+/// How many bases a rewrite keeps in memory to try a delta against.
+const BASES: usize = 4;
+
+/// Below this, a delta header costs as much as the object.
+const MIN_DELTA_BYTES: usize = 64;
+
+/// Rewrites every object into bundles, with deltas where they pay.
+///
+/// The rewrite reads the store in size order and keeps the last few payloads to
+/// try as bases, which is the same shape Git's packer uses: a version of a file
+/// is usually close in size to the version before it, so it is nearby in that
+/// order. A base is only ever an object stored whole, so a delta is one link.
+fn bundle_repo(
+    repo: &mut Repo,
+    dry_run: bool,
+    progress: bool,
+    prune: bool,
+    delta: bool,
+) -> Result<RepackReport> {
+    let _gc = repo.lock_gc_exclusive()?;
+    let bytes_before = directory_bytes(repo.objects().root())?;
+    let objects = repo.objects().oids()?;
+    let mut sized: Vec<(u64, Oid)> = Vec::with_capacity(objects.len());
+    for oid in &objects {
+        sized.push((repo.objects().stored_size(*oid)?, *oid));
+    }
+    sized.sort_unstable();
+
+    let mut bases: std::collections::VecDeque<(
+        Oid,
+        ObjectType,
+        std::sync::Arc<etymon_odb::DeltaBase>,
+    )> = std::collections::VecDeque::with_capacity(BASES);
+    let mut batch = if dry_run {
+        None
+    } else {
+        Some(repo.bundle_batch(BUNDLE_LIMIT)?)
+    };
+    let mut bundles = 0usize;
+    let mut deltas = 0usize;
+    let mut written = std::collections::BTreeSet::new();
+    let step = (sized.len() / 100).max(1);
+    for (index, (_, oid)) in sized.iter().enumerate() {
+        let (kind, payload) = repo.objects().read_raw(*oid)?;
+        // Encoded once: its length is what a delta has to beat, and its bytes
+        // are what gets written when no delta wins.
+        let encoded = repo.objects().encode_for_bundle(kind, &payload)?.1;
+        let mut delta_taken = false;
+        if delta
+            && kind == ObjectType::Blob
+            && payload.len() <= MAX_BASE_BYTES
+            && payload.len() >= MIN_DELTA_BYTES
+            // A manifest of chunks must stay readable as one.
+            && payload.len() < etymon_odb::CHUNK_THRESHOLD
+        {
+            for (base_oid, base_kind, prepared) in bases.iter().rev() {
+                if *base_kind != kind {
+                    continue;
+                }
+                // A version of a file is close in size to the one before it; a
+                // base far away costs an encode to find that out.
+                let base_len = prepared.payload().len();
+                if payload.len() * 3 < base_len || base_len * 3 < payload.len() {
+                    continue;
+                }
+                let candidate = prepared.encode(&payload);
+                if candidate.len() * 5 >= encoded.len() * 3 {
+                    continue;
+                }
+                if let Some(batch) = batch.as_mut() {
+                    repo.objects()
+                        .bundle_put_delta(batch, *oid, kind, *base_oid, &candidate)?;
+                }
+                deltas += 1;
+                delta_taken = true;
+                break;
+            }
+        }
+        if !delta_taken {
+            if let Some(batch) = batch.as_mut() {
+                repo.objects().bundle_put(batch, *oid, kind, &encoded)?;
+            }
+            if kind == ObjectType::Blob
+                && payload.len() <= MAX_BASE_BYTES
+                && payload.len() < etymon_odb::CHUNK_THRESHOLD
+            {
+                if bases.len() == BASES {
+                    bases.pop_front();
+                }
+                bases.push_back((
+                    *oid,
+                    kind,
+                    std::sync::Arc::new(etymon_odb::DeltaBase::new(payload)),
+                ));
+            }
+        }
+        if batch
+            .as_ref()
+            .is_some_and(|batch| repo.objects().bundle_full(batch))
+        {
+            let full = batch.take().expect("open bundle");
+            let finished = repo.finish_bundle(full)?;
+            bundles += 1;
+            if !finished.id.is_empty() {
+                written.insert(finished.id);
+            }
+            batch = Some(repo.bundle_batch(BUNDLE_LIMIT)?);
+        }
+        if progress && (index + 1) % step == 0 {
+            eprintln!("repack: {}/{} object(s)", index + 1, sized.len());
+        }
+    }
+    if let Some(batch) = batch.take() {
+        let finished = repo.finish_bundle(batch)?;
+        bundles += 1;
+        if !finished.id.is_empty() {
+            written.insert(finished.id);
+        }
+    }
+    if !dry_run {
+        // A fresh handle must find every object in the bundles just written
+        // before anything is deleted: a rewrite that wrote nothing would
+        // otherwise look like a successful repack and take the store with it.
+        let check = etymon_odb::ObjectDb::open_with_options(repo.objects().root(), true, true);
+        let missing: Vec<Oid> = objects
+            .iter()
+            .filter(|oid| !check.contains(**oid))
+            .copied()
+            .collect();
+        if !missing.is_empty() {
+            bail!(
+                "{} object(s) are not in the new bundles (first: {}); the old objects are kept",
+                missing.len(),
+                missing[0]
+            );
+        }
+        for oid in &objects {
+            let _ = fs::remove_file(repo.objects().path_for(*oid));
+        }
+        sweep_old_bundles(repo, &written)?;
+    }
+    let (would_prune, pruned) = if prune {
+        sweep_unreachable(repo, dry_run)?
+    } else {
+        (0, 0)
+    };
+    let bytes_after = if dry_run {
+        None
+    } else {
+        Some(directory_bytes(repo.objects().root())?)
+    };
+    Ok(RepackReport {
+        dry_run,
+        checked: objects.len(),
+        rewritten: if dry_run { 0 } else { objects.len() },
+        would_rewrite: if dry_run { objects.len() } else { 0 },
+        objects_before: objects.len(),
+        objects_after: Some(repo.objects().oids()?.len()),
+        bytes_before,
+        bytes_after,
+        pruned,
+        would_prune,
+        bundles,
+        deltas,
+    })
+}
+
+/// Lists the bundle identifiers present under `objects/bundles`.
+fn bundle_ids(repo: &Repo) -> std::collections::BTreeSet<String> {
+    let directory = repo.objects().root().join("bundles");
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return std::collections::BTreeSet::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_suffix(".bundle"))
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// Removes the bundles that were there before this run and that it did not
+/// rewrite, so a repository converted once keeps one set of files.
+///
+/// A bundle names itself after its content, so a rewritten bundle that holds the
+/// same objects has the same name and is kept rather than deleted.
+fn sweep_old_bundles(repo: &Repo, written: &std::collections::BTreeSet<String>) -> Result<()> {
+    let directory = repo.objects().root().join("bundles");
+    let before = bundle_ids(repo);
+    let mut remove = Vec::new();
+    for id in before {
+        if written.contains(&id) {
+            continue;
+        }
+        remove.push(directory.join(format!("{id}.bundle")));
+        remove.push(directory.join(format!("{id}.idx")));
+    }
+    for path in remove {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
 }
 
 /// Returns `(would_remove, removed)`; exactly one is non-zero.

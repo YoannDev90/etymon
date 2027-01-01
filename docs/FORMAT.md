@@ -121,6 +121,57 @@ graph: a tree entry points at its oid, and a reader does not need to know that i
 was chunked. The collector and `fsck` follow the manifest to keep and validate
 the chunk objects.
 
+### Bundled objects
+
+A writer may store many objects in one file instead of one file per object. A
+bundle is a pair under `objects/bundles/`: `<id>.bundle` holds the stored bytes of
+its entries back to back, `<id>.idx` says where each one is.
+
+```
+.bundle = entry_0 || entry_1 || ...
+```
+
+An entry's bytes are either the stored form of an object — exactly what a loose
+file of that object holds, so compressed or chunked as usual — or a delta.
+
+```
+.idx    = "ETYBNDL1" || u32 version(=1) || u32 count
+          || count * entry || 32-byte BLAKE3 of everything before it
+entry   = 32-byte oid || u64 offset || u32 length || u8 type || u8 flags
+          || 32-byte base
+```
+
+`offset` and `length` locate the entry in the `.bundle`. `type` is the object
+type byte of §3, `flags` bit 0 means "this entry is a delta against `base`", and
+`base` is `oid` of the entry it was made against — zero when the entry is whole.
+Entries are sorted by oid; the index carries its own checksum, so a damaged index
+is an error rather than a silent miss. `<id>` is the BLAKE3 of the `.bundle`
+contents: two bundles holding the same entries have the same name.
+
+A delta is a list of operations that rebuilds the object's payload from the base
+payload:
+
+```
+delta   = varint(target_len) || varint(base_len)
+          || ( 01 || varint(offset) || varint(length)        # copy from base
+             | 02 || varint(length) || length bytes )*       # insert
+```
+
+The decoder refuses a base whose length is not `base_len`, a copy that runs past
+the base, an unknown operation, and a result that is not exactly `target_len`
+bytes. The object identity is verified after reconstruction, exactly as for a
+loose object.
+
+A delta's base is never itself a delta: a chain is one link, so a read is at most
+two. A chunk manifest (§3, "Chunked blobs") is never stored as a delta, because
+the collector follows it to the chunks.
+
+Loose objects stay readable beside bundles and are read first. A repository that
+holds both is valid; `etymon repack --bundle` rewrites the loose files into
+bundles and removes the files it replaced. A bundle entry cannot be removed
+alone: the collector drops a bundle whose objects are all unreachable, and `gc`
+reports a bundled unreachable object rather than deleting it.
+
 ### Display
 
 An oid is displayed as 64 lowercase hex characters. Interfaces may truncate it

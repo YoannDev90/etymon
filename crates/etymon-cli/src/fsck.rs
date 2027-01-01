@@ -438,7 +438,11 @@ fn collisions(oid: Oid, tree: &etymon_core::tree::Tree, warnings: &mut Vec<Strin
     }
 }
 
-/// Loads every loose object and checks that it decodes to its canonical bytes.
+/// Loads every object and checks that it decodes to its canonical bytes.
+///
+/// Objects come from [`etymon_odb::ObjectDb::oids`], which is the loose files
+/// and the bundles together: a store that has been repacked has very few files
+/// and is no less checkable for it.
 fn load_objects(repo: &Repo, errors: &mut Vec<String>) -> Result<BTreeMap<Oid, Object>> {
     let root = repo.objects().root();
     let mut objects = BTreeMap::new();
@@ -446,52 +450,69 @@ fn load_objects(repo: &Repo, errors: &mut Vec<String>) -> Result<BTreeMap<Oid, O
         return Ok(objects);
     }
 
-    for fanout in fs::read_dir(root).with_context(|| format!("read {}", root.display()))? {
-        let fanout = fanout?;
-        let name = fanout.file_name();
-        let name = name.to_string_lossy();
+    for entry in fs::read_dir(root).with_context(|| format!("read {}", root.display()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy().to_string();
+        if name == "bundles" {
+            for bundle in fs::read_dir(entry.path())? {
+                let bundle = bundle?;
+                let file = bundle.file_name();
+                let file = file.to_string_lossy().to_string();
+                if !(file.ends_with(".bundle") || file.ends_with(".idx")) {
+                    errors.push(format!(
+                        "unexpected bundle file {}",
+                        bundle.path().display()
+                    ));
+                }
+            }
+            continue;
+        }
         if name.len() != 2 || !name.bytes().all(is_lower_hex) {
             errors.push(format!("unexpected object directory {name:?}"));
             continue;
         }
-        let path = fanout.path();
-        if !fanout.file_type()?.is_dir() {
-            errors.push(format!("unexpected object path {}", path.display()));
+        if !entry.file_type()?.is_dir() {
+            errors.push(format!("unexpected object path {}", entry.path().display()));
             continue;
         }
-
-        for entry in fs::read_dir(&path).with_context(|| format!("read {}", path.display()))? {
-            let entry = entry?;
-            let file = entry.file_name();
+        for object in fs::read_dir(entry.path())? {
+            let object = object?;
+            let file = object.file_name();
             let file = file.to_string_lossy();
             if file.len() != 62 || !file.bytes().all(is_lower_hex) {
-                errors.push(format!("unexpected object file {}", entry.path().display()));
-                continue;
-            }
-            if !entry.file_type()?.is_file() {
                 errors.push(format!(
-                    "object {} is not a regular file",
-                    entry.path().display()
+                    "unexpected object file {}",
+                    object.path().display()
                 ));
                 continue;
             }
-            let hex = format!("{name}{file}");
-            let oid = Oid::from_hex(&hex)
-                .with_context(|| format!("invalid object path {}", entry.path().display()))?;
-
-            match repo.objects().read_raw(oid) {
-                Ok((kind, payload)) => match Object::decode(kind, &payload) {
-                    Ok(object) => match object.encode_payload() {
-                        Ok(canonical) if canonical == payload => {
-                            objects.insert(oid, object);
-                        }
-                        Ok(_) => errors.push(format!("{oid} is not canonical")),
-                        Err(error) => errors.push(format!("{oid} cannot be re-encoded: {error}")),
-                    },
-                    Err(error) => errors.push(format!("{oid} does not decode: {error}")),
-                },
-                Err(error) => errors.push(format!("{oid} cannot be read: {error}")),
+            if !object.file_type()?.is_file() {
+                errors.push(format!(
+                    "object {} is not a regular file",
+                    object.path().display()
+                ));
             }
+        }
+    }
+
+    for oid in repo.objects().oids()? {
+        let (kind, payload) = match repo.objects().read_raw(oid) {
+            Ok(read) => read,
+            Err(error) => {
+                errors.push(format!("{oid} cannot be read: {error}"));
+                continue;
+            }
+        };
+        match Object::decode(kind, &payload) {
+            Ok(object) => match object.encode_payload() {
+                Ok(canonical) if canonical == payload => {
+                    objects.insert(oid, object);
+                }
+                Ok(_) => errors.push(format!("{oid} is not canonical")),
+                Err(error) => errors.push(format!("{oid} cannot be re-encoded: {error}")),
+            },
+            Err(error) => errors.push(format!("{oid} does not decode: {error}")),
         }
     }
     Ok(objects)

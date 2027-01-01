@@ -131,14 +131,6 @@ impl BundleIndex {
             entries,
         })
     }
-
-    /// Finds an entry by identifier.
-    pub fn find(&self, oid: Oid) -> Option<Entry> {
-        self.entries
-            .binary_search_by_key(&oid, |entry| entry.oid)
-            .ok()
-            .map(|index| self.entries[index])
-    }
 }
 
 /// Writes objects into one bundle file.
@@ -211,13 +203,17 @@ impl BundleWriter {
         Ok(())
     }
 
-    /// Writes the index and moves the pair into place, returning its byte length.
-    pub fn finish(mut self) -> Result<u64, Error> {
+    /// Writes the index and moves the pair into place.
+    ///
+    /// Returns the data length and the bundle's identifier, which is the BLAKE3
+    /// of its data: two rewrites of the same objects produce the same name.
+    pub fn finish(mut self) -> Result<(u64, String), Error> {
         self.file.flush()?;
         let file = self.file.into_inner().map_err(|error| {
             Error::Io(std::io::Error::other(format!("flushing a bundle: {error}")))
         })?;
-        file.sync_data()?;
+        // No fsync here: the log entry that names these objects is what makes
+        // them durable, and it syncs the filesystem before it is written.
         drop(file);
 
         let id = Oid::from_bytes(*self.hasher.clone().finalize().as_bytes()).to_hex();
@@ -235,6 +231,6 @@ impl BundleWriter {
         let index_path = self.directory.join(format!("{id}.idx"));
         fs::rename(&self.temporary, &data_path)?;
         crate::atomic_write_relaxed(&index_path, &index)?;
-        Ok(self.offset)
+        Ok((self.offset, id))
     }
 }
