@@ -691,6 +691,27 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   CI has a conditional `btrfs` job: it creates a loopback btrfs volume when the
   runner supports one and runs the btrfs tests, otherwise it logs a notice and
   skips, so an ordinary runner still gets a green build.
+- Objects can live many to a file. `objects/bundles/<id>.bundle` holds stored
+  entries back to back and `<id>.idx` locates them (`docs/FORMAT.md`, "Bundled
+  objects"); an entry is either an object's stored bytes or a delta against one
+  base, and a base is never a delta, so a read follows one link. `bundle_put_stored`
+  skips what exists (an import is idempotent), `bundle_put_stored_unconditional`
+  is the rewrite. A chunk manifest is never stored as a delta, because the
+  collector follows it to the chunks. `repack --bundle` builds the store and
+  `--no-delta` stores every entry whole; `repack --bundle --prune` drops the
+  bundles the rewrite left with no reachable object. A rewrite must prove every
+  object readable under a fresh handle *before* it deletes a file: a version that
+  skipped existing objects and then swept them took a store with it.
+- The bundle cache is per handle and refreshed when a lookup misses and the
+  directory's mtime moved, because a daemon holds one handle while clients write
+  bundles from other processes. Descriptors are kept open (`read_exact_at`): an
+  entry read is one syscall, not an open, a seek and a read.
+- `fsck` lists objects through `ObjectDb::oids` instead of walking fanout
+  directories, so a repacked store is checked like any other.
+- `etymon git export` walks with its own stack: the recursive version overflowed
+  the thread stack on `rust-lang/cargo` (24 354 commits). Any graph walk over
+  history must not recurse.
+
 - Format 3 stores objects larger than 256 bytes in a zstd envelope
   (`00 44 5a 01`, raw length, frame) when it is strictly smaller; the oid is
   always verified against the decompressed bytes. Format 1 and 2 repositories
