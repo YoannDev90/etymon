@@ -739,3 +739,221 @@ fn a_peer_with_another_uid_is_not_authorized() {
     );
     handle.join().expect("daemon thread");
 }
+
+/// A tree from `path=body` pairs, creating the directories a slash names.
+fn files(repo: &Repo, paths: &[(&str, &str)]) -> Oid {
+    use etymon_core::object::Object;
+    use etymon_core::tree::{EntryMode, Tree, TreeEntry};
+
+    let mut entries: Vec<(String, Oid, bool)> = Vec::new();
+    for (path, body) in paths {
+        match path.split_once('/') {
+            Some((directory, _)) => {
+                if entries.iter().any(|(name, _, _)| name == directory) {
+                    continue;
+                }
+                let prefix = format!("{directory}/");
+                let nested: Vec<(&str, &str)> = paths
+                    .iter()
+                    .filter_map(|(other, body)| {
+                        other.strip_prefix(&prefix).map(|tail| (tail, *body))
+                    })
+                    .collect();
+                entries.push((directory.to_string(), files(repo, &nested), true));
+            }
+            None => {
+                let blob = repo
+                    .write_object(&Object::Blob(body.as_bytes().to_vec()))
+                    .expect("blob");
+                entries.push((path.to_string(), blob, false));
+            }
+        }
+    }
+    let entries: Vec<TreeEntry> = entries
+        .into_iter()
+        .map(|(name, oid, is_directory)| {
+            let mode = if is_directory {
+                EntryMode::Tree
+            } else {
+                EntryMode::File
+            };
+            TreeEntry::new(mode, name, oid).expect("entry")
+        })
+        .collect();
+    repo.write_object(&Object::Tree(Tree::new(entries).expect("tree")))
+        .expect("tree oid")
+}
+
+fn commit(repo: &Repo, tree: Oid, parents: &[Oid], message: &str) -> Oid {
+    let identity =
+        etymon_core::commit::Identity::new("t", "t@example.com", 0, "+0000").expect("identity");
+    etymon_repo::create_commit(
+        repo,
+        tree,
+        parents,
+        &identity,
+        &identity,
+        message.as_bytes(),
+        Vec::new(),
+    )
+    .expect("commit")
+}
+
+fn moving(name: &str, old: Oid, new: Oid) -> Entry {
+    Entry {
+        previous: None,
+        id: EntryId::now(),
+        actor: "test".to_string(),
+        epoch: 1,
+        sequence: 0,
+        time: 0,
+        operations: vec![Operation::RefUpdated {
+            name: name.to_string(),
+            old,
+            new,
+        }],
+    }
+}
+
+fn append(socket: &Path, entry: Entry) -> Response {
+    call(
+        socket,
+        &Request::Append {
+            token: None,
+            entry: entry.encode().expect("encode"),
+        },
+    )
+    .expect("call")
+}
+
+#[test]
+fn the_daemon_refuses_a_forbidden_change_on_a_protected_ref() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+    let policy = "[[rule]]\nname = \"keys\"\npath = \"*.pem\"\naction = \"forbidden\"\nreason = \"never in history\"\n";
+    let base = commit(&repo, files(&repo, &[("OWNERS.toml", policy)]), &[], "base");
+    let bad = commit(
+        &repo,
+        files(&repo, &[("OWNERS.toml", policy), ("key.pem", "secret\n")]),
+        &[base],
+        "leak a key",
+    );
+    let clean = commit(
+        &repo,
+        files(
+            &repo,
+            &[("OWNERS.toml", policy), ("src.rs", "fn main() {}\n")],
+        ),
+        &[base],
+        "harmless",
+    );
+
+    let (socket, handle) = start_existing(dir.path());
+
+    // A ref that appears is not judged: the gate is about a change reaching a
+    // shared branch, and `clone` or `git import` would otherwise be refused by the
+    // history they carry.
+    assert_eq!(
+        append(&socket, moving("refs/heads/main", Oid::ZERO, base)),
+        Response::Appended
+    );
+    assert_eq!(
+        append(&socket, moving("refs/heads/work", Oid::ZERO, base)),
+        Response::Appended
+    );
+
+    // `main` is guarded by default: the same commit the client would have refused
+    // at commit time is refused here, whoever sends it.
+    let refused = append(&socket, moving("refs/heads/main", base, bad));
+    let Response::Error(reason) = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    assert!(reason.contains("forbidden"), "{reason}");
+    assert!(reason.contains("key.pem"), "{reason}");
+
+    // A branch nobody protected still takes it, so the gate is about the ref and
+    // not about the change.
+    assert_eq!(
+        append(&socket, moving("refs/heads/work", base, bad)),
+        Response::Appended
+    );
+
+    // A change no rule names lands on `main` as before.
+    assert_eq!(
+        append(&socket, moving("refs/heads/main", base, clean)),
+        Response::Appended
+    );
+
+    stop(&socket, handle);
+    let log = Log::open(Repo::open(dir.path()).expect("open").log_dir()).expect("log");
+    assert_eq!(
+        log.state().refs.get("refs/heads/main").copied(),
+        Some(clean)
+    );
+    assert_eq!(log.state().refs.get("refs/heads/work").copied(), Some(bad));
+}
+
+#[test]
+fn the_daemon_judges_a_merge_by_the_integration_gate_and_a_commit_by_the_commit_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::init(dir.path()).expect("init");
+    let policy = "[[rule]]\nname = \"api\"\npath = \"src/**\"\naction = \"review\"\nowners = [\"uid:12345\"]\n";
+    let base = commit(
+        &repo,
+        files(
+            &repo,
+            &[("OWNERS.toml", policy), ("src/lib.rs", "pub fn api() {}\n")],
+        ),
+        &[],
+        "base",
+    );
+    let side = commit(
+        &repo,
+        files(
+            &repo,
+            &[
+                ("OWNERS.toml", policy),
+                ("src/lib.rs", "pub fn api() { 1 }\n"),
+            ],
+        ),
+        &[base],
+        "side",
+    );
+    // What `integrate` writes: a merge that brings the reviewed change into `main`.
+    let merge = commit(
+        &repo,
+        files(
+            &repo,
+            &[
+                ("OWNERS.toml", policy),
+                ("src/lib.rs", "pub fn api() { 1 }\n"),
+            ],
+        ),
+        &[base, side],
+        "merge side into main",
+    );
+
+    let (socket, handle) = start_existing(dir.path());
+    for name in ["refs/heads/main", "refs/heads/work"] {
+        assert_eq!(
+            append(&socket, moving(name, Oid::ZERO, base)),
+            Response::Appended
+        );
+    }
+
+    // Nobody approved `side`, so the merge cannot land on the protected branch.
+    let refused = append(&socket, moving("refs/heads/main", base, merge));
+    let Response::Error(reason) = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    assert!(reason.contains("approval"), "{reason}");
+
+    // The same change committed straight onto an unprotected branch is what the
+    // commit gate allows: `review` decides what is merged in, not what is written.
+    assert_eq!(
+        append(&socket, moving("refs/heads/work", base, side)),
+        Response::Appended
+    );
+
+    stop(&socket, handle);
+}

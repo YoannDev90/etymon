@@ -20,6 +20,7 @@ use etymon_workspace::{Stats, Workspace};
 use serde_json::{Value, json};
 
 use crate::json;
+use crate::owners;
 use crate::{actor, discover, identity_from_env, now_seconds, remote};
 
 pub(crate) const MAIN: &str = etymon_refs::MAIN;
@@ -206,17 +207,17 @@ fn commit_root(
     let tree = fold(base_tree, &changes, repo.objects())?;
     if verify {
         let actor = actor();
-        let found = crate::owners::evaluate_trees(
+        let found = owners::evaluate_trees(
             &repo,
             base_tree,
             tree,
-            &crate::owners::Subjects {
+            &owners::Subjects {
                 actor: &actor,
                 approvers: &[],
                 authors: &[],
             },
         )?;
-        crate::owners::refuse_forbidden(&found, "commit")?;
+        owners::refuse_forbidden(&found, "commit")?;
     }
     let identity = identity_from_env()?;
     let base = match &old {
@@ -930,17 +931,17 @@ fn commit_workspace(
             Some(tree_of(&repo, parent)?)
         };
         let actor = actor();
-        let found = crate::owners::evaluate_trees(
+        let found = owners::evaluate_trees(
             &repo,
             base,
             tree,
-            &crate::owners::Subjects {
+            &owners::Subjects {
                 actor: &actor,
                 approvers: &[],
                 authors: &[],
             },
         )?;
-        crate::owners::refuse_forbidden(&found, "commit")?;
+        owners::refuse_forbidden(&found, "commit")?;
     }
 
     let identity = identity_from_env()?;
@@ -1461,17 +1462,17 @@ fn merge_into(
     let approvers = approvers_for(repo, theirs)?;
     let authors = authors_of(repo, base, theirs)?;
     let actor = actor();
-    let found = crate::owners::evaluate_trees(
+    let found = owners::evaluate_trees(
         repo,
         Some(tree_of(repo, base)?),
         tree_of(repo, theirs)?,
-        &crate::owners::Subjects {
+        &owners::Subjects {
             actor: &actor,
             approvers: &approvers,
             authors: &authors,
         },
     )?;
-    crate::owners::refuse_all(&found, "integrate")?;
+    owners::refuse_all(&found, "integrate")?;
 
     if base == ours {
         append_ref(log, ref_name.to_string(), ours, theirs)?;
@@ -1574,35 +1575,12 @@ fn merge_into(
 /// by the Git bridge, or an entry the log no longer holds) has no author here, and
 /// an unknown author disqualifies nobody.
 pub(crate) fn authors_of(repo: &Repo, base: Oid, tip: Oid) -> Result<Vec<String>> {
-    let mut wanted: Vec<Oid> = Vec::new();
-    let mut seen: std::collections::HashSet<Oid> = std::collections::HashSet::new();
-    let mut stack = vec![tip];
-    while let Some(oid) = stack.pop() {
-        if oid == base || !seen.insert(oid) {
-            continue;
-        }
-        let Object::Commit(commit) = repo.read_object(oid)? else {
-            continue;
-        };
-        wanted.push(oid);
-        stack.extend(commit.parents.iter().copied());
-    }
-    if wanted.is_empty() {
+    let commits = owners::commits_between(repo, Some(base), tip)?;
+    if commits.is_empty() {
         return Ok(Vec::new());
     }
     let log = Log::open(repo.log_dir())?;
-    let mut authors: Vec<String> = Vec::new();
-    for entry in log.entries() {
-        for operation in &entry.operations {
-            if let Operation::ChangeSealed { commit, .. } = operation
-                && wanted.contains(commit)
-                && !authors.contains(&entry.actor)
-            {
-                authors.push(entry.actor.clone());
-            }
-        }
-    }
-    Ok(authors)
+    Ok(owners::authors(log.entries(), &commits))
 }
 
 /// The actors `.etymon/ready` recorded as approving this exact commit.
@@ -1610,15 +1588,7 @@ pub(crate) fn authors_of(repo: &Repo, base: Oid, tip: Oid) -> Result<Vec<String>
 /// The commit is what matters, not the branch: a branch that moved after it was
 /// approved carries a different commit, and that approval was about the old one.
 fn approvers_for(repo: &Repo, commit: Oid) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for entry in repo.read_ready()? {
-        if entry.commit == commit
-            && let Some(approver) = entry.approver
-        {
-            out.push(approver);
-        }
-    }
-    Ok(out)
+    owners::approvers(repo, commit)
 }
 
 fn append_ref(log: &mut Log, name: String, old: Oid, new: Oid) -> Result<()> {

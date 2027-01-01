@@ -706,11 +706,14 @@ dependencies = [
 name = "etymon-daemon"
 version = "0.5.0"
 dependencies = [
+ "anyhow",
  "etymon-audit",
  "etymon-auth",
+ "etymon-changes",
  "etymon-core",
  "etymon-lease",
  "etymon-log",
+ "etymon-owners",
  "etymon-repo",
  "etymon-transport",
  "inotify",
@@ -835,6 +838,7 @@ dependencies = [
  "anyhow",
  "etymon-changes",
  "etymon-core",
+ "etymon-log",
  "etymon-repo",
  "etymon-semantic",
  "serde",

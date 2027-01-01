@@ -15,7 +15,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use etymon_changes as changes_of;
+use etymon_core::object::Object;
 use etymon_core::oid::Oid;
+use etymon_log::{Entry, Operation};
 use etymon_repo::{Ignore, ObjectStore, Repo};
 use etymon_semantic::{Change, Symbol};
 use serde::Deserialize;
@@ -277,14 +279,115 @@ pub fn evaluate_trees(
     Ok(evaluate_approved(&rules, &changes, &paths, subjects))
 }
 
+/// The violations a `forbidden` rule names.
+#[must_use]
+pub fn forbidden(violations: &[Violation]) -> Vec<&Violation> {
+    violations
+        .iter()
+        .filter(|one| one.action == Action::Forbidden)
+        .collect()
+}
+
+/// The refusal to hand a caller that cannot print: one line, with the reasons.
+///
+/// The CLI prints each violation and then this summary; the daemon has no stderr
+/// to speak into, so the reasons travel in the error the client reads. Both are
+/// built here, so the two gates cannot word the same refusal differently.
+#[must_use]
+pub fn refusal(violations: &[&Violation], at: &str) -> String {
+    let forbidden = violations
+        .iter()
+        .filter(|one| one.action == Action::Forbidden)
+        .count();
+    let review = violations.len() - forbidden;
+    let mut message = if forbidden == 0 {
+        format!(
+            "{at} refused: {review} change(s) need an owner's approval; run `etymon approve <branch>` as one of the owners"
+        )
+    } else if review == 0 {
+        format!("{at} refused: {forbidden} change(s) are forbidden by {FILE}")
+    } else {
+        format!(
+            "{at} refused: {forbidden} change(s) are forbidden by {FILE} and {review} need an owner's approval"
+        )
+    };
+    for one in violations {
+        message.push_str("; ");
+        message.push_str(&describe(one));
+    }
+    message
+}
+
+/// The commits strictly after `base` and reachable from `tip`.
+#[must_use]
+pub fn commits_between(repo: &Repo, base: Option<Oid>, tip: Oid) -> Result<Vec<Oid>> {
+    let mut wanted = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![tip];
+    while let Some(oid) = stack.pop() {
+        if Some(oid) == base || !seen.insert(oid) {
+            continue;
+        }
+        let Object::Commit(commit) = repo.read_object(oid)? else {
+            continue;
+        };
+        wanted.push(oid);
+        stack.extend(commit.parents.iter().copied());
+    }
+    Ok(wanted)
+}
+
+/// The log actors that sealed any of `commits`.
+///
+/// The subject is the actor of the sealing entry, which is what the policy matches
+/// everywhere else, never the Git `author` line. A commit the log does not hold —
+/// imported by the bridge, or compacted away — has no author, and an unknown
+/// author disqualifies nobody.
+#[must_use]
+pub fn authors(entries: &[Entry], commits: &[Oid]) -> Vec<String> {
+    let mut authors: Vec<String> = Vec::new();
+    for entry in entries {
+        for operation in &entry.operations {
+            if let Operation::ChangeSealed { commit, .. } = operation
+                && commits.contains(commit)
+                && !authors.contains(&entry.actor)
+            {
+                authors.push(entry.actor.clone());
+            }
+        }
+    }
+    authors
+}
+
+/// The actors `.etymon/ready` recorded as approving this exact commit.
+///
+/// The commit is what matters, not the branch: a branch that moved after it was
+/// approved carries a different commit, and that approval was about the old one.
+pub fn approvers(repo: &Repo, commit: Oid) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for entry in repo.read_ready()? {
+        if entry.commit == commit
+            && let Some(approver) = entry.approver
+        {
+            out.push(approver);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the commit is a merge, which is what `integrate` produces.
+pub fn is_merge(repo: &Repo, commit: Oid) -> Result<bool> {
+    match repo.read_object(commit)? {
+        Object::Commit(commit) => Ok(commit.parents.len() > 1),
+        _ => Ok(false),
+    }
+}
+
 /// Refuses a change a `forbidden` rule names, after saying which.
 ///
 /// `at` names the command in the message, so a reader knows which gate spoke.
 pub fn refuse_forbidden(violations: &[Violation], at: &str) -> Result<()> {
-    let forbidden: Vec<&Violation> = violations
-        .iter()
-        .filter(|one| one.action == Action::Forbidden)
-        .collect();
+    let forbidden = forbidden(violations);
     if forbidden.is_empty() {
         return Ok(());
     }

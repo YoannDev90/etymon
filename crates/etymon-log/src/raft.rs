@@ -436,6 +436,15 @@ impl RaftNode {
             .cloned()
     }
 
+    /// Returns every entry the application log holds.
+    ///
+    /// A copy, because a caller that walks the log must not hold the lock while it
+    /// reads objects. The daemon uses it to answer "who sealed this commit".
+    #[must_use]
+    pub fn entries(&self) -> Vec<Entry> {
+        self.log.lock().expect("application log").entries().to_vec()
+    }
+
     /// Returns whether the entry id is already in the application log.
     #[must_use]
     pub fn contains(&self, id: crate::EntryId) -> bool {

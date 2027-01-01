@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use etymon_auth::{Policy, Principal, Scope};
+use etymon_core::oid::Oid;
 use etymon_log::{BasicNode, Entry, Operation, RaftError, RaftNode, RaftTls};
 use etymon_repo::{Index, Repo};
 
@@ -28,6 +29,47 @@ use crate::limit::RateLimiter;
 use crate::peer;
 use crate::watch::{Watcher, Watches};
 
+/// The refs the ownership policy guards, from `ETYMON_PROTECTED_REFS`.
+///
+/// A comma-separated list of globs over the full ref name, `refs/heads/main` and
+/// `refs/heads/release/*` for example. The default guards the branches a team
+/// shares; an empty value turns the gate off, which is what a single-user
+/// repository wants and what the offline path already does.
+struct Protected {
+    patterns: Vec<String>,
+}
+
+/// The branches a team shares, guarded unless the operator says otherwise.
+const DEFAULT_PROTECTED: &str = "refs/heads/main,refs/heads/master";
+
+impl Protected {
+    /// The default, and what an operator asked for.
+    fn from_env() -> Self {
+        match std::env::var("ETYMON_PROTECTED_REFS") {
+            Ok(raw) => Self::parse(&raw),
+            Err(_) => Self::parse(DEFAULT_PROTECTED),
+        }
+    }
+
+    /// Comma-separated globs; empty means the gate is off.
+    fn parse(raw: &str) -> Self {
+        Self {
+            patterns: raw
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect(),
+        }
+    }
+
+    fn covers(&self, name: &str) -> bool {
+        self.patterns
+            .iter()
+            .any(|pattern| etymon_owners::glob_match(pattern, name))
+    }
+}
+
 /// The operator key and cadence for automatic audit checkpoints.
 struct AuditConfig {
     key: etymon_audit::Keypair,
@@ -36,6 +78,8 @@ struct AuditConfig {
 
 /// A repository held by one writer.
 pub struct Daemon {
+    repo: Repo,
+    protected: Protected,
     log: RaftNode,
     leases: Leases,
     claims: Claims,
@@ -182,6 +226,8 @@ impl Daemon {
         };
         let log = open_raft(repo)?;
         Ok(Self {
+            repo: repo.clone(),
+            protected: Protected::from_env(),
             log,
             leases: Leases::new(1),
             claims: Claims::new(1),
@@ -495,6 +541,10 @@ impl Daemon {
             }
         }
 
+        if let Some(reason) = self.refusal(&entry) {
+            return Response::Error(reason);
+        }
+
         match self.log.append(entry) {
             Ok(()) => {
                 if let Err(error) = self.checkpoint(false) {
@@ -504,6 +554,78 @@ impl Daemon {
             }
             Err(error) => Response::Error(error.to_string()),
         }
+    }
+
+    /// The ownership gate, run before a protected ref moves.
+    ///
+    /// The client already refused a `forbidden` change at commit time and a
+    /// missing approval at integration time. This is the same judgement, made
+    /// where a client cannot skip it: the daemon is the boundary because the
+    /// daemon is where another machine enters.
+    ///
+    /// A ref that appears is not judged — `old` is the zero oid for a creation,
+    /// and a policy governs changes, not the birth of a branch, which is also what
+    /// keeps `clone` and `git import` from being refused by the history they
+    /// carry. A deletion is left alone for the same reason a creation is: there is
+    /// no tree to judge.
+    fn refusal(&self, entry: &Entry) -> Option<String> {
+        let mut messages = Vec::new();
+        for operation in &entry.operations {
+            let Operation::RefUpdated { name, old, new } = operation else {
+                continue;
+            };
+            if *old == Oid::ZERO || *new == Oid::ZERO || !self.protected.covers(name) {
+                continue;
+            }
+            match self.judge(*old, *new, &entry.actor) {
+                Ok(Some(message)) => messages.push(format!("{name}: {message}")),
+                Ok(None) => {}
+                Err(error) => {
+                    // A policy that cannot be read is not a policy that passed.
+                    return Some(format!("{name}: cannot judge the change: {error}"));
+                }
+            }
+        }
+        (!messages.is_empty()).then(|| messages.join("; "))
+    }
+
+    /// Which rule the move breaks, using the same rule the producing command does.
+    ///
+    /// `commit` refuses only what is `forbidden`; `integrate` refuses everything
+    /// that was not approved. The daemon tells the two apart the way the history
+    /// does, by the shape of the new commit: a merge is what integration writes, so
+    /// a merge is judged by the integration gate and anything else by the commit
+    /// gate. A direct commit to a protected branch therefore cannot land a
+    /// forbidden change, and an integration cannot land an unapproved one.
+    fn judge(&self, old: Oid, new: Oid, actor: &str) -> anyhow::Result<Option<String>> {
+        let repo = &self.repo;
+        let new_tree = etymon_changes::tree_of(repo, new)?;
+        let old_tree = Some(etymon_changes::tree_of(repo, old)?);
+        let approvers = etymon_owners::approvers(repo, new)?;
+        let authors = if approvers.is_empty() {
+            Vec::new()
+        } else {
+            let commits = etymon_owners::commits_between(repo, Some(old), new)?;
+            etymon_owners::authors(&self.log.entries(), &commits)
+        };
+        let subjects = etymon_owners::Subjects {
+            actor,
+            approvers: &approvers,
+            authors: &authors,
+        };
+        let found = etymon_owners::evaluate_trees(repo, old_tree, new_tree, &subjects)?;
+        if found.is_empty() {
+            return Ok(None);
+        }
+        if etymon_owners::is_merge(repo, new)? {
+            let all: Vec<&etymon_owners::Violation> = found.iter().collect();
+            return Ok(Some(etymon_owners::refusal(&all, "integrate")));
+        }
+        let forbidden = etymon_owners::forbidden(&found);
+        if forbidden.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(etymon_owners::refusal(&forbidden, "commit")))
     }
 
     /// Appends a checkpoint when the cadence reaches the current sequence.
@@ -777,7 +899,7 @@ fn now_seconds() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{AuditConfig, Daemon, parse_frame_limit};
+    use super::{AuditConfig, Daemon, Protected, parse_frame_limit};
     use etymon_auth::Principal;
     use etymon_core::oid::Oid;
     use etymon_log::{Entry, EntryId, Log, Operation};
@@ -827,5 +949,30 @@ mod tests {
         let key = etymon_audit::Keypair::from_secret(&[9; 32]);
         let report = etymon_audit::verify(&log, &[key.public_key()]).expect("verify");
         assert!(report.ok(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn the_default_guards_the_shared_branches_and_nothing_else() {
+        let protected = Protected::parse(super::DEFAULT_PROTECTED);
+        assert!(protected.covers("refs/heads/main"));
+        assert!(protected.covers("refs/heads/master"));
+        assert!(!protected.covers("refs/heads/feature"));
+        assert!(!protected.covers("refs/tags/v1"));
+    }
+
+    #[test]
+    fn a_namespace_glob_guards_exactly_that_namespace() {
+        let protected = Protected::parse("refs/heads/release/*");
+        assert!(protected.covers("refs/heads/release/1.0"));
+        assert!(!protected.covers("refs/heads/main"));
+        assert!(!protected.covers("refs/heads/release"));
+    }
+
+    #[test]
+    fn an_empty_value_turns_the_gate_off() {
+        let protected = Protected::parse("");
+        assert!(!protected.covers("refs/heads/main"));
+        let spaced = Protected::parse(" , ");
+        assert!(!spaced.covers("refs/heads/main"));
     }
 }

@@ -13,8 +13,9 @@ use etymon_semantic::Symbol;
 use serde_json::{Value, json};
 
 pub use etymon_owners::{
-    Action, FILE, Rule, Rules, Subjects, Violation, describe, evaluate_approved, evaluate_trees,
-    first_match, load_tree, load_worktree, refuse_all, refuse_forbidden,
+    Action, FILE, Rule, Rules, Subjects, Violation, approvers, authors, commits_between, describe,
+    evaluate_approved, evaluate_trees, first_match, load_tree, load_worktree, refuse_all,
+    refuse_forbidden,
 };
 
 use crate::json;
