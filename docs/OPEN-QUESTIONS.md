@@ -59,13 +59,20 @@ are all closed; what remains is design detail to settle as the code lands.
       symbols (`path`, `symbol`, `signature` globs), the log's actor as the
       subject, `auto`/`review`/`forbidden`, first match wins, checker in the core
       rather than a plugin. `docs/OWNERS.md` is the reference (#73).
-- [ ] **Self-approval.** Whether a `review` rule needs a subject other than the
-      author. Recommendation: yes, with `self = true` to allow it, once the
-      approver is recorded in `.etymon/ready` (#92).
+- [x] **Self-approval.** A `review` rule needs an approval from somebody other
+      than the author, per rule rather than global: `self = true` on a rule says
+      the author is the reviewer, which is honest for a tree an agent owns end to
+      end. The comparison is between subjects — the log actors that sealed
+      `base..tip`, never the Git `author` line — and a commit with no sealing
+      entry has no author, so it disqualifies nobody (#93).
 - [ ] **A protected ref.** Whether the daemon should refuse an append that
       violates a `forbidden` rule for a protected ref. It needs the policy on the
-      daemon side and a decision on which refs are protected; the integration
-      gate is the prerequisite, not this.
+      daemon side — `owners` lives in the CLI binary today, so the evaluator has
+      to move into a crate the daemon can link — and a decision on which refs are
+      protected (a default of `refs/heads/*`, with a way to opt out). The
+      integration gate is the prerequisite, and it is done (#92, #93); the
+      offline append path would remain ungated, because it runs as the same uid on
+      the same machine and pretends nothing.
 
 ## 1. Identity and format
 
