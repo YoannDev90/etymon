@@ -163,8 +163,18 @@ bytes. The object identity is verified after reconstruction, exactly as for a
 loose object.
 
 A delta's base is never itself a delta: a chain is one link, so a read is at most
-two. A chunk manifest (§3, "Chunked blobs") is never stored as a delta, because
-the collector follows it to the chunks.
+two. The reader tolerates up to eight links and refuses a longer chain, so a
+future writer may chain; the writer keeps one link because a chain of the same
+plan measured larger on a real repository. A chunk manifest (§3, "Chunked blobs")
+is never stored as a delta, because the collector follows it to the chunks.
+
+Which base the writer picks is not part of the format, but the choice is what the
+size depends on. `repack --bundle` walks the history once, diffs each commit
+against its first parent and records `path -> oid`, so the versions of one file
+are known to each other; the largest version of a path is written whole and the
+others are stored against it. Git sorts its window by path for the same reason.
+The two candidates per object are the largest version and a neighbour the walk
+saw, and the smaller delta wins.
 
 Loose objects stay readable beside bundles and are read first. A repository that
 holds both is valid; `etymon repack --bundle` rewrites the loose files into

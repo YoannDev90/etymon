@@ -6,6 +6,11 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+- `repack --bundle` chooses delta bases by path instead of by size. The history is
+  walked once and each file's versions are delta-ed against the largest one, so
+  `rust-lang/cargo` goes from 489 MB to 325 MB and the rewrite from 124 s to 24 s,
+  with 39 142 entries stored as deltas instead of 12 347. Refs #107.
+
 ### Added
 
 - Objects can be stored many to a file. `repack --bundle` rewrites a store into

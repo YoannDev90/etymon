@@ -407,8 +407,6 @@ const BUNDLE_LIMIT: u64 = 256 * 1024 * 1024;
 const MAX_BASE_BYTES: usize = 1024 * 1024;
 
 /// How many bases a rewrite keeps in memory to try a delta against.
-const BASES: usize = 4;
-
 /// Below this, a delta header costs as much as the object.
 const MIN_DELTA_BYTES: usize = 64;
 
@@ -418,6 +416,167 @@ const MIN_DELTA_BYTES: usize = 64;
 /// try as bases, which is the same shape Git's packer uses: a version of a file
 /// is usually close in size to the version before it, so it is nearby in that
 /// order. A base is only ever an object stored whole, so a delta is one link.
+/// Maps each blob to the version of the same file it should be stored against.
+///
+/// Git sorts objects by path for the same reason: two versions of one file are
+/// the best base for each other, and two objects of a similar size are not. The
+/// base of a path is its largest version, so a file costs one whole copy plus
+/// the difference of every other version.
+fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
+    let log = Log::open(repo.log_dir())?;
+    let mut tips: Vec<Oid> = log.state().refs.values().copied().collect();
+    tips.sort_unstable();
+    tips.dedup();
+    let mut versions: std::collections::HashMap<Vec<u8>, Vec<Oid>> =
+        std::collections::HashMap::new();
+    let mut seen: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<Oid> = tips.into_iter().collect();
+    let mut path = Vec::new();
+    while let Some(oid) = queue.pop_front() {
+        if !seen.insert(oid) {
+            continue;
+        }
+        let Object::Commit(commit) = repo.read_object(oid)? else {
+            continue;
+        };
+        let parent = commit
+            .parents
+            .first()
+            .and_then(|parent| match repo.read_object(*parent) {
+                Ok(Object::Commit(commit)) => Some(commit.tree),
+                _ => None,
+            });
+        let mut found = Vec::new();
+        changed_blobs(repo, parent, commit.tree, &mut path, &mut found)?;
+        for (path, blob) in found {
+            versions.entry(path).or_default().push(blob);
+        }
+        queue.extend(commit.parents.iter().copied());
+    }
+
+    let mut plan: std::collections::HashMap<Oid, Vec<Oid>> = std::collections::HashMap::new();
+    for (_, oids) in versions {
+        let mut unique = oids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        if unique.len() < 2 {
+            continue;
+        }
+        let base = unique
+            .iter()
+            .copied()
+            .max_by_key(|oid| repo.objects().stored_size(*oid).unwrap_or(0))
+            .expect("a path with two versions");
+        // Two candidates: the biggest version, and one the walk saw earlier.
+        // A file that shrank, or was rewritten, is closer to its neighbour
+        // than to its longest version.
+        let neighbour = oids.iter().copied().find(|oid| *oid != base);
+        for oid in unique {
+            if oid == base {
+                continue;
+            }
+            let mut candidates = vec![base];
+            if let Some(neighbour) = neighbour
+                && neighbour != oid
+                && neighbour != base
+            {
+                candidates.push(neighbour);
+            }
+            plan.insert(oid, candidates);
+        }
+    }
+    // A blob can be the base of one path and a version of another. A base is
+    // stored whole and a base is never a delta, so it cannot be both: a base
+    // stops being a target, and a candidate that is itself a target is dropped.
+    let bases: std::collections::HashSet<Oid> = plan
+        .values()
+        .filter_map(|candidates| candidates.first().copied())
+        .collect();
+    plan.retain(|target, _| !bases.contains(target));
+    let targets: std::collections::HashSet<Oid> = plan.keys().copied().collect();
+    plan.retain(|_, candidates| {
+        candidates.retain(|candidate| !targets.contains(candidate));
+        !candidates.is_empty()
+    });
+    Ok(plan)
+}
+
+/// Collects the blobs whose content differs between two trees.
+///
+/// Only a subtree whose oid changed is walked, so the cost is the number of
+/// changed entries, not the size of the tree.
+fn changed_blobs(
+    repo: &Repo,
+    before: Option<Oid>,
+    after: Oid,
+    path: &mut Vec<u8>,
+    out: &mut Vec<(Vec<u8>, Oid)>,
+) -> Result<()> {
+    if before == Some(after) {
+        return Ok(());
+    }
+    let Object::Tree(after_tree) = repo.read_object(after)? else {
+        return Ok(());
+    };
+    let before_tree = match before {
+        Some(before) => match repo.read_object(before)? {
+            Object::Tree(tree) => Some(tree),
+            _ => None,
+        },
+        None => None,
+    };
+    for entry in after_tree.entries() {
+        let previous = before_tree.as_ref().and_then(|tree| {
+            tree.entries()
+                .binary_search_by(|candidate| candidate.name.as_slice().cmp(entry.name.as_slice()))
+                .ok()
+                .map(|index| &tree.entries()[index])
+        });
+        if previous.is_some_and(|previous| previous.oid == entry.oid) {
+            continue;
+        }
+        let length = path.len();
+        path.extend_from_slice(&entry.name);
+        match entry.mode {
+            etymon_core::tree::EntryMode::Tree => {
+                let sub = previous
+                    .filter(|previous| previous.mode == etymon_core::tree::EntryMode::Tree)
+                    .map(|previous| previous.oid);
+                changed_blobs(repo, sub, entry.oid, path, out)?;
+            }
+            etymon_core::tree::EntryMode::Gitlink => {}
+            _ => out.push((path.clone(), entry.oid)),
+        }
+        path.truncate(length);
+    }
+    Ok(())
+}
+
+/// Orders objects so a delta base is written immediately before its versions.
+fn plan_order(objects: &[Oid], plan: &std::collections::HashMap<Oid, Vec<Oid>>) -> Vec<Oid> {
+    let mut targets: std::collections::HashMap<Oid, Vec<Oid>> = std::collections::HashMap::new();
+    for (oid, candidates) in plan {
+        if let Some(base) = candidates.first() {
+            targets.entry(*base).or_default().push(*oid);
+        }
+    }
+    for versions in targets.values_mut() {
+        versions.sort_unstable();
+    }
+    let mut order: Vec<Oid> = objects
+        .iter()
+        .copied()
+        .filter(|oid| !plan.contains_key(oid))
+        .collect();
+    let bases: Vec<Oid> = order.clone();
+    for base in bases {
+        if let Some(versions) = targets.remove(&base) {
+            order.extend(versions);
+        }
+    }
+    order
+}
+
 fn bundle_repo(
     repo: &mut Repo,
     dry_run: bool,
@@ -434,11 +593,13 @@ fn bundle_repo(
     }
     sized.sort_unstable();
 
-    let mut bases: std::collections::VecDeque<(
-        Oid,
-        ObjectType,
-        std::sync::Arc<etymon_odb::DeltaBase>,
-    )> = std::collections::VecDeque::with_capacity(BASES);
+    let plan = if delta {
+        delta_plan(repo)?
+    } else {
+        std::collections::HashMap::new()
+    };
+    let order = plan_order(&objects, &plan);
+    let mut base: Option<(Oid, std::sync::Arc<etymon_odb::DeltaBase>)> = None;
     let mut batch = if dry_run {
         None
     } else {
@@ -447,60 +608,56 @@ fn bundle_repo(
     let mut bundles = 0usize;
     let mut deltas = 0usize;
     let mut written = std::collections::BTreeSet::new();
-    let step = (sized.len() / 100).max(1);
-    for (index, (_, oid)) in sized.iter().enumerate() {
+    let step = (order.len() / 100).max(1);
+    for (index, oid) in order.iter().enumerate() {
         let (kind, payload) = repo.objects().read_raw(*oid)?;
         // Encoded once: its length is what a delta has to beat, and its bytes
         // are what gets written when no delta wins.
         let encoded = repo.objects().encode_for_bundle(kind, &payload)?.1;
         let mut delta_taken = false;
-        if delta
+        if let Some(candidates) = plan.get(oid)
             && kind == ObjectType::Blob
             && payload.len() <= MAX_BASE_BYTES
             && payload.len() >= MIN_DELTA_BYTES
             // A manifest of chunks must stay readable as one.
             && payload.len() < etymon_odb::CHUNK_THRESHOLD
         {
-            for (base_oid, base_kind, prepared) in bases.iter().rev() {
-                if *base_kind != kind {
-                    continue;
+            let best: Option<(Oid, Vec<u8>)> = {
+                let mut best: Option<(Oid, Vec<u8>)> = None;
+                for base_oid in candidates {
+                    if base.as_ref().is_none_or(|(oid, _)| oid != base_oid) {
+                        let (base_kind, base_payload) = repo.objects().read_raw(*base_oid)?;
+                        debug_assert_eq!(base_kind, kind);
+                        base = Some((
+                            *base_oid,
+                            std::sync::Arc::new(etymon_odb::DeltaBase::new(base_payload)),
+                        ));
+                    }
+                    if let Some((_, prepared)) = base.as_ref() {
+                        let candidate = prepared.encode(&payload);
+                        if best
+                            .as_ref()
+                            .is_none_or(|(_, bytes)| candidate.len() < bytes.len())
+                        {
+                            best = Some((*base_oid, candidate));
+                        }
+                    }
                 }
-                // A version of a file is close in size to the one before it; a
-                // base far away costs an encode to find that out.
-                let base_len = prepared.payload().len();
-                if payload.len() * 3 < base_len || base_len * 3 < payload.len() {
-                    continue;
-                }
-                let candidate = prepared.encode(&payload);
-                if candidate.len() * 5 >= encoded.len() * 3 {
-                    continue;
-                }
+                best
+            };
+            if let Some((base_oid, candidate)) = best
+                && candidate.len() < encoded.len()
+            {
                 if let Some(batch) = batch.as_mut() {
                     repo.objects()
-                        .bundle_put_delta(batch, *oid, kind, *base_oid, &candidate)?;
+                        .bundle_put_delta(batch, *oid, kind, base_oid, &candidate)?;
                 }
                 deltas += 1;
                 delta_taken = true;
-                break;
             }
         }
-        if !delta_taken {
-            if let Some(batch) = batch.as_mut() {
-                repo.objects().bundle_put(batch, *oid, kind, &encoded)?;
-            }
-            if kind == ObjectType::Blob
-                && payload.len() <= MAX_BASE_BYTES
-                && payload.len() < etymon_odb::CHUNK_THRESHOLD
-            {
-                if bases.len() == BASES {
-                    bases.pop_front();
-                }
-                bases.push_back((
-                    *oid,
-                    kind,
-                    std::sync::Arc::new(etymon_odb::DeltaBase::new(payload)),
-                ));
-            }
+        if !delta_taken && let Some(batch) = batch.as_mut() {
+            repo.objects().bundle_put(batch, *oid, kind, &encoded)?;
         }
         if batch
             .as_ref()
@@ -515,7 +672,7 @@ fn bundle_repo(
             batch = Some(repo.bundle_batch(BUNDLE_LIMIT)?);
         }
         if progress && (index + 1) % step == 0 {
-            eprintln!("repack: {}/{} object(s)", index + 1, sized.len());
+            eprintln!("repack: {}/{} object(s)", index + 1, order.len());
         }
     }
     if let Some(batch) = batch.take() {

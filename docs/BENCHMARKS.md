@@ -848,6 +848,39 @@ Read that table with its three traps:
   a stat-only path over a warm index. The gap is the same shape: etymon has no
   cheap stamp for a repository it has not committed into yet.
 
+### Bundles: choosing the base by path
+
+The first bundle rewrite picked a delta base by size: an object was stored
+against one of the four most recent objects of a similar size. Two versions of
+one file have no reason to be near each other in that order, so only 24 328 of
+427 057 entries were deltas and `git.git` went from 4.25 GB to 3.67 GB.
+
+The rewrite now walks the history once, diffs each commit against its first
+parent and records `path -> oid`; the largest version of a path is written whole
+and the other versions are stored against it, with a second candidate (a
+neighbour the walk saw) tried as well. On `rust-lang/cargo` (202 118 objects,
+489 MB of store):
+
+| | by size | by path |
+|---|---|---|
+| Store | 489 MB | **325 MB** |
+| `repack --bundle` | 124 s | **24 s** |
+| Entries stored as deltas | 12 347 | **39 142** |
+
+The rewrite got five times faster because the walk replaces the per-object
+search: an object is tried against at most two known bases instead of four
+guessed ones, and the base is read once per file family.
+
+A delta chain, where a base is itself a delta, was measured on the same plan and
+made the store **larger** (325 MB to 354 MB): a version that is a base for one
+path and a version of another is better stored whole. The reader still accepts
+up to eight links, so a later writer can chain.
+
+What this does not reach: `git.git` was 3.67 GB with the size plan and has not
+been re-measured with the path plan (the machine was reset before the run), and
+the remaining gap to a Git pack is that Git searches a window of candidates
+regardless of path, while this only pairs versions of the same file.
+
 ### Bundles: the same rows on one file per store
 
 `repack --bundle` moves the store from one file per object to a handful of files,
