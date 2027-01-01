@@ -1080,6 +1080,11 @@ impl ObjectDb {
         }
         let bytes = self.bundled_bytes(&data, entry)?;
         if entry.flags & bundle::FLAG_DELTA != 0 {
+            let bytes = if compression::is_compressed(&bytes) {
+                self.inflate(oid, bytes, depth)?
+            } else {
+                bytes
+            };
             let (base_kind, base_payload) = self.read_raw_inner(entry.base, depth + 1)?;
             if base_kind != entry.kind {
                 return Err(Error::BundleFormat {
@@ -1286,7 +1291,10 @@ impl ObjectDb {
         base: Oid,
         candidate: &[u8],
     ) -> Result<bool, Error> {
-        batch.writer.push(oid, kind, candidate, Some(base))?;
+        // A delta is mostly literal runs of the new file, which compress like
+        // the file itself; the envelope tells the reader to inflate first.
+        let stored = compression::encode(candidate, None)?;
+        batch.writer.push(oid, kind, &stored, Some(base))?;
         batch.objects += 1;
         batch.deltas += 1;
         Ok(true)

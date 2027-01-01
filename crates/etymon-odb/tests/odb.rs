@@ -611,6 +611,57 @@ fn a_delta_entry_reads_back_and_names_its_base() {
 }
 
 #[test]
+fn a_delta_chain_reads_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let mut batch = db.bundle_batch(64 * 1024 * 1024).expect("batch");
+
+    // A base and three versions, each a small edit of the one before it. The
+    // payload is large enough that a delta against it is itself compressed, and
+    // the last version is three links from the object that holds its content.
+    // Text that does not compress well, so the delta is what wins.
+    let mut payload = Vec::new();
+    for line in 0..4000u64 {
+        payload.extend_from_slice(
+            format!("let value_{line} = {};\n", line.wrapping_mul(2654435761)).as_bytes(),
+        );
+    }
+    let base_oid = db
+        .write_bundle(&mut batch, ObjectType::Blob, &payload)
+        .expect("base");
+    let mut previous = base_oid;
+    let mut previous_payload = payload.clone();
+    let mut versions = Vec::new();
+    for version in 0..3u8 {
+        let mut next = previous_payload.clone();
+        next.extend_from_slice(format!("version {version}\n").as_bytes());
+        let oid = db
+            .write_bundle_delta(
+                &mut batch,
+                ObjectType::Blob,
+                &next,
+                previous,
+                &previous_payload,
+            )
+            .expect("delta")
+            .expect("a version of a file deltas");
+        versions.push((oid, next.clone()));
+        previous = oid;
+        previous_payload = next;
+    }
+    let finished = db.finish_bundle(batch).expect("finish");
+    assert_eq!(finished.deltas, 3);
+
+    assert_eq!(
+        db.read(base_oid).expect("read base"),
+        Object::Blob(payload.clone())
+    );
+    for (oid, payload) in versions {
+        assert_eq!(db.read(oid).expect("read version"), Object::Blob(payload));
+    }
+}
+
+#[test]
 fn a_delta_that_does_not_pay_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = db(&dir);

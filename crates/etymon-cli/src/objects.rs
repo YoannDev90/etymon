@@ -410,6 +410,15 @@ const MAX_BASE_BYTES: usize = 1024 * 1024;
 /// Below this, a delta header costs as much as the object.
 const MIN_DELTA_BYTES: usize = 64;
 
+/// How far back the sorted order is searched for a base.
+const WINDOW: usize = 48;
+
+/// How many bases one object is tried against.
+const CANDIDATES: usize = 4;
+
+/// How many links a delta chain may have. The reader refuses more than eight.
+const MAX_DEPTH: usize = 7;
+
 /// Rewrites every object into bundles, with deltas where they pay.
 ///
 /// The rewrite reads the store in size order and keeps the last few payloads to
@@ -430,6 +439,8 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     let mut versions: std::collections::HashMap<Vec<u8>, Vec<Oid>> =
         std::collections::HashMap::new();
     let mut seen: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    let mut commits: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    let mut parents: Vec<(Oid, Oid)> = Vec::new();
     let mut queue: std::collections::VecDeque<Oid> = tips.into_iter().collect();
     let mut path = Vec::new();
     while let Some(oid) = queue.pop_front() {
@@ -447,58 +458,126 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
                 _ => None,
             });
         let mut found = Vec::new();
-        changed_blobs(repo, parent, commit.tree, &mut path, &mut found)?;
-        for (path, blob) in found {
+        let mut trees = Vec::new();
+        changed_blobs(repo, parent, commit.tree, &mut path, &mut found, &mut trees)?;
+        for (path, blob) in found.into_iter().chain(trees) {
             versions.entry(path).or_default().push(blob);
+        }
+        // A commit is stored against its first parent when that parent is
+        // stored whole: a base is never a delta.
+        if let Some(parent) = commit.parents.first()
+            && !commits.contains(parent)
+        {
+            commits.insert(oid);
+            parents.push((oid, *parent));
         }
         queue.extend(commit.parents.iter().copied());
     }
 
-    let mut plan: std::collections::HashMap<Oid, Vec<Oid>> = std::collections::HashMap::new();
-    for (_, oids) in versions {
-        let mut unique = oids.clone();
-        unique.sort_unstable();
-        unique.dedup();
-        if unique.len() < 2 {
-            continue;
-        }
-        let base = unique
-            .iter()
-            .copied()
-            .max_by_key(|oid| repo.objects().stored_size(*oid).unwrap_or(0))
-            .expect("a path with two versions");
-        // Two candidates: the biggest version, and one the walk saw earlier.
-        // A file that shrank, or was rewritten, is closer to its neighbour
-        // than to its longest version.
-        let neighbour = oids.iter().copied().find(|oid| *oid != base);
-        for oid in unique {
-            if oid == base {
-                continue;
+    // Every blob, with one path that names it, sorted the way a pack is
+    // sorted: by path first, so the versions of a file and the files of one
+    // directory are neighbours, and by size inside a path, so a version is
+    // next to the one it grew from.
+    let mut named: Vec<(&Vec<u8>, Oid)> = Vec::new();
+    let mut one_path: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    for (path, oids) in &versions {
+        for oid in oids {
+            // One path per blob, the smallest, so the sort is a function of the
+            // object and not of the order the walk found it in.
+            if one_path.insert(*oid) {
+                named.push((path, *oid));
             }
-            let mut candidates = vec![base];
-            if let Some(neighbour) = neighbour
-                && neighbour != oid
-                && neighbour != base
-            {
-                candidates.push(neighbour);
-            }
-            plan.insert(oid, candidates);
         }
     }
-    // A blob can be the base of one path and a version of another. A base is
-    // stored whole and a base is never a delta, so it cannot be both: a base
-    // stops being a target, and a candidate that is itself a target is dropped.
-    let bases: std::collections::HashSet<Oid> = plan
-        .values()
-        .filter_map(|candidates| candidates.first().copied())
+    named.sort_unstable();
+    let mut blob_path: std::collections::HashMap<Oid, &Vec<u8>> =
+        std::collections::HashMap::with_capacity(named.len());
+    for (path, oid) in &named {
+        blob_path.entry(*oid).or_insert(path);
+    }
+    let mut ordered: Vec<(Vec<u8>, Oid)> = named
+        .iter()
+        .map(|(path, oid)| ((*path).clone(), *oid))
         .collect();
-    plan.retain(|target, _| !bases.contains(target));
-    let targets: std::collections::HashSet<Oid> = plan.keys().copied().collect();
-    plan.retain(|_, candidates| {
-        candidates.retain(|candidate| !targets.contains(candidate));
-        !candidates.is_empty()
+    ordered.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| size_of(repo, b.1).cmp(&size_of(repo, a.1)))
+            .then_with(|| a.1.cmp(&b.1))
     });
+
+    let mut plan: std::collections::HashMap<Oid, Vec<Oid>> = std::collections::HashMap::new();
+    let mut taken: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    let mut used: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    let mut depth: std::collections::HashMap<Oid, usize> = std::collections::HashMap::new();
+    for (index, (path, oid)) in ordered.iter().enumerate() {
+        let size = size_of(repo, *oid);
+        if size < MIN_DELTA_BYTES as u64 || size > MAX_BASE_BYTES as u64 {
+            continue;
+        }
+        let extension = extension_of(path);
+        let mut candidates = Vec::new();
+        // A window backwards over the sorted order: the versions of this path
+        // first, then whatever similar file the sort put nearby.
+        for (candidate_path, candidate) in ordered[..index].iter().rev().take(WINDOW) {
+            if candidate == oid {
+                continue;
+            }
+            // A chain costs a read per link; the reader refuses more than
+            // eight, and three already covers what a version needs.
+            if depth.get(candidate).copied().unwrap_or(0) >= MAX_DEPTH {
+                continue;
+            }
+            let candidate_size = size_of(repo, *candidate);
+            if candidate_size * 4 < size || size * 4 < candidate_size {
+                continue;
+            }
+            // Same directory or the same extension: a version of this file, or
+            // a file of the same kind. Anything else is a guess that costs an
+            // encode to refute.
+            if candidate_path != path && extension_of(candidate_path) != extension {
+                continue;
+            }
+            candidates.push(*candidate);
+            if candidates.len() == CANDIDATES {
+                break;
+            }
+        }
+        // A blob that some earlier object already leans on must stay whole: a
+        // base is never a delta, and a read follows one link.
+        if !candidates.is_empty() {
+            let deepest = candidates
+                .iter()
+                .map(|candidate| depth.get(candidate).copied().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            taken.insert(*oid);
+            used.extend(candidates.iter().copied());
+            depth.insert(*oid, deepest + 1);
+            plan.insert(*oid, candidates);
+        }
+    }
+    // Oldest first: a commit's depth is only known once its parent's is.
+    for (commit, parent) in parents.into_iter().rev() {
+        if depth.get(&parent).copied().unwrap_or(0) < MAX_DEPTH {
+            let deepest = depth.get(&parent).copied().unwrap_or(0);
+            depth.insert(commit, deepest + 1);
+            plan.insert(commit, vec![parent]);
+        }
+    }
     Ok(plan)
+}
+
+/// Size of one blob's payload, or zero when it cannot be read.
+fn size_of(repo: &Repo, oid: Oid) -> u64 {
+    repo.objects().stored_size(oid).unwrap_or(0)
+}
+
+/// The extension of a path, without its dot.
+fn extension_of(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|byte| *byte == b'.') {
+        Some(dot) if dot + 1 < path.len() => &path[dot + 1..],
+        _ => b"",
+    }
 }
 
 /// Collects the blobs whose content differs between two trees.
@@ -511,6 +590,7 @@ fn changed_blobs(
     after: Oid,
     path: &mut Vec<u8>,
     out: &mut Vec<(Vec<u8>, Oid)>,
+    trees: &mut Vec<(Vec<u8>, Oid)>,
 ) -> Result<()> {
     if before == Some(after) {
         return Ok(());
@@ -539,10 +619,11 @@ fn changed_blobs(
         path.extend_from_slice(&entry.name);
         match entry.mode {
             etymon_core::tree::EntryMode::Tree => {
+                trees.push((path.clone(), entry.oid));
                 let sub = previous
                     .filter(|previous| previous.mode == etymon_core::tree::EntryMode::Tree)
                     .map(|previous| previous.oid);
-                changed_blobs(repo, sub, entry.oid, path, out)?;
+                changed_blobs(repo, sub, entry.oid, path, out, trees)?;
             }
             etymon_core::tree::EntryMode::Gitlink => {}
             _ => out.push((path.clone(), entry.oid)),
@@ -568,10 +649,26 @@ fn plan_order(objects: &[Oid], plan: &std::collections::HashMap<Oid, Vec<Oid>>) 
         .copied()
         .filter(|oid| !plan.contains_key(oid))
         .collect();
-    let bases: Vec<Oid> = order.clone();
-    for base in bases {
+    // A base is written before the versions stored against it, and a version
+    // that is itself a base comes before its own versions: the chain is walked
+    // as a queue, not as one pass over the bases.
+    let mut emitted: std::collections::HashSet<Oid> = order.iter().copied().collect();
+    let mut queue: std::collections::VecDeque<Oid> = order.iter().copied().collect();
+    while let Some(base) = queue.pop_front() {
         if let Some(versions) = targets.remove(&base) {
-            order.extend(versions);
+            for version in versions {
+                if emitted.insert(version) {
+                    order.push(version);
+                    queue.push_back(version);
+                }
+            }
+        }
+    }
+    // A cycle in the plan, or a base this store does not hold, must still be
+    // written: a rewrite that skipped an object would lose it.
+    for oid in objects {
+        if emitted.insert(*oid) {
+            order.push(*oid);
         }
     }
     order
@@ -615,12 +712,19 @@ fn bundle_repo(
         // are what gets written when no delta wins.
         let encoded = repo.objects().encode_for_bundle(kind, &payload)?.1;
         let mut delta_taken = false;
+        // A blob has to be big enough to pay for a delta and small enough to
+        // be one: a manifest of chunks must stay readable as one. A tree or a
+        // commit is small and worth a delta whatever its size.
+        let eligible = match kind {
+            ObjectType::Blob => {
+                payload.len() >= MIN_DELTA_BYTES
+                    && payload.len() <= MAX_BASE_BYTES
+                    && payload.len() < etymon_odb::CHUNK_THRESHOLD
+            }
+            _ => true,
+        };
         if let Some(candidates) = plan.get(oid)
-            && kind == ObjectType::Blob
-            && payload.len() <= MAX_BASE_BYTES
-            && payload.len() >= MIN_DELTA_BYTES
-            // A manifest of chunks must stay readable as one.
-            && payload.len() < etymon_odb::CHUNK_THRESHOLD
+            && eligible
         {
             let best: Option<(Oid, Vec<u8>)> = {
                 let mut best: Option<(Oid, Vec<u8>)> = None;
