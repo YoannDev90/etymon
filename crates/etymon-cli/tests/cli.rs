@@ -7822,3 +7822,174 @@ fn integrate_settles_a_comment_change_against_a_real_edit() {
         "fn a() { 1 }\n"
     );
 }
+
+#[test]
+fn undo_puts_a_commit_back_with_one_new_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::write(dir.path().join("a.txt"), "one\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "one"]).status.success());
+    let first = stdout(&run(dir.path(), &["rev-parse", "HEAD"]))
+        .trim()
+        .to_string();
+    fs::write(dir.path().join("a.txt"), "two\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "two"]).status.success());
+
+    let undone = run(dir.path(), &["undo", "--json"]);
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    let report = json_stdout(&undone);
+    assert_eq!(report["command"], "undo", "{report}");
+    assert_eq!(report["schema"], 1, "{report}");
+    assert_eq!(report["dry_run"], false, "{report}");
+    let moves = report["moves"].as_array().expect("moves");
+    assert_eq!(moves.len(), 1, "{report}");
+    assert_eq!(moves[0]["name"], "refs/heads/main");
+    assert_eq!(moves[0]["to"], first.as_str(), "{report}");
+
+    assert_eq!(
+        stdout(&run(dir.path(), &["rev-parse", "HEAD"])).trim(),
+        first,
+        "the branch is back"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).expect("read"),
+        "one\n",
+        "and so is the worktree"
+    );
+    let log = stdout(&run(dir.path(), &["log", "--oneline"]));
+    assert!(log.contains("one"), "{log}");
+    assert!(!log.contains("two"), "{log}");
+
+    // Undoing the undo is a redo: the same reasoning, the other way round.
+    assert!(run(dir.path(), &["undo"]).status.success());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).expect("read"),
+        "two\n"
+    );
+}
+
+#[test]
+fn undo_dry_run_writes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::write(dir.path().join("a.txt"), "one\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "one"]).status.success());
+    fs::write(dir.path().join("a.txt"), "two\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "two"]).status.success());
+    let before = stdout(&run(dir.path(), &["rev-parse", "HEAD"]));
+    let reflog_before = stdout(&run(dir.path(), &["reflog"]));
+
+    let dry = run(dir.path(), &["undo", "--dry-run"]);
+    assert!(dry.status.success());
+    let printed = stdout(&dry);
+    assert!(printed.contains("refs/heads/main"), "{printed}");
+    assert!(printed.contains("nothing written"), "{printed}");
+
+    assert_eq!(stdout(&run(dir.path(), &["rev-parse", "HEAD"])), before);
+    assert_eq!(stdout(&run(dir.path(), &["reflog"])), reflog_before);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).expect("read"),
+        "two\n"
+    );
+}
+
+#[test]
+fn undo_to_a_sequence_refuses_a_ref_it_would_clobber() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    for name in ["one", "two"] {
+        fs::write(dir.path().join("a.txt"), format!("{name}\n")).expect("write");
+        assert!(
+            run(dir.path(), &["commit", "-m", name]).status.success(),
+            "{name}"
+        );
+    }
+    let first = stdout(&run(dir.path(), &["rev-parse", "HEAD~1"]))
+        .trim()
+        .to_string();
+
+    // Sequence 1 is the first commit's own move, so `--to 1` wants to put `main`
+    // back where it was before the second commit and the worktree with it.
+    let undone = run(dir.path(), &["undo", "--to", "1"]);
+    assert!(
+        undone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undone.stderr)
+    );
+    assert_eq!(
+        stdout(&run(dir.path(), &["rev-parse", "HEAD"])).trim(),
+        first
+    );
+
+    // The range is put back as a set, so it nets to nothing once it has been
+    // undone: only the undo entry above sequence 1 is left, and it moved the ref
+    // to where it already is.
+    let again = run(dir.path(), &["undo", "--to", "1"]);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    let printed = stdout(&again);
+    assert!(printed.contains("nothing to undo"), "{printed}");
+
+    // A new commit above the range makes it net to a move back again.
+    fs::write(dir.path().join("a.txt"), "three\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "three"]).status.success());
+    let twice = run(dir.path(), &["undo", "--to", "1"]);
+    assert!(
+        twice.status.success(),
+        "{}",
+        String::from_utf8_lossy(&twice.stderr)
+    );
+    assert_eq!(
+        stdout(&run(dir.path(), &["rev-parse", "HEAD"])).trim(),
+        first
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).expect("read"),
+        "one\n"
+    );
+}
+
+#[test]
+fn undo_refuses_to_delete_the_branch_it_has_checked_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::write(dir.path().join("a.txt"), "one\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "one"]).status.success());
+    let before = stdout(&run(dir.path(), &["rev-parse", "HEAD"]));
+
+    // The only ref move in the log is the one that created `main`, so undoing it
+    // would delete the branch the worktree is standing on.
+    let refused = run(dir.path(), &["undo"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("would not exist"), "{stderr}");
+    assert!(stderr.contains("switch to another branch"), "{stderr}");
+    assert_eq!(stdout(&run(dir.path(), &["rev-parse", "HEAD"])), before);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).expect("read"),
+        "one\n"
+    );
+}
+
+#[test]
+fn undo_actor_only_answers_for_a_principal_that_moved_a_ref() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(run(dir.path(), &["init"]).status.success());
+    fs::write(dir.path().join("a.txt"), "one\n").expect("write");
+    assert!(run(dir.path(), &["commit", "-m", "one"]).status.success());
+
+    let nobody = run(dir.path(), &["undo", "--actor", "agent:nobody"]);
+    assert!(!nobody.status.success());
+    assert!(
+        String::from_utf8_lossy(&nobody.stderr).contains("moved no ref"),
+        "{}",
+        String::from_utf8_lossy(&nobody.stderr)
+    );
+}
