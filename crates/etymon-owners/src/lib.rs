@@ -319,7 +319,6 @@ pub fn refusal(violations: &[&Violation], at: &str) -> String {
 }
 
 /// The commits strictly after `base` and reachable from `tip`.
-#[must_use]
 pub fn commits_between(repo: &Repo, base: Option<Oid>, tip: Oid) -> Result<Vec<Oid>> {
     let mut wanted = Vec::new();
     let mut seen = std::collections::HashSet::new();
