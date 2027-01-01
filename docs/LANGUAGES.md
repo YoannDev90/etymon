@@ -54,8 +54,14 @@ both lists and are supported through their grammars.
 
 These appear only as bindings, so there is no parser to register from the
 homepage list: Crystal, D, Delphi, ELisp, Guile, Janet, Odin, Perl, Pharo and R.
-Adding one would mean choosing and maintaining a separate grammar; it is not
-part of the parser-list audit.
+Adding one would mean choosing and maintaining a separate grammar; it is not part
+of the parser-list audit.
+
+`docs/GRAMMARS.md` is the register for exactly that case: every language that is
+not compiled in, with the crate that would bring it, the version and licence seen at
+the last check, whether the crate ships `queries/tags.scm`, whether it can link
+against tree-sitter 0.25, and the six steps that add one. Read it before starting a
+grammar; it exists so that the answer is not re-derived from crates.io each time.
 
 Python, Go and Java calls written through an imported module, package or class are
 resolved by the repository pass; a receiver whose type is not stated is dropped.

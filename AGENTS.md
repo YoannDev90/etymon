@@ -398,6 +398,12 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   cache rests on. `conflicts` groups touches by the symbol they came from and pairs
   inside the group, so two branches that split a function the same way are `Agreed`
   and two that split it differently are one `Structural`.
+- `docs/GRAMMARS.md` is the register of grammars that are **not** compiled in: 74
+  languages with the crate, version, licence, `queries/tags.scm` and the
+  `tree-sitter-language` link, plus the six steps that add one. 14 of them could be
+  added as they stand. `crates/etymon-semantic/tests/register.rs` reads the table and
+  fails when a crate it names is already in `etymon-semantic/Cargo.toml`, and when
+  the prose count disagrees with `LANGUAGES.len()`.
 - `semantic-diff --noise` reports changed files whose only difference is layout,
   comments or top-level declaration order. `etymon-semantic::noise` hashes leaf
   tokens with and without comments; reordering compares top-level symbol
