@@ -16,6 +16,7 @@ pub mod conflicts;
 pub mod diff;
 pub mod extractor;
 pub mod noise;
+pub mod register;
 pub mod rust;
 pub mod similarity;
 pub mod symbol;
@@ -28,6 +29,7 @@ pub use conflicts::{Conflict, Verdict, conflicts};
 pub use diff::{DiffLine, body_diff, body_of};
 pub use extractor::SemanticExtractor;
 pub use noise::Noise;
+pub use register::{Grammar, Readiness, Register};
 pub use rust::Rust;
 pub use symbol::{Call, Extract, Import, Kind, Link, Symbol};
 pub use tree::{Extractor, Language, TreeSitter, for_path};
@@ -47,4 +49,7 @@ pub enum Error {
     /// A header block could not be built or read.
     #[error(transparent)]
     Core(#[from] etymon_core::Error),
+    /// The grammar register could not be read.
+    #[error("malformed grammar register: {0}")]
+    Register(String),
 }

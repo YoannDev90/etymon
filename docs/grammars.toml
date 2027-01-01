@@ -1,0 +1,603 @@
+# The grammars Etymon does not compile in, and what adding one would take.
+#
+# This file is the source of truth: `docs/GRAMMARS.md` is rendered from it and
+# `etymon languages` reads it. Editing the page by hand does nothing.
+#
+#   ETYMON_WRITE_DOCS=1 cargo test -p etymon-semantic --test register
+#
+# `crate`, `version` and `licence` are absent when nothing is published. `tags` is
+# whether the crate ships queries/tags.scm; `links` whether it declares
+# tree-sitter-language, which is what lets tree-sitter 0.25 take it; and
+# `symbols = false` marks a language that is parsed with nothing to index.
+
+checked = "2026-12-31"
+
+[[grammar]]
+language = "Ada"
+crate = "tree-sitter-ada"
+version = "0.9.2"
+licence = "MIT"
+extensions = ["adb", "ads"]
+links = true
+
+[[grammar]]
+language = "Angular templates"
+crate = "tree-sitter-angular"
+version = "0.9.2"
+licence = "MIT"
+extensions = ["html"]
+note = "parses HTML, which is already registered"
+
+[[grammar]]
+language = "Apex"
+crate = "tree-sitter-apex"
+version = "1.0.0"
+licence = "MIT"
+extensions = ["cls", "trigger"]
+
+[[grammar]]
+language = "Astro"
+extensions = ["astro"]
+
+[[grammar]]
+language = "Batch"
+crate = "tree-sitter-batch"
+version = "0.11.1"
+licence = "MIT"
+extensions = ["bat", "cmd"]
+links = true
+
+[[grammar]]
+language = "Bicep"
+crate = "tree-sitter-bicep"
+version = "1.1.0"
+licence = "MIT"
+extensions = ["bicep"]
+links = true
+
+[[grammar]]
+language = "BitBake"
+crate = "tree-sitter-bitbake"
+version = "1.1.0"
+licence = "MIT"
+extensions = ["bb", "bbappend"]
+
+[[grammar]]
+language = "Cap'n Proto"
+crate = "tree-sitter-capnp"
+version = "1.5.0"
+licence = "MIT"
+extensions = ["capnp"]
+
+[[grammar]]
+language = "Clojure"
+crate = "tree-sitter-clojure"
+version = "0.1.0"
+licence = "MIT"
+extensions = ["clj", "cljs", "cljc"]
+links = true
+
+[[grammar]]
+language = "CMake"
+crate = "tree-sitter-cmake"
+version = "0.7.7"
+licence = "MIT"
+extensions = ["cmake", "CMakeLists.txt"]
+links = true
+note = "`CMakeLists.txt` is a name, not an extension"
+
+[[grammar]]
+language = "COBOL"
+crate = "tree-sitter-cobol"
+version = "0.1.0"
+licence = "MIT"
+extensions = ["cob", "cbl"]
+
+[[grammar]]
+language = "Common Lisp"
+crate = "tree-sitter-commonlisp"
+version = "0.4.1"
+licence = "MIT"
+extensions = ["lisp", "lsp", "cl"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Crystal"
+crate = "tree-sitter-crystal"
+version = "0.1.0"
+licence = "MIT"
+extensions = ["cr"]
+links = true
+
+[[grammar]]
+language = "CSV"
+crate = "tree-sitter-csv"
+version = "1.2.0"
+licence = "MIT"
+extensions = ["csv"]
+symbols = false
+
+[[grammar]]
+language = "CUDA"
+crate = "tree-sitter-cuda"
+version = "0.21.2"
+licence = "MIT"
+extensions = ["cu", "cuh"]
+links = true
+
+[[grammar]]
+language = "D"
+crate = "tree-sitter-d"
+version = "0.8.2"
+licence = "MIT"
+extensions = ["d"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Delphi / Pascal"
+crate = "tree-sitter-pascal"
+version = "0.10.2"
+licence = "MIT"
+extensions = ["pas", "dpr", "pp"]
+links = true
+
+[[grammar]]
+language = "Devicetree"
+crate = "tree-sitter-devicetree"
+version = "0.15.0"
+licence = "MIT"
+extensions = ["dts", "dtsi"]
+links = true
+
+[[grammar]]
+language = "Diff"
+crate = "tree-sitter-diff"
+version = "0.1.0"
+licence = "MIT"
+extensions = ["diff", "patch"]
+links = true
+symbols = false
+
+[[grammar]]
+language = "Dockerfile"
+crate = "tree-sitter-dockerfile"
+version = "0.2.0"
+licence = "MIT"
+extensions = ["Dockerfile"]
+note = "`Dockerfile` is a name, not an extension"
+
+[[grammar]]
+language = "DOT"
+crate = "tree-sitter-dot"
+version = "0.1.6"
+licence = "MIT"
+extensions = ["dot", "gv"]
+
+[[grammar]]
+language = "Elm"
+crate = "tree-sitter-elm"
+version = "5.9.4"
+licence = "MIT"
+extensions = ["elm"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Emacs Lisp"
+crate = "tree-sitter-elisp"
+version = "1.7.2"
+licence = "MIT"
+extensions = ["el"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Erlang"
+crate = "tree-sitter-erlang"
+version = "0.23.0"
+licence = "MIT"
+extensions = ["erl", "hrl"]
+links = true
+
+[[grammar]]
+language = "F#"
+crate = "tree-sitter-fsharp"
+version = "0.3.13"
+licence = "MIT"
+extensions = ["fs", "fsi", "fsx"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Fish"
+crate = "tree-sitter-fish"
+version = "3.6.0"
+licence = "MIT"
+extensions = ["fish"]
+
+[[grammar]]
+language = "Fortran"
+crate = "tree-sitter-fortran"
+version = "0.6.0"
+licence = "MIT"
+extensions = ["f", "f90", "f95", "f03", "for"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Gleam"
+crate = "tree-sitter-gleam"
+version = "1.0.0"
+licence = "Apache-2.0"
+extensions = ["gleam"]
+tags = true
+links = true
+
+[[grammar]]
+language = "GLSL"
+crate = "tree-sitter-glsl"
+version = "0.2.0"
+licence = "MIT"
+extensions = ["glsl", "vert", "frag", "geom", "comp"]
+links = true
+
+[[grammar]]
+language = "GraphQL"
+crate = "tree-sitter-graphql"
+version = "0.3.1"
+licence = "MIT"
+extensions = ["graphql", "gql"]
+links = true
+
+[[grammar]]
+language = "Groovy"
+crate = "tree-sitter-groovy"
+version = "0.1.2"
+licence = "MIT"
+extensions = ["groovy", "gradle"]
+links = true
+
+[[grammar]]
+language = "Guile"
+extensions = ["scm"]
+
+[[grammar]]
+language = "Handlebars"
+crate = "tree-sitter-handlebars"
+version = "0.1.0"
+licence = "MIT"
+extensions = ["hbs", "handlebars"]
+links = true
+
+[[grammar]]
+language = "Hare"
+crate = "tree-sitter-hare"
+version = "0.20.7"
+licence = "MIT"
+extensions = ["ha"]
+
+[[grammar]]
+language = "HCL / Terraform"
+crate = "tree-sitter-hcl"
+version = "2.0.0"
+licence = "Apache-2.0"
+extensions = ["tf", "tfvars", "hcl"]
+links = true
+
+[[grammar]]
+language = "HLSL"
+crate = "tree-sitter-hlsl"
+version = "0.2.0"
+licence = "MIT"
+extensions = ["hlsl", "fx", "fxh"]
+links = true
+
+[[grammar]]
+language = "INI"
+crate = "tree-sitter-ini"
+version = "1.4.0"
+licence = "Apache-2.0"
+extensions = ["ini"]
+links = true
+symbols = false
+
+[[grammar]]
+language = "Janet"
+extensions = ["janet"]
+
+[[grammar]]
+language = "Jinja"
+crate = "tree-sitter-jinja"
+version = "0.13.1"
+licence = "Apache-2.0"
+extensions = ["jinja", "j2"]
+
+[[grammar]]
+language = "JSON5"
+crate = "tree-sitter-json5"
+version = "0.1.0"
+licence = "MIT"
+extensions = ["json5"]
+symbols = false
+
+[[grammar]]
+language = "Jsonnet"
+crate = "tree-sitter-jsonnet"
+version = "0.1.1"
+licence = "MIT"
+extensions = ["jsonnet", "libsonnet"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Make"
+crate = "tree-sitter-make"
+version = "1.1.1"
+licence = "MIT"
+extensions = ["mk", "Makefile"]
+links = true
+note = "`Makefile` is a name, not an extension"
+
+[[grammar]]
+language = "Markdown"
+crate = "tree-sitter-md"
+version = "0.5.4"
+licence = "MIT"
+extensions = ["md", "markdown"]
+links = true
+symbols = false
+
+[[grammar]]
+language = "MATLAB"
+crate = "tree-sitter-matlab"
+version = "1.3.6"
+licence = "MIT"
+extensions = ["m"]
+links = true
+note = "`m` is also Objective-C's"
+
+[[grammar]]
+language = "Nickel"
+crate = "tree-sitter-nickel"
+version = "0.6.0"
+licence = "MIT"
+extensions = ["ncl"]
+links = true
+
+[[grammar]]
+language = "Nim"
+crate = "tree-sitter-nim"
+version = "0.1.0"
+licence = "MIT"
+extensions = ["nim"]
+links = true
+
+[[grammar]]
+language = "Nix"
+crate = "tree-sitter-nix"
+version = "0.3.0"
+licence = "MIT"
+extensions = ["nix"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Objective-C"
+crate = "tree-sitter-objc"
+version = "3.0.2"
+licence = "MIT"
+extensions = ["m", "mm"]
+links = true
+note = "`m` is also MATLAB's"
+
+[[grammar]]
+language = "Odin"
+crate = "tree-sitter-odin"
+version = "2.0.0"
+licence = "MIT"
+extensions = ["odin"]
+links = true
+
+[[grammar]]
+language = "Perl"
+crate = "tree-sitter-perl"
+version = "1.1.2"
+licence = "MIT"
+extensions = ["pl", "pm"]
+links = true
+note = "`pl` is also Prolog's"
+
+[[grammar]]
+language = "Pharo / Smalltalk"
+extensions = ["st"]
+
+[[grammar]]
+language = "PowerShell"
+crate = "tree-sitter-powershell"
+version = "0.26.6"
+licence = "MIT"
+extensions = ["ps1", "psm1"]
+links = true
+
+[[grammar]]
+language = "Prolog"
+crate = "tree-sitter-prolog"
+version = "0.1.0"
+licence = "MIT"
+extensions = ["pl", "pro"]
+links = true
+note = "`pl` is also Perl's"
+
+[[grammar]]
+language = "Protobuf"
+crate = "tree-sitter-proto"
+version = "0.6.1"
+licence = "MIT"
+extensions = ["proto"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Pug"
+crate = "tree-sitter-pug"
+version = "0.0.1"
+licence = "MIT"
+extensions = ["pug", "jade"]
+
+[[grammar]]
+language = "R"
+crate = "tree-sitter-r"
+version = "1.3.0"
+licence = "MIT"
+extensions = ["r", "R"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Racket"
+crate = "tree-sitter-racket"
+version = "0.25.0"
+licence = "MIT"
+extensions = ["rkt", "rktl"]
+tags = true
+links = true
+
+[[grammar]]
+language = "Scheme"
+crate = "tree-sitter-scheme"
+version = "0.25.0"
+licence = "MIT"
+extensions = ["scm", "ss"]
+links = true
+
+[[grammar]]
+language = "Smithy"
+crate = "tree-sitter-smithy"
+version = "0.0.1"
+licence = "MIT"
+extensions = ["smithy"]
+tags = true
+
+[[grammar]]
+language = "Solidity"
+crate = "tree-sitter-solidity"
+version = "1.2.13"
+licence = "MIT"
+extensions = ["sol"]
+tags = true
+links = true
+
+[[grammar]]
+language = "SQL"
+crate = "tree-sitter-sql-bigquery"
+version = "0.8.0"
+licence = "MIT"
+extensions = ["sql"]
+
+[[grammar]]
+language = "Starlark"
+crate = "tree-sitter-starlark"
+version = "1.3.0"
+licence = "MIT"
+extensions = ["bzl", "BUILD", "WORKSPACE"]
+links = true
+note = "`BUILD` and `WORKSPACE` are names, not extensions"
+
+[[grammar]]
+language = "Svelte"
+crate = "tree-sitter-svelte"
+version = "0.10.2"
+licence = "MIT"
+extensions = ["svelte"]
+tags = true
+
+[[grammar]]
+language = "SystemVerilog"
+crate = "tree-sitter-systemverilog"
+version = "0.5.0"
+licence = "MIT"
+extensions = ["sv", "svh"]
+links = true
+note = "`sv` and `svh` already belong to Verilog"
+
+[[grammar]]
+language = "Thrift"
+crate = "tree-sitter-thrift"
+version = "0.5.0"
+licence = "MIT"
+extensions = ["thrift"]
+
+[[grammar]]
+language = "TOML"
+crate = "tree-sitter-toml-ng"
+version = "0.7.0"
+licence = "MIT"
+extensions = ["toml"]
+links = true
+symbols = false
+
+[[grammar]]
+language = "VB.NET"
+crate = "tree-sitter-vbnet"
+version = "1.1.1"
+licence = "MIT"
+extensions = ["vb"]
+tags = true
+links = true
+
+[[grammar]]
+language = "VHDL"
+crate = "tree-sitter-vhdl"
+version = "1.4.0"
+licence = "MIT"
+extensions = ["vhd", "vhdl"]
+links = true
+
+[[grammar]]
+language = "Vim script"
+crate = "tree-sitter-vim"
+version = "0.4.0"
+licence = "MIT"
+extensions = ["vim"]
+
+[[grammar]]
+language = "Vue"
+crate = "tree-sitter-vue"
+version = "0.0.3"
+licence = "MIT"
+extensions = ["vue"]
+
+[[grammar]]
+language = "XML"
+crate = "tree-sitter-xml"
+version = "0.7.0"
+licence = "MIT"
+extensions = ["xml"]
+links = true
+symbols = false
+
+[[grammar]]
+language = "YAML"
+crate = "tree-sitter-yaml"
+version = "0.8.0"
+licence = "MIT"
+extensions = ["yaml", "yml"]
+links = true
+symbols = false
+
+[[grammar]]
+language = "Zsh"
+crate = "tree-sitter-zsh"
+version = "0.64.3"
+licence = "MIT"
+extensions = ["zsh"]
+links = true
+
+[[grammar]]
+language = "WGSL"
+crate = "tree-sitter-wgsl"
+version = "0.0.6"
+licence = "CC0-1.0"
+extensions = ["wgsl"]

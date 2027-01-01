@@ -6,11 +6,19 @@ register of what a repository might hold and Etymon cannot read today, with what
 would take to add it, so that a session does not have to re-derive any of it from
 crates.io.
 
-Checked 2026-12-31 against <https://crates.io>. Versions move; the date is here so a
-stale row is visible rather than plausible. The register is checked by a test
-(`crates/etymon-semantic/tests/register.rs`): a crate named here must not be in
-`crates/etymon-semantic/Cargo.toml`, so adding a grammar forces the row out of this
-page and into `docs/LANGUAGES.md`.
+The data lives in `docs/grammars.toml` and the list below is rendered from it, so
+edit the file and re-render rather than the page:
+
+```sh
+ETYMON_WRITE_DOCS=1 cargo test -p etymon-semantic --test register
+```
+
+Versions move; `checked` in the file is the date they were read from
+<https://crates.io>, so a stale answer is visible rather than plausible. Three tests
+keep it true: the page must be what the file renders, a crate named in the file must
+not already be in `crates/etymon-semantic/Cargo.toml` (adding a grammar moves its
+entry into `docs/LANGUAGES.md`), and the count of compiled-in grammars stated here
+must equal `LANGUAGES.len()`.
 
 ## Adding one
 
@@ -62,12 +70,18 @@ first, and their entries say so.
 
 ## The register
 
-74 languages: 4 with no crate at all, 14 addable today, 30 that need their
-declarations written, 18 whose link must be checked or forked, and 8 that would be
-parsed with nothing to index. 16 crates ship `queries/tags.scm`, 20 do not declare
-`tree-sitter-language`, and all but one are permissively licensed.
+Grouped by what it takes, because that is the first question a reader has. Inside a
+group the order is alphabetical.
+
+<!-- register:start -->
+74 languages, checked 2026-12-31. 14 addable today, 30 whose declarations would be
+written by hand, 18 whose link to tree-sitter 0.25 comes first, 8 that would be
+parsed with nothing to index, and 4 with no crate at all.
 
 ### Addable as they stand (14)
+
+These ship `queries/tags.scm` and link against `tree-sitter-language`, so adding one is
+a dependency, a `Language` value and a row in `docs/LANGUAGES.md`.
 
 - **Common Lisp** — `tree-sitter-commonlisp` 0.4.1, MIT, `lisp, lsp, cl`
 - **D** — `tree-sitter-d` 0.8.2, MIT, `d`
@@ -85,6 +99,10 @@ parsed with nothing to index. 16 crates ship `queries/tags.scm`, 20 do not decla
 - **VB.NET** — `tree-sitter-vbnet` 1.1.1, MIT, `vb`
 
 ### Declarations written by hand (30)
+
+No `queries/tags.scm` in the crate, so the extractor needs `Language` wrappers or
+fallbacks to know what a declaration is. The grammar still finds calls and imports
+inside whatever it is told to read; it is a day, not an hour.
 
 - **Ada** — `tree-sitter-ada` 0.9.2, MIT, `adb, ads`
 - **Batch** — `tree-sitter-batch` 0.11.1, MIT, `bat, cmd`
@@ -119,6 +137,11 @@ parsed with nothing to index. 16 crates ship `queries/tags.scm`, 20 do not decla
 
 ### Check the link to tree-sitter 0.25 first (18)
 
+These do not declare `tree-sitter-language` in their manifest. Some still expose
+`LANGUAGE` and only pin an old tree-sitter for their own tests; others really pin 0.20
+to 0.22, and then no amount of Cargo patching will make the types meet — that is a
+fork, or a wait.
+
 - **Angular templates** — `tree-sitter-angular` 0.9.2, MIT, `html` (parses HTML, which is already registered)
 - **Apex** — `tree-sitter-apex` 1.0.0, MIT, `cls, trigger`
 - **BitBake** — `tree-sitter-bitbake` 1.1.0, MIT, `bb, bbappend`
@@ -135,10 +158,13 @@ parsed with nothing to index. 16 crates ship `queries/tags.scm`, 20 do not decla
 - **Svelte** — `tree-sitter-svelte` 0.10.2, MIT, `svelte`
 - **Thrift** — `tree-sitter-thrift` 0.5.0, MIT, `thrift`
 - **Vim script** — `tree-sitter-vim` 0.4.0, MIT, `vim`
-- **Vue** — `tree-sitter-vue` 0.0.3, MIT, `vue` (0.0.3)
-- **WGSL** — `tree-sitter-wgsl` 0.0.6, CC0-1.0, `wgsl` (not in `deny.toml`: the licence comes first)
+- **Vue** — `tree-sitter-vue` 0.0.3, MIT, `vue`
+- **WGSL** — `tree-sitter-wgsl` 0.0.6, CC0-1.0, `wgsl`
 
 ### Data and configuration: parsed, nothing to index (8)
+
+No declarations, so no symbols and no lineage. Registering one only buys a cache entry
+and a parse that fails on a malformed file; only the link matters.
 
 - **CSV** — `tree-sitter-csv` 1.2.0, MIT, `csv`
 - **Diff** — `tree-sitter-diff` 0.1.0, MIT, `diff, patch`
@@ -151,18 +177,18 @@ parsed with nothing to index. 16 crates ship `queries/tags.scm`, 20 do not decla
 
 ### No crate at all (4)
 
+The homepage lists these as bindings, and nobody has published a grammar. They would
+need a grammar written, not a dependency added.
+
 - **Astro** — nothing published; it would read `astro`
 - **Guile** — nothing published; it would read `scm`
 - **Janet** — nothing published; it would read `janet`
 - **Pharo / Smalltalk** — nothing published; it would read `st`
+<!-- register:end -->
 
-Two extensions appear twice above — `m` (MATLAB and Objective-C) and `pl` (Perl and
-Prolog) — and `sv` and `svh` are already Verilog's. `for_path` picks one language per
-extension, so each of those is a decision, not an addition.
+## Deliberately absent
 
-### Deliberately absent
-
-- **A grammar loaded at run time.** 31 tree-sitter grammars are compiled in, and this
+- **A grammar loaded at run time.** 32 tree-sitter grammars are compiled in, and this
   page exists because a plugin system would need a C ABI boundary, a signature over a
   shared object, and a decision about `unsafe` that the workspace denies. Revisit when
   a real repository asks for a language twice.
