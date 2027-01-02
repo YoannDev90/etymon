@@ -786,6 +786,39 @@ layer matching (3.4 ms) and two map inserts per file. `git status` on the same
 tree spends the same 36 ms in the same syscalls, which is why the two now land
 within a millisecond of each other.
 
+## fsck on a history that does not fit in memory
+
+```sh
+cd /workspace/bench/g1        # git/git imported, then repacked into bundles
+etymon fsck                   # peak RSS from getrusage(RUSAGE_CHILDREN)
+cd /workspace/bench/d8        # rust-lang/cargo
+etymon fsck
+```
+
+`git/git` is 83 404 commits and 427 057 objects, 744 MB on disk and 4.25 GB of
+payload once decompressed. `rust-lang/cargo` is 202 122 objects.
+
+| Store | Before | After |
+|---|---|---|
+| `git/git`, peak RSS | more than 10 GiB, allocation failed | **338 MiB** |
+| `git/git`, result | died | 149 s, 427 057 reachable, 0 unreachable |
+| `cargo`, peak RSS | 483 MiB | **65 MiB** |
+| `cargo`, wall time | 11.6 s | 18.0 s |
+
+fsck used to keep every decoded object in a `BTreeMap<Oid, Object>`, which is the
+store held a second time. It only ever asks an object two things — what kind it
+is, and what it points at — so the payload is now dropped as soon as those are
+read. Keeping the edges as oids is not enough on this history: it holds sixty-one
+million tree entries, two gigabytes of thirty-two byte names on their own. The
+objects are numbered and the adjacency is a `u32` CSR, which puts the whole walk
+in a few hundred megabytes.
+
+The price is a second read: the kinds have to be known before a reference can be
+checked, so the store is decoded twice. On `cargo` that is 6.4 s of extra wall
+time, and the second pass is where a reference is checked while the object that
+makes it is in hand, so a broken tree entry still names the entry instead of
+pointing at an oid.
+
 ## Integrating two branches
 
 ```sh

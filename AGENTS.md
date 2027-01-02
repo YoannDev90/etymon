@@ -223,7 +223,12 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
 - `etymon fsck` walks every loose object, rejects bytes that do not re-encode to the
   canonical payload, checks tree/commit/tag target kinds, treats refs, ready
   branches and change bases/seals as roots, and reports unreachable objects without
-  deleting them. It is the integrity command the format document promises.
+  deleting them. It is the integrity command the format document promises. It reads
+  the store twice and keeps no payload: the first pass records each object's kind
+  and a number for it, the second checks every reference (naming the tree entry
+  while the tree is decoded) and fills a `u32` CSR, so the peak follows the number
+  of references rather than the size of the store — 338 MiB on `git/git`, where
+  holding decoded objects needed more than 10 GiB and died.
 
 - `.etymon/HEAD` is local checkout state: `ref: refs/heads/<branch>` or a detached
   oid. A missing file means `refs/heads/main`, so old repositories keep working.

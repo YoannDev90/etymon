@@ -6,6 +6,13 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+- `fsck` no longer keeps the whole store in memory. It reads every object twice —
+  once for its kind, once for the references, which are checked while the object
+  that makes them is decoded — and stores the adjacency as numbered `u32` edges.
+  On `git/git` (427 057 objects, 61 million tree entries) the peak goes from more
+  than 10 GiB, where it died, to 338 MiB; on `rust-lang/cargo` from 483 MiB to
+  65 MiB for 6.4 s more wall time. `docs/BENCHMARKS.md` has both rows (#114).
+
 - A `status` or a commit on `rust-lang/cargo` (2 988 files) goes from 84.7 ms to
   37.3 ms, level with `git status` at 36.3 ms on the same tree. The walk asks each
   directory once: the listing carries its entries' metadata, the ignore rules that
