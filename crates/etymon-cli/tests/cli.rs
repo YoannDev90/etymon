@@ -5769,6 +5769,72 @@ fn repack_bundle_writes_the_same_bytes_twice() {
     );
 }
 
+/// A rewrite is a function of content, so a second one over its own output
+/// writes the same bytes. The plan used to read the stored length, which calls
+/// a delta small and a whole object large, so a rewrite of a rewritten store
+/// chose other bases every time. The shape below gives the plan versions of one
+/// file and files of one extension close in size, which is what the window and
+/// the index pair up.
+#[test]
+fn repack_bundle_is_a_fixed_point() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    for directory in 0..4 {
+        let nested = root.join(format!("d{directory}"));
+        fs::create_dir_all(&nested).expect("mkdir");
+        for file in 0..6 {
+            let body = format!(
+                "{}{directory} {file}\n{}",
+                "shared opening line\n".repeat(40),
+                format!("distinct {directory}/{file}\n").repeat(20)
+            );
+            fs::write(nested.join(format!("f{file}.rs")), body).expect("write");
+        }
+    }
+    assert!(run(root, &["commit", "-m", "base"]).status.success());
+    for round in 0..4 {
+        for directory in 0..4 {
+            let path = root.join(format!("d{directory}/f0.rs"));
+            let body = format!(
+                "{}{directory} {round}\n{}",
+                "shared opening line\n".repeat(39),
+                format!("version {round}\n").repeat(21)
+            );
+            fs::write(path, body).expect("write");
+        }
+        let message = format!("round {round}");
+        assert!(run(root, &["commit", "-m", &message]).status.success());
+    }
+
+    let first = run(root, &["repack", "--bundle", "--json"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first = json_stdout(&first);
+    assert!(
+        first["deltas"].as_u64().expect("deltas") > 0,
+        "the shape must produce deltas, or it tests nothing"
+    );
+    let once = store_digest(root);
+
+    let second = run(root, &["repack", "--bundle", "--json"]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let second = json_stdout(&second);
+    assert_eq!(
+        second["bytes_after"], first["bytes_after"],
+        "a second rewrite must write the same bytes"
+    );
+    assert_eq!(store_digest(root), once, "byte for byte, file for file");
+    assert!(run(root, &["fsck"]).status.success());
+}
+
 #[test]
 fn repack_dry_run_is_read_only_and_a_rerun_is_idempotent() {
     let dir = tempfile::tempdir().expect("tempdir");

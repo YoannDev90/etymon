@@ -495,8 +495,8 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     for (path, oid) in &named {
         blob_path.entry(*oid).or_insert(path);
     }
-    // One `stat` per object, not one per comparison: the sort below asks a few
-    // million times and `stored_size` is a syscall, so reading it inside the
+    // One `stat` and one prefix read per object, not one per comparison: the
+    // sort below asks a few million times, so reading a length inside the
     // comparator was most of the plan's time.
     let stored: std::collections::HashMap<Oid, u64> = named
         .iter()
@@ -660,9 +660,13 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     Ok(plan)
 }
 
-/// Size of one blob's payload, or zero when it cannot be read.
+/// Length of one blob's encoding, or zero when it cannot be read.
+///
+/// The payload, never the stored bytes: what the store holds for an object
+/// depends on how it was encoded, so planning on the stored length made a
+/// rewrite depend on the history of the store instead of on its content.
 fn size_of(repo: &Repo, oid: Oid) -> u64 {
-    repo.objects().stored_size(oid).unwrap_or(0)
+    repo.objects().logical_size(oid).unwrap_or(0)
 }
 
 /// The extension of a path, without its dot.
@@ -883,12 +887,6 @@ fn bundle_repo(
     let _gc = repo.lock_gc_exclusive()?;
     let bytes_before = directory_bytes(repo.objects().root())?;
     let objects = repo.objects().oids()?;
-    let mut sized: Vec<(u64, Oid)> = Vec::with_capacity(objects.len());
-    for oid in &objects {
-        sized.push((repo.objects().stored_size(*oid)?, *oid));
-    }
-    sized.sort_unstable();
-
     let plan = if delta {
         delta_plan(repo)?
     } else {
