@@ -866,10 +866,11 @@ Each change below was measured alone, in this order, on `rust-lang/cargo`
 | delta entries compressed like objects | 278 MB | 31 s | 35 303 |
 | trees and commits delta-ed too | 233 MB | 40 s | 87 744 |
 | chains up to seven links | 195 MB | 89 s | 104 332 |
-| base = the version the object replaced | **173 MB** | 35 s | — |
+| base = the version the object replaced | 173 MB | 35 s | — |
+| the root tree and every commit against its parent | **159 MB** | 36 s | 141 901 |
 
 A Git pack of the same repository is 85 MB, so the remaining gap is a factor of
-2.0. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
+1.9. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
 of blobs, 94 MB of trees, 18 MB of commits and 0.1 MB of tags; Git deltas 114 435
 trees and 25 139 commits into almost nothing, and searches a window across every
 object, where this only pairs a file with itself or with a file of the same
@@ -897,6 +898,15 @@ What each row cost:
   takes the store from 195 MB to 173 MB in 35 s, with the same depth budget.
 - Giving the window to an object that the history pass already made a base
   closes cycles in the plan, so those objects are skipped and stay whole.
+- A root tree is never an entry of a diff, so the first version of this pass
+  left every one of them whole. Naming it against the parent tree takes the
+  whole trees from 32 MB to 16 MB. A commit used to be planned only when its
+  parent was not, which left half of them whole; the depth cap now decides.
+- Where the 159 MB sits, measured by kind: 95 MB of whole blobs from 15 259
+  objects, 16 MB of whole trees, 12 MB of whole commits, and 25 MB of delta
+  payload (16 MB blobs, 7 MB trees, 1 MB commits). Git's 85 MB is mostly won in
+  the 95 MB: those blobs have no base at all, and Git pairs them with similar
+  files of any name.
 
 Two orderings were measured and refused. Sorting the plan by the rank of the
 oldest commit that names each object, and letting a base only be an object of a

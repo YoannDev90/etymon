@@ -459,6 +459,9 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
                 _ => None,
             });
         let mut found = Vec::new();
+        // The root tree itself is never an entry of a diff, but it changes with
+        // every commit and is the best base for the next one.
+        found.push((Vec::new(), commit.tree, parent));
         changed_blobs(repo, parent, commit.tree, &mut path, &mut found)?;
         for (path, oid, replaced) in found {
             versions.entry(path).or_default().push(oid);
@@ -470,9 +473,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
         }
         // A commit is stored against its first parent when that parent is
         // stored whole: a base is never a delta.
-        if let Some(parent) = commit.parents.first()
-            && !commits.contains(parent)
-        {
+        if let Some(parent) = commit.parents.first() {
             commits.insert(oid);
             parents.push((oid, *parent));
         }
@@ -515,7 +516,11 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     let mut depth: std::collections::HashMap<Oid, usize> = std::collections::HashMap::new();
     // Oldest version first, so the depth of a base is known before the object
     // that leans on it: the chain is capped while it is built, not after.
-    for oids in versions.values() {
+    // Sorted by path, so the plan is a function of the objects and not of the
+    // order a hash map happened to iterate in.
+    let mut histories: Vec<&Vec<Oid>> = versions.iter().map(|(_, oids)| oids).collect();
+    histories.sort_by(|a, b| a.first().cmp(&b.first()));
+    for oids in histories {
         for oid in oids.iter().rev() {
             let Some(replaced) = replaced_of.get(oid).copied() else {
                 continue;
