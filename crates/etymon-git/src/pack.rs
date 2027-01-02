@@ -4,7 +4,7 @@
 //! collection. The reader resolves the index to offsets, inflates the requested
 //! entry, follows `OFS_DELTA` and `REF_DELTA` bases and applies the delta.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -17,6 +17,14 @@ use super::{Error, GitHash, GitKind, GitObject, GitOid};
 const INDEX_MAGIC: [u8; 4] = [0xff, 0x74, 0x4f, 0x63];
 const MAX_DELTA_DEPTH: usize = 128;
 
+/// How much decoded pack payload the reader keeps for delta bases.
+///
+/// A base is usually shared by the deltas that follow it in the pack, so a cache
+/// saves the re-inflation of a chain. It used to keep every object it had ever
+/// read, which on `git/git` is the whole 4.25 GB of payload and a peak of 8.5 GiB;
+/// this keeps the recent bases and drops the rest.
+const CACHE_BYTES: usize = 256 * 1024 * 1024;
+
 /// Every pack under `objects/pack`, indexed by object id.
 pub(crate) struct PackSet {
     object_dirs: Vec<PathBuf>,
@@ -24,6 +32,10 @@ pub(crate) struct PackSet {
     packs: Vec<PackFile>,
     locations: HashMap<GitOid, Location>,
     cache: HashMap<(usize, u64), GitObject>,
+    /// Insertion order, so the cache can drop what it has held longest.
+    order: VecDeque<(usize, u64)>,
+    cached_bytes: usize,
+    budget: usize,
 }
 
 struct PackFile {
@@ -63,6 +75,9 @@ impl PackSet {
             packs: Vec::new(),
             locations: HashMap::new(),
             cache: HashMap::new(),
+            order: VecDeque::new(),
+            cached_bytes: 0,
+            budget: CACHE_BYTES,
         };
         for path in paths {
             if path.extension().and_then(OsStr::to_str) != Some("idx") {
@@ -189,8 +204,26 @@ impl PackSet {
                 return Err(Error::Unsupported(format!("Git pack object type {other}")));
             }
         };
-        self.cache.insert((pack, offset), object.clone());
+        self.remember((pack, offset), &object);
         Ok(object)
+    }
+
+    /// Keeps a decoded object for later delta bases, within the cache budget.
+    fn remember(&mut self, key: (usize, u64), object: &GitObject) {
+        if self.cache.contains_key(&key) {
+            return;
+        }
+        self.cached_bytes += object.payload.len();
+        self.order.push_back(key);
+        self.cache.insert(key, object.clone());
+        while self.cached_bytes > self.budget {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(dropped) = self.cache.remove(&oldest) {
+                self.cached_bytes -= dropped.payload.len();
+            }
+        }
     }
 }
 
@@ -542,4 +575,57 @@ fn be_u64(bytes: &[u8], offset: usize) -> Result<u64, Error> {
     Ok(u64::from_be_bytes(
         slice.try_into().expect("length checked"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blob(bytes: usize) -> GitObject {
+        GitObject {
+            kind: GitKind::Blob,
+            payload: vec![0; bytes],
+        }
+    }
+
+    fn empty(budget: usize) -> PackSet {
+        PackSet {
+            object_dirs: Vec::new(),
+            hash: GitHash::Sha1,
+            packs: Vec::new(),
+            locations: HashMap::new(),
+            cache: HashMap::new(),
+            order: VecDeque::new(),
+            cached_bytes: 0,
+            budget,
+        }
+    }
+
+    #[test]
+    fn the_cache_drops_what_it_has_held_longest() {
+        let mut set = empty(10);
+        set.remember((0, 0), &blob(6));
+        set.remember((0, 1), &blob(6));
+        assert_eq!(set.cache.len(), 1, "the first entry is evicted");
+        assert!(set.cache.contains_key(&(0, 1)));
+        assert_eq!(set.cached_bytes, 6);
+    }
+
+    #[test]
+    fn remembering_a_key_twice_counts_it_once() {
+        let mut set = empty(1024);
+        set.remember((0, 0), &blob(6));
+        set.remember((0, 0), &blob(6));
+        assert_eq!(set.cache.len(), 1);
+        assert_eq!(set.order.len(), 1);
+        assert_eq!(set.cached_bytes, 6);
+    }
+
+    #[test]
+    fn an_object_larger_than_the_budget_is_not_kept() {
+        let mut set = empty(4);
+        set.remember((0, 0), &blob(64));
+        assert!(set.cache.is_empty());
+        assert_eq!(set.cached_bytes, 0);
+    }
 }
