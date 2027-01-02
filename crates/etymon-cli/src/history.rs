@@ -14,7 +14,7 @@ use etymon_log::{ChangeId, Entry, EntryId, Log, Operation, State, validate_ref_n
 use etymon_refs::Head;
 use etymon_repo::tree_builder::{Change, fold};
 use etymon_repo::worktree::flatten;
-use etymon_repo::worktree::{diff_reusing_with, diff_watching_with};
+use etymon_repo::worktree::{diff_against, scan_files_reusing_with, scan_files_watching_with};
 use etymon_repo::{PathChanges, Ready, Repo, create_commit, merge_base, sync_tree};
 use etymon_workspace::{Stats, Workspace};
 use serde_json::{Value, json};
@@ -152,19 +152,16 @@ fn commit_root(
                         .filter(|(_, stamp)| stamp.mtime >= now)
                         .map(|(path, _)| path.clone()),
                 );
-                let (changes, scan) = diff_watching_with(
-                    repo.root(),
-                    base_tree,
-                    repo.objects(),
-                    &known,
-                    &paths,
-                    &ignore,
-                )?;
+                let base = crate::workspace::base_files(&repo, base_tree)?;
+                let scan =
+                    scan_files_watching_with(repo.root(), repo.objects(), &known, &paths, &ignore)?;
+                let changes = diff_against(&scan.files, &base);
                 (changes, Some(scan.index), Some((started, version)))
             }
             None => {
-                let (changes, scan) =
-                    diff_reusing_with(repo.root(), base_tree, repo.objects(), &known, &ignore)?;
+                let base = crate::workspace::base_files(&repo, base_tree)?;
+                let scan = scan_files_reusing_with(repo.root(), repo.objects(), &known, &ignore)?;
+                let changes = diff_against(&scan.files, &base);
                 (changes, Some(scan.index), watching)
             }
         }
@@ -1625,9 +1622,9 @@ fn root_matches(repo: &Repo, base: Oid) -> Result<bool> {
     let now = now_seconds();
     let known = Stats::read(&repo.index_path()).trusted_before(now);
     let ignore = repo.ignore()?;
-    let (changes, _scan) =
-        diff_reusing_with(repo.root(), base_tree, repo.objects(), &known, &ignore)?;
-    Ok(changes.is_empty())
+    let base = crate::workspace::base_files(repo, base_tree)?;
+    let scan = scan_files_reusing_with(repo.root(), repo.objects(), &known, &ignore)?;
+    Ok(diff_against(&scan.files, &base).is_empty())
 }
 
 /// Whether the repository's own directory matches any of `bases`.

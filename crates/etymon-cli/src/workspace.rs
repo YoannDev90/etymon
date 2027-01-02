@@ -11,7 +11,7 @@ use etymon_log::Log;
 use etymon_refs::Head;
 use etymon_repo::materialize_fresh;
 use etymon_repo::tree_builder::Change;
-use etymon_repo::worktree::diff_reusing_with;
+use etymon_repo::worktree::{diff_against, scan_files_reusing_with};
 use etymon_repo::{Repo, TreeCache};
 use etymon_workspace::{
     Backend, Stats, Status, Workspace, agent_from_env, enforce_limit, list as list_workspaces,
@@ -339,21 +339,12 @@ fn root_status(json_output: bool) -> Result<()> {
         None => None,
     };
 
+    let base_files = base_files(&repo, base_tree)?;
     let now = now_seconds();
     let known = Stats::read(&repo.index_path()).trusted_before(now);
-    let (changes, scan) = diff_reusing_with(
-        repo.root(),
-        base_tree,
-        repo.objects(),
-        &known,
-        &repo.ignore()?,
-    )?;
+    let scan = scan_files_reusing_with(repo.root(), repo.objects(), &known, &repo.ignore()?)?;
+    let changes = diff_against(&scan.files, &base_files);
     crate::remote::remember(&scan.index, None, &repo);
-    let base_files = match base_tree {
-        Some(tree) => TreeCache::open(Repo::metadata_dir(repo.root()).join("trees-v1"))?
-            .flatten(tree, repo.objects())?,
-        None => BTreeMap::new(),
-    };
 
     let mut status = Status::default();
     for (path, change) in changes {
@@ -365,6 +356,24 @@ fn root_status(json_output: bool) -> Result<()> {
     }
     print_status(&status, json_output, color)?;
     Ok(())
+}
+
+/// The base tree as a path map, through the tree cache.
+///
+/// A scan compares itself against this, and flattening a tree walks and decodes
+/// every tree object: doing it once, cached, beats `diff_reusing_with` doing it
+/// behind the scan.
+pub(crate) fn base_files(
+    repo: &Repo,
+    base_tree: Option<Oid>,
+) -> Result<etymon_repo::worktree::Files> {
+    match base_tree {
+        Some(tree) => Ok(
+            TreeCache::open(Repo::metadata_dir(repo.root()).join("trees-v1"))?
+                .flatten(tree, repo.objects())?,
+        ),
+        None => Ok(BTreeMap::new()),
+    }
 }
 
 fn print_status(status: &Status, json_output: bool, color: bool) -> Result<()> {
