@@ -822,13 +822,14 @@ fn opening_an_index_keeps_its_verdict_beside_it() {
 
     let reopened = ObjectDb::open(dir.path().join("objects"));
     assert_eq!(reopened.read(oid).expect("read"), blob);
-    let verdict = std::fs::read_dir(dir.path().join("objects/bundles"))
-        .expect("bundles")
+    let verdicts = std::fs::read_dir(dir.path().join("bundle-verdicts"))
+        .expect("the verdict directory")
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("ok"));
-    assert!(
-        verdict.is_some(),
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("ok"))
+        .count();
+    assert_eq!(
+        verdicts, 1,
         "an opened index leaves its verdict so the next command does not walk it"
     );
 }
@@ -865,7 +866,7 @@ fn an_index_out_of_order_is_refused_at_open() {
     std::fs::write(&index, &bytes).expect("reorder index");
     // The verdict of the walk is a cache keyed by the file's identity; this
     // test is about the walk, so it starts without one.
-    let _ = std::fs::remove_file(index.with_extension("idx.ok"));
+    let _ = std::fs::remove_dir_all(dir.path().join("bundle-verdicts"));
 
     let reopened = ObjectDb::open(dir.path().join("objects"));
     let error = reopened

@@ -319,8 +319,21 @@ impl BundleWriter {
 const VERDICT_MAGIC: &[u8; 8] = b"ETYVRFYD";
 const VERDICT_LEN: usize = 8 + 4 + 8 + 8 + 4;
 
+/// Where the verdict of an index lives.
+///
+/// Beside the store but not in `bundles/`: that directory holds only the pairs
+/// `fsck` and `gc` know about, and a cache is not one of them.
 fn verdict_path(path: &Path) -> PathBuf {
-    path.with_extension("idx.ok")
+    let name = path
+        .file_name()
+        .map(|name| name.to_owned())
+        .unwrap_or_default();
+    // `<root>/objects/bundles/<id>.idx` -> `<root>/.etymon/bundle-verdicts/<id>.idx.ok`.
+    // The store directory is strict about what it holds, and a cache is not an object.
+    match path.parent().and_then(Path::parent).and_then(Path::parent) {
+        Some(meta) => meta.join("bundle-verdicts").join(name).with_extension("ok"),
+        None => path.with_extension("idx.ok"),
+    }
 }
 
 fn stamp_of(metadata: &fs::Metadata) -> (u64, i64, u32) {
@@ -329,7 +342,11 @@ fn stamp_of(metadata: &fs::Metadata) -> (u64, i64, u32) {
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
     match modified {
-        Some(duration) => (metadata.len(), duration.as_secs() as i64, duration.subsec_nanos()),
+        Some(duration) => (
+            metadata.len(),
+            duration.as_secs() as i64,
+            duration.subsec_nanos(),
+        ),
         None => (metadata.len(), -1, 0),
     }
 }
@@ -358,5 +375,9 @@ fn write_verdict(path: &Path, metadata: &fs::Metadata) {
     bytes.extend_from_slice(&secs.to_le_bytes());
     bytes.extend_from_slice(&nanos.to_le_bytes());
     // A cache: a store we may not write to simply keeps walking its index.
-    let _ = crate::atomic_write_relaxed(&verdict_path(path), &bytes);
+    let destination = verdict_path(path);
+    let _ = destination
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| crate::atomic_write_relaxed(&destination, &bytes));
 }

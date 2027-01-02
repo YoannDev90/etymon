@@ -3278,7 +3278,7 @@ fn a_commit_starts_a_daemon_when_there_is_none() {
 }
 
 #[test]
-fn a_commit_without_a_daemon_leaves_the_index_alone() {
+fn a_commit_without_a_daemon_keeps_its_own_stamps() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     assert!(run(root, &["init"]).status.success());
@@ -3287,11 +3287,18 @@ fn a_commit_without_a_daemon_leaves_the_index_alone() {
     // stays debris rather than being replaced.
     fs::write(root.join(".etymon/etyemond.sock"), b"").expect("write");
 
-    // The index belongs to the daemon: nobody else writes it, so a repository that
-    // never runs one has none, and every commit reads what it needs.
+    // With no daemon to hand the stamps to, the commit keeps them itself: they
+    // carry no watcher, so the next scan reuses them from the filesystem numbers
+    // alone. Leaving them out cost a full re-hash of the worktree every time.
     fs::write(root.join("a.txt"), b"one\n").expect("write");
     assert!(run(root, &["commit", "-m", "first"]).status.success());
-    assert!(!root.join(".etymon/index").exists());
+    let bytes = fs::read(root.join(".etymon/index")).expect("the commit kept its stamps");
+    let index = etymon_repo::Index::decode(&bytes).expect("a readable index");
+    assert!(index.files().contains_key(b"a.txt".as_slice()));
+    assert!(
+        index.watcher().is_none(),
+        "no daemon, so no watcher to attest"
+    );
 
     let second = run(root, &["commit", "-m", "second"]);
     assert!(second.status.success());
@@ -5677,6 +5684,10 @@ fn store_digest(root: &Path) -> String {
             let path = entry.path();
             if path.is_dir() {
                 walk(&path, base, out);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("ok") {
+                // A verdict on an index is a cache, and it carries the file's
+                // modification time, so two copies of one store cannot match.
+                continue;
             } else {
                 let name = path
                     .strip_prefix(base)
@@ -8362,4 +8373,48 @@ fn a_split_is_one_change_in_semantic_diff_and_both_halves_reach_their_tests() {
         history.contains(old.as_str()) || history.contains("split"),
         "{history}"
     );
+}
+
+#[test]
+fn a_status_without_a_daemon_keeps_the_stamps_it_scanned() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(root.join("a.txt"), b"a\n").expect("write file");
+    let commit = run(root, &["commit", "-m", "a"]);
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+
+    // Without a daemon nobody else writes the index, so `status` keeps its own
+    // stamps: the next scan reuses them instead of hashing the whole worktree.
+    fs::remove_file(root.join(".etymon/index")).expect("drop the index");
+    let status = run(root, &["status"]);
+    assert!(status.status.success());
+    let bytes = fs::read(root.join(".etymon/index")).expect("status left its stamps");
+    let index = etymon_repo::Index::decode(&bytes).expect("a readable index");
+    assert!(index.files().contains_key(b"a.txt".as_slice()));
+    assert!(
+        index.watcher().is_none(),
+        "no daemon, so no watcher to attest"
+    );
+
+    // The same files, read back: a scan that trusts them lists and reads nothing.
+    let repo = etymon_repo::Repo::discover(root).expect("discover");
+    // Two seconds on, so the racy-clean rule keeps the stamps of this scan.
+    let later = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64
+        + 2;
+    let scan = etymon_repo::worktree::scan_files_reusing(
+        repo.root(),
+        repo.objects(),
+        &index.trusted_before(later),
+    )
+    .expect("scan");
+    assert_eq!(scan.read, 0, "a trusted stamp is not hashed again");
+    assert_eq!(scan.listed, 0, "a trusted directory is not listed again");
 }

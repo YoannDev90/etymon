@@ -143,6 +143,24 @@ pub fn record(index: &etymon_repo::Index, watcher: Option<(i64, u64)>) -> Result
     }
 }
 
+/// Keeps the stamps of a scan, through the daemon when one is running.
+///
+/// The daemon owns the index because only it can attest the watcher marker the
+/// stamps came from. Without one the stamps are still worth keeping: they travel
+/// without a watcher, so the next scan reuses them from the filesystem numbers
+/// alone, which is the check `trusted_before` already makes. A `status` that
+/// never reaches a daemon would otherwise re-hash the whole worktree every time.
+pub fn remember(index: &etymon_repo::Index, watcher: Option<(i64, u64)>, repo: &etymon_repo::Repo) {
+    if ensure().is_some() {
+        let _ = record(index, watcher);
+        return;
+    }
+    let mut stamped = index.clone();
+    stamped.set_watcher(None);
+    // A cache: losing the write costs the next command a scan and nothing else.
+    let _ = stamped.write(&repo.index_path());
+}
+
 /// Appends an entry, through the daemon when one is running.
 pub fn append(log: &mut Log, entry: Entry) -> Result<()> {
     if log.contains(entry.id) {

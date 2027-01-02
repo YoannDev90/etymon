@@ -341,13 +341,14 @@ fn root_status(json_output: bool) -> Result<()> {
 
     let now = now_seconds();
     let known = Stats::read(&repo.index_path()).trusted_before(now);
-    let (changes, _scan) = diff_reusing_with(
+    let (changes, scan) = diff_reusing_with(
         repo.root(),
         base_tree,
         repo.objects(),
         &known,
         &repo.ignore()?,
     )?;
+    crate::remote::remember(&scan.index, None, &repo);
     let base_files = match base_tree {
         Some(tree) => TreeCache::open(Repo::metadata_dir(repo.root()).join("trees-v1"))?
             .flatten(tree, repo.objects())?,

@@ -173,7 +173,7 @@ fn commit_root(
     let message_changed = amend && message.as_deref() != Some(initial.as_str());
     if changes.is_empty() && !message_changed {
         if !offline && let Some(stats) = &stats {
-            remote::record(stats, marker)?;
+            remote::remember(stats, marker, &repo);
         }
         println!(
             "{}",
@@ -267,7 +267,7 @@ fn commit_root(
     } else {
         remote::append(&mut log, entry)?;
         if let Some(stats) = &stats {
-            remote::record(stats, marker)?;
+            remote::remember(stats, marker, &repo);
         }
     }
     if !stage.is_empty() {
