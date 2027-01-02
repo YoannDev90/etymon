@@ -661,6 +661,80 @@ fn a_delta_chain_reads_back() {
     }
 }
 
+/// A rewrite plans on a length that belongs to the object and not to the
+/// store, so every representation has to declare the same one: a loose file, a
+/// whole bundle entry, a chunk manifest, and a delta that names the length it
+/// produces.
+#[test]
+fn logical_size_does_not_depend_on_the_representation() {
+    fn encoded_len(payload: usize) -> u64 {
+        let mut rest = payload;
+        let mut width = 1;
+        while rest >= 0x80 {
+            rest >>= 7;
+            width += 1;
+        }
+        (1 + width + payload) as u64
+    }
+
+    let loose_dir = tempfile::tempdir().expect("tempdir");
+    let loose = db(&loose_dir);
+    let small = Object::Blob(b"tiny\n".to_vec());
+    let repeated = Object::Blob(b"fn main() {\n    println!(\"one\");\n}\n".repeat(40));
+    let chunked = Object::Blob((0..(2 << 20)).map(|index| (index % 251) as u8).collect());
+    for object in [&small, &repeated, &chunked] {
+        let oid = loose.write_object(object).expect("write");
+        let payload = object.encode_payload().expect("payload");
+        assert_eq!(
+            loose.logical_size(oid).expect("loose size"),
+            encoded_len(payload.len()),
+            "a loose object of {} bytes",
+            payload.len()
+        );
+    }
+
+    let bundle_dir = tempfile::tempdir().expect("tempdir");
+    let bundled = db(&bundle_dir);
+    let mut batch = bundled.bundle_batch(64 * 1024 * 1024).expect("batch");
+    let base_payload = repeated.encode_payload().expect("payload");
+    let base = bundled
+        .write_bundle(&mut batch, repeated.kind(), &base_payload)
+        .expect("base");
+    let mut next = base_payload.clone();
+    next[60..63].copy_from_slice(b"two");
+    let delta = bundled
+        .write_bundle_delta(&mut batch, repeated.kind(), &next, base, &base_payload)
+        .expect("delta")
+        .expect("a version of a file deltas");
+    let small_payload = small.encode_payload().expect("payload");
+    let whole_small = bundled
+        .write_bundle(&mut batch, small.kind(), &small_payload)
+        .expect("small");
+    let chunked_payload = chunked.encode_payload().expect("payload");
+    let manifest = bundled
+        .write_bundle(&mut batch, chunked.kind(), &chunked_payload)
+        .expect("chunked");
+    assert_eq!(bundled.finish_bundle(batch).expect("finish").deltas, 1);
+
+    assert_eq!(
+        bundled.logical_size(base).expect("bundled size"),
+        encoded_len(base_payload.len())
+    );
+    assert_eq!(
+        bundled.logical_size(delta).expect("delta size"),
+        encoded_len(next.len()),
+        "a delta declares the length it produces"
+    );
+    assert_eq!(
+        bundled.logical_size(whole_small).expect("small size"),
+        encoded_len(small_payload.len())
+    );
+    assert_eq!(
+        bundled.logical_size(manifest).expect("manifest size"),
+        encoded_len(chunked_payload.len())
+    );
+}
+
 #[test]
 fn a_delta_that_does_not_pay_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");

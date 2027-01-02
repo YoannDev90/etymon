@@ -78,8 +78,29 @@ pub(crate) fn dictionary_id(bytes: &[u8]) -> Option<u32> {
     zstd::zstd_safe::get_dict_id_from_frame(&rest[used..]).map(|id| id.get())
 }
 
+thread_local! {
+    /// One decoding context per thread: creating one allocates its tables,
+    /// which costs more than decoding the small frames a delta lives in.
+    static DECODER: std::cell::RefCell<zstd::zstd_safe::DCtx<'static>> =
+        std::cell::RefCell::new(zstd::zstd_safe::DCtx::create());
+}
+
+/// Decodes a compressed file into the hashed bytes, on a context this thread
+/// keeps, for a caller that decodes many small frames in a row.
+pub(crate) fn decode_shared(bytes: &[u8], dictionary: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    DECODER.with(|decoder| decode_with(&mut decoder.borrow_mut(), bytes, dictionary))
+}
+
 /// Decodes a compressed file into the hashed bytes.
 pub(crate) fn decode(bytes: &[u8], dictionary: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    decode_with(&mut zstd::zstd_safe::DCtx::create(), bytes, dictionary)
+}
+
+fn decode_with(
+    context: &mut zstd::zstd_safe::DCtx<'_>,
+    bytes: &[u8],
+    dictionary: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
     if !is_compressed(bytes) {
         return Err("missing compressed-object magic".to_string());
     }
@@ -93,12 +114,12 @@ pub(crate) fn decode(bytes: &[u8], dictionary: Option<&[u8]>) -> Result<Vec<u8>,
     if frame.is_empty() {
         return Err("empty compression frame".to_string());
     }
-    let raw = match dictionary.filter(|dict| !dict.is_empty()) {
-        Some(dictionary) => zstd::bulk::Decompressor::with_dictionary(dictionary)
-            .and_then(|mut decoder| decoder.decompress(frame, length))
-            .map_err(|error| error.to_string())?,
-        None => zstd::bulk::decompress(frame, length).map_err(|error| error.to_string())?,
-    };
+    let mut raw = vec![0u8; length];
+    let dict = dictionary.filter(|dict| !dict.is_empty()).unwrap_or(&[]);
+    let written = context
+        .decompress_using_dict(&mut raw[..], frame, dict)
+        .map_err(|error| error.to_string())?;
+    raw.truncate(written);
     if raw.len() != length {
         return Err(format!(
             "decompressed {} bytes, declared {length}",

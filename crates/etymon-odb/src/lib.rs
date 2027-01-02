@@ -559,18 +559,53 @@ impl ObjectDb {
         }
     }
 
-    /// Returns the bytes the store holds for one object.
+    /// Returns the length of one object's encoding, whatever the store holds.
     ///
-    /// This is the file length for a loose object and the entry length for a
-    /// bundled one, so a caller can order a rewrite by size without decoding.
-    pub fn stored_size(&self, oid: Oid) -> Result<u64, Error> {
-        match fs::metadata(self.path_for(oid)) {
-            Ok(metadata) => Ok(metadata.len()),
+    /// Every representation declares this number in its head: a delta names the
+    /// length it produces, a chunk manifest its total, an envelope the length it
+    /// wraps, and a raw entry *is* that length. The number is a property of the
+    /// object and not of the store, so a rewrite that plans on it is a function
+    /// of content alone — planning on the stored length made a second rewrite of
+    /// one store write different bytes (#112).
+    pub fn logical_size(&self, oid: Oid) -> Result<u64, Error> {
+        let loose = self.path_for(oid);
+        match File::open(&loose) {
+            Ok(file) => {
+                let stored = file.metadata().map_err(Error::Io)?.len();
+                let head = read_head(&file, 0)?;
+                Ok(whole_size(&head, stored))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let Some((_, entry)) = self.find_bundled(oid)? else {
+                let Some((data, entry)) = self.find_bundled(oid)? else {
                     return Err(Error::NotFound(oid));
                 };
-                Ok(u64::from(entry.length))
+                if entry.flags & bundle::FLAG_DELTA == 0 {
+                    let file = self.bundle_reader(&data)?;
+                    let head = read_head(&file, entry.offset)?;
+                    return Ok(whole_size(&head, u64::from(entry.length)));
+                }
+                // A delta is usually stored inside an envelope, and the length
+                // it produces sits inside the frame, so this one has to be
+                // peeled. A delta is small, which is why it is a delta.
+                let stored = self.bundled_bytes(&data, entry)?;
+                let raw = if compression::is_compressed(&stored) {
+                    let dictionary = match compression::dictionary_id(&stored) {
+                        Some(id) => self
+                            .dictionaries
+                            .get(&id)
+                            .map(|dictionary| dictionary.as_ref()),
+                        None => None,
+                    };
+                    compression::decode_shared(&stored, dictionary)
+                        .map_err(|message| Error::Compression { oid, message })?
+                } else {
+                    stored
+                };
+                varint::read(&raw)
+                    .map(|(produces, _)| encoded_len(produces))
+                    .map_err(|_| Error::BundleFormat {
+                        message: format!("delta of {oid} has no target length"),
+                    })
             }
             Err(error) => Err(Error::Io(error)),
         }
@@ -1455,6 +1490,55 @@ fn load_dictionaries(root: &Path) -> (Option<Arc<[u8]>>, Dictionaries) {
         .and_then(|text| u32::from_str_radix(text.trim(), 16).ok())
         .and_then(|id| map.get(&id).cloned());
     (current, Arc::new(map))
+}
+
+/// Bytes of an entry that hold its declared length: a magic plus the widest
+/// varint a `u64` can take.
+const LENGTH_HEAD: usize = 16;
+
+/// Reads up to [`LENGTH_HEAD`] bytes of an entry, from `offset`.
+fn read_head(file: &File, offset: u64) -> Result<Vec<u8>, Error> {
+    let mut bytes = vec![0u8; LENGTH_HEAD];
+    let mut filled = 0usize;
+    while filled < bytes.len() {
+        match file.read_at(&mut bytes[filled..], offset + filled as u64) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Error::Io(error)),
+        }
+    }
+    bytes.truncate(filled);
+    Ok(bytes)
+}
+
+/// The length of one object's encoding that starts with `head` and weighs
+/// `stored` bytes.
+///
+/// An envelope declares the length of the object it wraps, and a chunk manifest
+/// declares the payload it was cut from, so the manifest's number has to be
+/// given the header back. A raw entry is the object itself, header included.
+fn whole_size(head: &[u8], stored: u64) -> u64 {
+    if head.len() < 5 || !(compression::is_compressed(head) || chunking::is_chunked(head)) {
+        return stored;
+    }
+    match varint::read(&head[4..]) {
+        Ok((declared, _)) if chunking::is_chunked(head) => encoded_len(declared),
+        Ok((declared, _)) => declared,
+        Err(_) => stored,
+    }
+}
+
+/// The length of `kind, varint(payload), payload` for a payload of `payload`
+/// bytes: one byte of type, then the payload and its own varint.
+fn encoded_len(payload: u64) -> u64 {
+    let mut rest = payload;
+    let mut width = 1;
+    while rest >= 0x80 {
+        rest >>= 7;
+        width += 1;
+    }
+    1 + width + payload
 }
 
 #[cfg(test)]
