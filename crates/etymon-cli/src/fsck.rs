@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use etymon_core::object::{Object, ObjectType};
 use etymon_core::oid::Oid;
 use etymon_core::tree::EntryMode;
@@ -16,6 +16,35 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::discover;
 use crate::json;
+
+/// The object graph, numbered so that an edge costs four bytes instead of a
+/// thirty-two byte name.
+///
+/// fsck used to keep every decoded object: on `git/git` that is 4.25 GB of
+/// payload and more than 10 GiB of peak, and it died there. Keeping the edges as
+/// oids is not enough either — that history holds some sixty million tree entries,
+/// which is two gigabytes of names. Numbering the objects and storing the
+/// adjacency as `u32` puts the same walk in a few hundred megabytes.
+struct Graph {
+    index: BTreeMap<Oid, u32>,
+    oids: Vec<Oid>,
+    kinds: Vec<ObjectType>,
+    /// Children of node `i` are `targets[offsets[i]..offsets[i + 1]]`.
+    offsets: Vec<u32>,
+    targets: Vec<u32>,
+}
+
+impl Graph {
+    fn kind_of(&self, oid: Oid) -> Option<ObjectType> {
+        self.index
+            .get(&oid)
+            .map(|index| self.kinds[*index as usize])
+    }
+
+    fn children(&self, node: usize) -> &[u32] {
+        &self.targets[self.offsets[node] as usize..self.offsets[node + 1] as usize]
+    }
+}
 
 struct FsckReport {
     checked: usize,
@@ -217,77 +246,7 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
     if let Err(error) = repo.objects().verify_bundles() {
         errors.push(format!("bundle index: {error}"));
     }
-    let objects = load_objects(repo, &mut errors)?;
-
-    let mut edges = BTreeMap::new();
-    for (oid, object) in &objects {
-        match object {
-            Object::Blob(_) => {
-                let chunks = repo
-                    .objects()
-                    .chunk_oids(*oid)
-                    .with_context(|| format!("read chunks of {oid}"))?;
-                if !chunks.is_empty() {
-                    edges.entry(*oid).or_insert_with(Vec::new).extend(chunks);
-                }
-            }
-            Object::Tree(tree) => {
-                collisions(*oid, tree, &mut warnings);
-                for entry in tree.entries() {
-                    if entry.mode == EntryMode::Gitlink {
-                        continue;
-                    }
-                    let expected = if entry.mode == EntryMode::Tree {
-                        ObjectType::Tree
-                    } else {
-                        ObjectType::Blob
-                    };
-                    check_target(
-                        &objects,
-                        *oid,
-                        &format!("tree entry {:?}", entry.name),
-                        entry.oid,
-                        Some(expected),
-                        &mut errors,
-                    );
-                    edges.entry(*oid).or_insert_with(Vec::new).push(entry.oid);
-                }
-            }
-            Object::Commit(commit) => {
-                check_target(
-                    &objects,
-                    *oid,
-                    "commit tree",
-                    commit.tree,
-                    Some(ObjectType::Tree),
-                    &mut errors,
-                );
-                edges.entry(*oid).or_insert_with(Vec::new).push(commit.tree);
-                for parent in &commit.parents {
-                    check_target(
-                        &objects,
-                        *oid,
-                        "commit parent",
-                        *parent,
-                        Some(ObjectType::Commit),
-                        &mut errors,
-                    );
-                    edges.entry(*oid).or_insert_with(Vec::new).push(*parent);
-                }
-            }
-            Object::Tag(tag) => {
-                check_target(
-                    &objects,
-                    *oid,
-                    "tag target",
-                    tag.object,
-                    Some(tag.target_type),
-                    &mut errors,
-                );
-                edges.entry(*oid).or_insert_with(Vec::new).push(tag.object);
-            }
-        }
-    }
+    let graph = load_graph(repo, &mut warnings, &mut errors)?;
 
     let mut roots = BTreeSet::new();
     for (name, oid) in &log.state().refs {
@@ -295,7 +254,7 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
             .starts_with("refs/heads/")
             .then_some(ObjectType::Commit);
         if check_target(
-            &objects,
+            &graph,
             Oid::ZERO,
             &format!("ref {name}"),
             *oid,
@@ -310,7 +269,7 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
         Head::Symbolic(name) => match log.state().refs.get(&name) {
             Some(oid) => {
                 if check_target(
-                    &objects,
+                    &graph,
                     Oid::ZERO,
                     &format!("HEAD ({name})"),
                     *oid,
@@ -325,7 +284,7 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
         },
         Head::Detached(oid) => {
             if check_target(
-                &objects,
+                &graph,
                 Oid::ZERO,
                 "HEAD",
                 oid,
@@ -339,7 +298,7 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
 
     for ready in repo.read_ready()? {
         if check_target(
-            &objects,
+            &graph,
             Oid::ZERO,
             &format!("ready branch {}", ready.branch),
             ready.commit,
@@ -353,7 +312,7 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
     for (change, state) in &log.state().changes {
         if state.base != Oid::ZERO
             && check_target(
-                &objects,
+                &graph,
                 Oid::ZERO,
                 &format!("change {change} base"),
                 state.base,
@@ -365,7 +324,7 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
         }
         if let Some(commit) = state.sealed
             && check_target(
-                &objects,
+                &graph,
                 Oid::ZERO,
                 &format!("change {change} sealed commit"),
                 commit,
@@ -382,21 +341,31 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
     // the dangling list and `etymon gc` agree.
     roots.extend(etymon_gc::roots(repo, &log)?);
 
-    let mut reachable = BTreeSet::new();
-    let mut queue: VecDeque<Oid> = roots.into_iter().collect();
-    while let Some(oid) = queue.pop_front() {
-        if !objects.contains_key(&oid) || !reachable.insert(oid) {
-            continue;
+    let mut reached = vec![false; graph.oids.len()];
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    for oid in roots {
+        if let Some(index) = graph.index.get(&oid)
+            && !reached[*index as usize]
+        {
+            reached[*index as usize] = true;
+            queue.push_back(*index);
         }
-        if let Some(next) = edges.get(&oid) {
-            queue.extend(next.iter().copied());
+    }
+    while let Some(node) = queue.pop_front() {
+        for child in graph.children(node as usize) {
+            if !reached[*child as usize] {
+                reached[*child as usize] = true;
+                queue.push_back(*child);
+            }
         }
     }
 
-    let unreachable: Vec<Oid> = objects
-        .keys()
-        .filter(|oid| !reachable.contains(oid))
-        .copied()
+    let unreachable: Vec<Oid> = graph
+        .oids
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !reached[*index])
+        .map(|(_, oid)| *oid)
         .collect();
 
     let shown = if limit == 0 {
@@ -408,8 +377,8 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
 
     let dangling_total = unreachable.len();
     Ok(FsckReport {
-        checked: objects.len(),
-        reachable: reachable.len(),
+        checked: graph.oids.len(),
+        reachable: reached.iter().filter(|seen| **seen).count(),
         dangling: unreachable.into_iter().take(shown).collect(),
         dangling_total,
         truncated,
@@ -441,18 +410,159 @@ fn collisions(oid: Oid, tree: &etymon_core::tree::Tree, warnings: &mut Vec<Strin
     }
 }
 
-/// Loads every object and checks that it decodes to its canonical bytes.
+/// Reads the store twice into a numbered graph: kinds first, then edges.
 ///
-/// Objects come from [`etymon_odb::ObjectDb::oids`], which is the loose files
-/// and the bundles together: a store that has been repacked has very few files
-/// and is no less checkable for it.
-fn load_objects(repo: &Repo, errors: &mut Vec<String>) -> Result<BTreeMap<Oid, Object>> {
+/// The payloads never outlive one object, and neither do the names: a reference
+/// is checked in the second pass, while the object that makes it is decoded, so
+/// the message keeps the tree entry name without the graph storing sixty million
+/// of them.
+fn load_graph(repo: &Repo, warnings: &mut Vec<String>, errors: &mut Vec<String>) -> Result<Graph> {
     let root = repo.objects().root();
-    let mut objects = BTreeMap::new();
+    let mut graph = Graph {
+        index: BTreeMap::new(),
+        oids: Vec::new(),
+        kinds: Vec::new(),
+        offsets: vec![0],
+        targets: Vec::new(),
+    };
     if !root.exists() {
-        return Ok(objects);
+        return Ok(graph);
+    }
+    check_store_layout(root, errors)?;
+
+    let oids = repo.objects().oids()?;
+    graph.oids.reserve(oids.len());
+    graph.kinds.reserve(oids.len());
+    for oid in &oids {
+        let (kind, payload) = match repo.objects().read_raw(*oid) {
+            Ok(read) => read,
+            Err(error) => {
+                errors.push(format!("{oid} cannot be read: {error}"));
+                continue;
+            }
+        };
+        let object = match Object::decode(kind, &payload) {
+            Ok(object) => object,
+            Err(error) => {
+                errors.push(format!("{oid} does not decode: {error}"));
+                continue;
+            }
+        };
+        match object.encode_payload() {
+            Ok(canonical) if canonical == payload => {}
+            Ok(_) => {
+                errors.push(format!("{oid} is not canonical"));
+                continue;
+            }
+            Err(error) => {
+                errors.push(format!("{oid} cannot be re-encoded: {error}"));
+                continue;
+            }
+        }
+        if let Object::Tree(tree) = &object {
+            collisions(*oid, tree, warnings);
+        }
+        let index = u32::try_from(graph.oids.len())
+            .map_err(|_| anyhow!("the store holds more than 4 billion objects"))?;
+        graph.index.insert(*oid, index);
+        graph.oids.push(*oid);
+        graph.kinds.push(object.kind());
     }
 
+    graph.offsets.reserve(graph.oids.len() + 1);
+    for oid in &graph.oids {
+        let (kind, payload) = match repo.objects().read_raw(*oid) {
+            Ok(read) => read,
+            Err(_) => {
+                // Reported in the first pass.
+                graph.offsets.push(offset_of(&graph)?);
+                continue;
+            }
+        };
+        let Ok(object) = Object::decode(kind, &payload) else {
+            graph.offsets.push(offset_of(&graph)?);
+            continue;
+        };
+        let mut edges: Vec<u32> = Vec::new();
+        match &object {
+            Object::Blob(_) => {
+                for chunk in repo
+                    .objects()
+                    .chunk_oids(*oid)
+                    .with_context(|| format!("read chunks of {oid}"))?
+                {
+                    edges.push(graph.index.get(&chunk).copied().unwrap_or(0));
+                }
+            }
+            Object::Tree(tree) => {
+                for entry in tree.entries() {
+                    if entry.mode == EntryMode::Gitlink {
+                        continue;
+                    }
+                    let expected = if entry.mode == EntryMode::Tree {
+                        ObjectType::Tree
+                    } else {
+                        ObjectType::Blob
+                    };
+                    check_reference(
+                        &graph,
+                        *oid,
+                        What::TreeEntry(&entry.name),
+                        entry.oid,
+                        Some(expected),
+                        errors,
+                    );
+                    edges.push(graph.index.get(&entry.oid).copied().unwrap_or(0));
+                }
+            }
+            Object::Commit(commit) => {
+                check_reference(
+                    &graph,
+                    *oid,
+                    What::Text("commit tree"),
+                    commit.tree,
+                    Some(ObjectType::Tree),
+                    errors,
+                );
+                edges.push(graph.index.get(&commit.tree).copied().unwrap_or(0));
+                for parent in &commit.parents {
+                    check_reference(
+                        &graph,
+                        *oid,
+                        What::Text("commit parent"),
+                        *parent,
+                        Some(ObjectType::Commit),
+                        errors,
+                    );
+                    edges.push(graph.index.get(parent).copied().unwrap_or(0));
+                }
+            }
+            Object::Tag(tag) => {
+                check_reference(
+                    &graph,
+                    *oid,
+                    What::Text("tag target"),
+                    tag.object,
+                    Some(tag.target_type),
+                    errors,
+                );
+                edges.push(graph.index.get(&tag.object).copied().unwrap_or(0));
+            }
+        }
+        graph.targets.extend_from_slice(&edges);
+        graph.offsets.push(offset_of(&graph)?);
+    }
+    Ok(graph)
+}
+
+/// Where the next node's children start.
+fn offset_of(graph: &Graph) -> Result<u32> {
+    u32::try_from(graph.targets.len())
+        .map_err(|_| anyhow!("the store holds more than 4 billion references"))
+}
+
+/// Refuses a store directory that holds anything an object store may not hold.
+fn check_store_layout(root: &Path, errors: &mut Vec<String>) -> Result<()> {
     for entry in fs::read_dir(root).with_context(|| format!("read {}", root.display()))? {
         let entry = entry?;
         let name = entry.file_name();
@@ -498,27 +608,50 @@ fn load_objects(repo: &Repo, errors: &mut Vec<String>) -> Result<BTreeMap<Oid, O
             }
         }
     }
+    Ok(())
+}
 
-    for oid in repo.objects().oids()? {
-        let (kind, payload) = match repo.objects().read_raw(oid) {
-            Ok(read) => read,
-            Err(error) => {
-                errors.push(format!("{oid} cannot be read: {error}"));
-                continue;
-            }
-        };
-        match Object::decode(kind, &payload) {
-            Ok(object) => match object.encode_payload() {
-                Ok(canonical) if canonical == payload => {
-                    objects.insert(oid, object);
-                }
-                Ok(_) => errors.push(format!("{oid} is not canonical")),
-                Err(error) => errors.push(format!("{oid} cannot be re-encoded: {error}")),
-            },
-            Err(error) => errors.push(format!("{oid} does not decode: {error}")),
+/// What a reference is, for the message a broken one prints.
+enum What<'a> {
+    TreeEntry(&'a [u8]),
+    Text(&'static str),
+}
+
+impl What<'_> {
+    fn describe(&self) -> String {
+        match self {
+            Self::TreeEntry(name) => format!("tree entry {name:?}"),
+            Self::Text(text) => text.to_string(),
         }
     }
-    Ok(objects)
+}
+
+/// Checks one reference an object makes, naming the tree entry when it is one.
+fn check_reference(
+    graph: &Graph,
+    owner: Oid,
+    what: What<'_>,
+    target: Oid,
+    expected: Option<ObjectType>,
+    errors: &mut Vec<String>,
+) {
+    match graph.kind_of(target) {
+        None => errors.push(format!(
+            "{} of {owner} points at missing object {target}",
+            what.describe()
+        )),
+        Some(kind) => {
+            if let Some(expected) = expected
+                && kind != expected
+            {
+                errors.push(format!(
+                    "{} of {owner} points at {target}, a {}, not a {expected:?}",
+                    what.describe(),
+                    kind.name()
+                ));
+            }
+        }
+    }
 }
 
 /// Checks that `target` exists and, when `expected` is given, has that kind.
@@ -526,14 +659,14 @@ fn load_objects(repo: &Repo, errors: &mut Vec<String>) -> Result<BTreeMap<Oid, O
 /// Returns true when the object exists. A ref that may name any object passes
 /// `None`; a branch ref passes `Some(ObjectType::Commit)`.
 fn check_target(
-    objects: &BTreeMap<Oid, Object>,
+    graph: &Graph,
     owner: Oid,
     what: &str,
     target: Oid,
     expected: Option<ObjectType>,
     errors: &mut Vec<String>,
 ) -> bool {
-    let Some(object) = objects.get(&target) else {
+    let Some(kind) = graph.kind_of(target) else {
         if owner == Oid::ZERO {
             errors.push(format!("{what} points at missing object {target}"));
         } else {
@@ -544,17 +677,17 @@ fn check_target(
         return false;
     };
     if let Some(expected) = expected
-        && object.kind() != expected
+        && kind != expected
     {
         if owner == Oid::ZERO {
             errors.push(format!(
                 "{what} points at {target}, a {}, not a {expected:?}",
-                object.kind().name()
+                kind.name()
             ));
         } else {
             errors.push(format!(
                 "{what} of {owner} points at {target}, a {}, not a {expected:?}",
-                object.kind().name()
+                kind.name()
             ));
         }
     }
