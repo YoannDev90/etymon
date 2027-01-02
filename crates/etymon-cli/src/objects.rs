@@ -441,6 +441,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     let mut seen: std::collections::HashSet<Oid> = std::collections::HashSet::new();
     let mut commits: std::collections::HashSet<Oid> = std::collections::HashSet::new();
     let mut parents: Vec<(Oid, Oid)> = Vec::new();
+    let mut replaced_of: std::collections::HashMap<Oid, Oid> = std::collections::HashMap::new();
     let mut queue: std::collections::VecDeque<Oid> = tips.into_iter().collect();
     let mut path = Vec::new();
     while let Some(oid) = queue.pop_front() {
@@ -458,10 +459,14 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
                 _ => None,
             });
         let mut found = Vec::new();
-        let mut trees = Vec::new();
-        changed_blobs(repo, parent, commit.tree, &mut path, &mut found, &mut trees)?;
-        for (path, blob) in found.into_iter().chain(trees) {
-            versions.entry(path).or_default().push(blob);
+        changed_blobs(repo, parent, commit.tree, &mut path, &mut found)?;
+        for (path, oid, replaced) in found {
+            versions.entry(path).or_default().push(oid);
+            // The version this one replaced is the best base a delta can have:
+            // the same file, one commit earlier. The window is the fallback.
+            if let Some(replaced) = replaced.filter(|replaced| *replaced != oid) {
+                replaced_of.entry(oid).or_insert(replaced);
+            }
         }
         // A commit is stored against its first parent when that parent is
         // stored whole: a base is never a delta.
@@ -507,9 +512,33 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
 
     let mut plan: std::collections::HashMap<Oid, Vec<Oid>> = std::collections::HashMap::new();
     let mut taken: std::collections::HashSet<Oid> = std::collections::HashSet::new();
-    let mut used: std::collections::HashSet<Oid> = std::collections::HashSet::new();
     let mut depth: std::collections::HashMap<Oid, usize> = std::collections::HashMap::new();
+    // Oldest version first, so the depth of a base is known before the object
+    // that leans on it: the chain is capped while it is built, not after.
+    for oids in versions.values() {
+        for oid in oids.iter().rev() {
+            let Some(replaced) = replaced_of.get(oid).copied() else {
+                continue;
+            };
+            let base = depth.get(&replaced).copied().unwrap_or(0);
+            if base < MAX_DEPTH && !plan.contains_key(oid) {
+                depth.insert(*oid, base + 1);
+                plan.insert(*oid, vec![replaced]);
+            }
+        }
+    }
+    for (commit, parent) in parents.iter().rev() {
+        let base = depth.get(parent).copied().unwrap_or(0);
+        if base < MAX_DEPTH {
+            depth.insert(*commit, base + 1);
+            plan.insert(*commit, vec![*parent]);
+        }
+    }
+    let mut used: std::collections::HashSet<Oid> = plan.values().flatten().copied().collect();
     for (index, (path, oid)) in ordered.iter().enumerate() {
+        if plan.contains_key(oid) || used.contains(oid) {
+            continue;
+        }
         let size = size_of(repo, *oid);
         if size < MIN_DELTA_BYTES as u64 || size > MAX_BASE_BYTES as u64 {
             continue;
@@ -589,8 +618,7 @@ fn changed_blobs(
     before: Option<Oid>,
     after: Oid,
     path: &mut Vec<u8>,
-    out: &mut Vec<(Vec<u8>, Oid)>,
-    trees: &mut Vec<(Vec<u8>, Oid)>,
+    out: &mut Vec<(Vec<u8>, Oid, Option<Oid>)>,
 ) -> Result<()> {
     if before == Some(after) {
         return Ok(());
@@ -619,14 +647,18 @@ fn changed_blobs(
         path.extend_from_slice(&entry.name);
         match entry.mode {
             etymon_core::tree::EntryMode::Tree => {
-                trees.push((path.clone(), entry.oid));
                 let sub = previous
                     .filter(|previous| previous.mode == etymon_core::tree::EntryMode::Tree)
                     .map(|previous| previous.oid);
-                changed_blobs(repo, sub, entry.oid, path, out, trees)?;
+                out.push((path.clone(), entry.oid, sub));
+                changed_blobs(repo, sub, entry.oid, path, out)?;
             }
             etymon_core::tree::EntryMode::Gitlink => {}
-            _ => out.push((path.clone(), entry.oid)),
+            _ => out.push((
+                path.clone(),
+                entry.oid,
+                previous.map(|previous| previous.oid),
+            )),
         }
         path.truncate(length);
     }
@@ -696,6 +728,9 @@ fn bundle_repo(
         std::collections::HashMap::new()
     };
     let order = plan_order(&objects, &plan);
+    // The chain a read will follow, counted as the rewrite writes: the order
+    // puts a base before the objects that lean on it.
+    let mut written_depth: std::collections::HashMap<Oid, usize> = std::collections::HashMap::new();
     let mut base: Option<(Oid, std::sync::Arc<etymon_odb::DeltaBase>)> = None;
     let mut batch = if dry_run {
         None
@@ -740,6 +775,16 @@ fn bundle_repo(
                             base = None;
                             continue;
                         }
+                        // A base that is not written yet, or one that is
+                        // already the deepest link, cannot carry this delta:
+                        // the reader refuses a chain longer than eight.
+                        match written_depth.get(base_oid).copied() {
+                            Some(depth) if depth < MAX_DEPTH => {}
+                            _ => {
+                                base = None;
+                                continue;
+                            }
+                        }
                         base = Some((
                             *base_oid,
                             std::sync::Arc::new(etymon_odb::DeltaBase::new(base_payload)),
@@ -766,7 +811,11 @@ fn bundle_repo(
                 }
                 deltas += 1;
                 delta_taken = true;
+                written_depth.insert(*oid, written_depth.get(&base_oid).copied().unwrap_or(0) + 1);
             }
+        }
+        if !delta_taken {
+            written_depth.insert(*oid, 0);
         }
         if !delta_taken && let Some(batch) = batch.as_mut() {
             repo.objects().bundle_put(batch, *oid, kind, &encoded)?;

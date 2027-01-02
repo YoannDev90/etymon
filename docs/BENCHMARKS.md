@@ -865,10 +865,11 @@ Each change below was measured alone, in this order, on `rust-lang/cargo`
 | a window over every object sorted by path | 304 MB | 30 s | 35 048 |
 | delta entries compressed like objects | 278 MB | 31 s | 35 303 |
 | trees and commits delta-ed too | 233 MB | 40 s | 87 744 |
-| chains up to seven links | **195 MB** | 89 s | 104 332 |
+| chains up to seven links | 195 MB | 89 s | 104 332 |
+| base = the version the object replaced | **173 MB** | 35 s | — |
 
 A Git pack of the same repository is 85 MB, so the remaining gap is a factor of
-2.3. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
+2.0. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
 of blobs, 94 MB of trees, 18 MB of commits and 0.1 MB of tags; Git deltas 114 435
 trees and 25 139 commits into almost nothing, and searches a window across every
 object, where this only pairs a file with itself or with a file of the same
@@ -888,6 +889,22 @@ What each row cost:
   seven. Depth three measured 211 MB and depth seven 195 MB, for 77 s and 89 s.
 - Reading costs a little more: `etymon diff HEAD~1 HEAD` on the result takes
   0.153 s against 0.132 s for the one-link store.
+
+- The best base is not a neighbour in a sorted order, it is the version the
+  object replaced. The walk already knows the parent tree, so every changed blob
+  and tree carries the object it supersedes, and that is its first candidate; the
+  window is only the fallback for what the history cannot pair. On `cargo` this
+  takes the store from 195 MB to 173 MB in 35 s, with the same depth budget.
+- Giving the window to an object that the history pass already made a base
+  closes cycles in the plan, so those objects are skipped and stay whole.
+
+Two orderings were measured and refused. Sorting the plan by the rank of the
+oldest commit that names each object, and letting a base only be an object of a
+strictly smaller rank, makes the graph acyclic by construction and the depth
+exact, but a window keyed to the last object of an extension or a directory
+finds far fewer good bases: 248 MB. Letting the depth-capped chain fall back to
+the oldest version of the path measured 216 MB, because a very old base encodes a
+large delta. The history pairing plus the path window is what wins.
 
 A compression level of 19 instead of 3 was measured and refused: 325 MB to
 308 MB for 519 s instead of 24 s.
