@@ -749,7 +749,19 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   versions that name each other as their base never come ready — two paths
   holding the same two blobs in the opposite order do that — so one object of the
   cycle is written whole and the rest of the cycle follows. On `rust-lang/cargo`
-  the store went from 157 758 523 to 119 393 739 bytes.
+  the store went from 157 758 523 to 119 728 364 bytes.
+- The plan reads a **logical size**, never a stored one (`ObjectDb::logical_size`).
+  Every form declares the length of the object it holds: a delta its `target_len`,
+  a chunk manifest its total, a compressed frame the length it wraps, a raw entry
+  *is* that length. Reading the stored length made a rewrite depend on the
+  encoding the last one chose — a delta weighs its delta — so `repack` had no
+  fixed point: 157.8, 158.9, 158.3 MB on the same store. Two rewrites in a row
+  now write the same bytes. A delta is usually stored compressed, so its declared
+  length is inside the frame: that one is peeled with a decoder this thread keeps
+  (`compression::decode_shared`), because creating a zstd context per object costs
+  more than the object. A second rewrite is slower than the first (38 s against
+  28 on `rust-lang/cargo`), not because of the plan but because every object has
+  to be read back through its chain.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

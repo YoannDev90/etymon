@@ -185,6 +185,14 @@ the same extension. Git searches a window of its path-sorted order for the same
 reason. The smallest delta wins, and a delta that is not smaller than the
 compressed object is dropped.
 
+The plan reads a **logical size**, never a stored length: every form declares the
+length of the object it holds in its head. A delta starts with `target_len`, a
+chunk manifest with its total, a compressed entry with the length of the object
+it wraps, and a raw entry is that length. The number therefore belongs to the
+object and the rewrite that plans on it is a function of content alone — planning
+on the stored length called a delta small and the same object whole large, so a
+second `repack` of one store chose other bases and wrote other bytes.
+
 Loose objects stay readable beside bundles and are read first. A repository that
 holds both is valid; `etymon repack --bundle` rewrites the loose files into
 bundles and removes the files it replaced. A bundle entry cannot be removed
