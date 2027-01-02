@@ -5769,6 +5769,50 @@ fn repack_bundle_writes_the_same_bytes_twice() {
     );
 }
 
+/// A path is not a type. A file that becomes a directory gives one path a blob
+/// in one commit and a tree in the next, so the versions of that path are not
+/// interchangeable: the reader refuses a delta whose base is another type, and
+/// a rewrite must not write one. Before this was checked the first rewrite
+/// stored the tree against the blob, passed its own index check, and the second
+/// rewrite failed reading its own store.
+#[test]
+fn repack_never_pairs_a_blob_with_a_tree() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    assert!(run(root, &["init"]).status.success());
+    fs::write(
+        root.join("x"),
+        b"a file that is about to become a directory\n".repeat(40),
+    )
+    .expect("write");
+    assert!(run(root, &["commit", "-m", "file"]).status.success());
+    fs::remove_file(root.join("x")).expect("remove");
+    fs::create_dir(root.join("x")).expect("mkdir");
+    fs::write(root.join("x/y.txt"), b"now a directory\n").expect("write");
+    assert!(run(root, &["commit", "-m", "directory"]).status.success());
+
+    for round in 0..2 {
+        let repack = run(root, &["repack", "--bundle"]);
+        assert!(
+            repack.status.success(),
+            "rewrite {round}: {}",
+            String::from_utf8_lossy(&repack.stderr)
+        );
+        assert!(
+            run(root, &["fsck"]).status.success(),
+            "rewrite {round} left a store fsck refuses"
+        );
+        // The blob the tree replaced and the file that lives in it now are both
+        // read back: `diff` decodes the payloads, `fsck` re-encodes them.
+        let diff = run(root, &["diff", "HEAD~1", "HEAD"]);
+        assert!(
+            diff.status.success(),
+            "rewrite {round} could not diff across the type change: {}",
+            String::from_utf8_lossy(&diff.stderr)
+        );
+    }
+}
+
 /// A rewrite is a function of content, so a second one over its own output
 /// writes the same bytes. The plan used to read the stored length, which calls
 /// a delta small and a whole object large, so a rewrite of a rewritten store

@@ -447,6 +447,10 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     let mut commits: std::collections::HashSet<Oid> = std::collections::HashSet::new();
     let mut parents: Vec<(Oid, Oid)> = Vec::new();
     let mut replaced_of: std::collections::HashMap<Oid, Oid> = std::collections::HashMap::new();
+    // The type of every object the trees name. A path is not a type: a file
+    // that becomes a directory gives one path a blob in one commit and a tree in
+    // the next, and a delta may only lean on an object of its own type.
+    let mut kinds: std::collections::HashMap<Oid, ObjectType> = std::collections::HashMap::new();
     let mut queue: std::collections::VecDeque<Oid> = tips.into_iter().collect();
     let mut path = Vec::new();
     while let Some(oid) = queue.pop_front() {
@@ -467,7 +471,11 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
         // The root tree itself is never an entry of a diff, but it changes with
         // every commit and is the best base for the next one.
         found.push((Vec::new(), commit.tree, parent));
-        changed_blobs(repo, parent, commit.tree, &mut path, &mut found)?;
+        kinds.insert(commit.tree, ObjectType::Tree);
+        if let Some(parent) = parent {
+            kinds.insert(parent, ObjectType::Tree);
+        }
+        changed_blobs(repo, parent, commit.tree, &mut path, &mut found, &mut kinds)?;
         for (path, oid, replaced) in found {
             versions.entry(path).or_default().push(oid);
             // The version this one replaced is the best base a delta can have:
@@ -482,6 +490,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
             commits.insert(oid);
             parents.push((oid, *parent));
         }
+        kinds.insert(oid, ObjectType::Commit);
         queue.extend(commit.parents.iter().copied());
     }
 
@@ -523,6 +532,9 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
             let Some(replaced) = replaced_of.get(oid).copied() else {
                 continue;
             };
+            if !same_kind(&kinds, *oid, replaced) {
+                continue;
+            }
             let base = depth.get(&replaced).copied().unwrap_or(0);
             if base < MAX_DEPTH && !plan.contains_key(oid) {
                 depth.insert(*oid, base + 1);
@@ -562,6 +574,9 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
             if depth.get(candidate).copied().unwrap_or(0) != 0 {
                 continue;
             }
+            if !same_kind(&kinds, *candidate, *oid) {
+                continue;
+            }
             let candidate_size = stored_of(*candidate);
             if candidate_size * 4 < size || size * 4 < candidate_size {
                 continue;
@@ -598,7 +613,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     // the power of two its size falls in. Only an object that is whole at this
     // point is indexed, and a candidate must still be whole when it is used, so
     // every delta written here is one link deep and the plan cannot cycle.
-    let mut index: std::collections::HashMap<(Vec<u8>, u32), Vec<Oid>> =
+    let mut index: std::collections::HashMap<(u8, Vec<u8>, u32), Vec<Oid>> =
         std::collections::HashMap::new();
     for (path, oid) in &ordered {
         if plan.contains_key(oid) {
@@ -608,8 +623,12 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
         if size < MIN_DELTA_BYTES as u64 || size > MAX_BASE_BYTES as u64 {
             continue;
         }
+        let kind = kinds
+            .get(oid)
+            .map(|kind| kind.as_byte())
+            .unwrap_or_default();
         let entries = index
-            .entry((extension_of(path).to_vec(), bucket_of(size)))
+            .entry((kind, extension_of(path).to_vec(), bucket_of(size)))
             .or_default();
         if entries.len() < BUCKET {
             entries.push(*oid);
@@ -624,10 +643,14 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
             continue;
         }
         let extension = extension_of(path).to_vec();
+        let kind = kinds
+            .get(oid)
+            .map(|kind| kind.as_byte())
+            .unwrap_or_default();
         let bucket = bucket_of(size);
         let mut candidates: Vec<Oid> = Vec::new();
         for around in [bucket.saturating_sub(1), bucket, bucket + 1] {
-            let Some(entries) = index.get(&(extension.clone(), around)) else {
+            let Some(entries) = index.get(&(kind, extension.clone(), around)) else {
                 continue;
             };
             for candidate in entries {
@@ -669,6 +692,16 @@ fn size_of(repo: &Repo, oid: Oid) -> u64 {
     repo.objects().logical_size(oid).unwrap_or(0)
 }
 
+/// Whether one object may carry a delta for another.
+///
+/// A delta rebuilds an object from one of the same type, and the reader refuses
+/// any other pair. A path is not a type: a file that becomes a directory leaves
+/// one path with a blob in a commit and a tree in the next, so the plan must ask
+/// rather than assume that the versions of a path agree.
+fn same_kind(kinds: &std::collections::HashMap<Oid, ObjectType>, oid: Oid, candidate: Oid) -> bool {
+    kinds.get(&oid) == kinds.get(&candidate)
+}
+
 /// The extension of a path, without its dot.
 /// The power of two a size falls in, so two sizes in neighbouring buckets are
 /// within a factor of four of each other.
@@ -693,6 +726,7 @@ fn changed_blobs(
     after: Oid,
     path: &mut Vec<u8>,
     out: &mut Vec<(Vec<u8>, Oid, Option<Oid>)>,
+    kinds: &mut std::collections::HashMap<Oid, ObjectType>,
 ) -> Result<()> {
     if before == Some(after) {
         return Ok(());
@@ -719,20 +753,35 @@ fn changed_blobs(
         }
         let length = path.len();
         path.extend_from_slice(&entry.name);
+        // Both sides are typed from their own mode: the object this entry names
+        // now, and the one it replaced if the path changed type underneath it.
+        let kind_of = |mode: etymon_core::tree::EntryMode| match mode {
+            etymon_core::tree::EntryMode::Tree => ObjectType::Tree,
+            _ => ObjectType::Blob,
+        };
+        if let Some(previous) = previous {
+            kinds
+                .entry(previous.oid)
+                .or_insert_with(|| kind_of(previous.mode));
+        }
         match entry.mode {
             etymon_core::tree::EntryMode::Tree => {
                 let sub = previous
                     .filter(|previous| previous.mode == etymon_core::tree::EntryMode::Tree)
                     .map(|previous| previous.oid);
                 out.push((path.clone(), entry.oid, sub));
-                changed_blobs(repo, sub, entry.oid, path, out)?;
+                kinds.insert(entry.oid, ObjectType::Tree);
+                changed_blobs(repo, sub, entry.oid, path, out, kinds)?;
             }
             etymon_core::tree::EntryMode::Gitlink => {}
-            _ => out.push((
-                path.clone(),
-                entry.oid,
-                previous.map(|previous| previous.oid),
-            )),
+            _ => {
+                kinds.insert(entry.oid, ObjectType::Blob);
+                out.push((
+                    path.clone(),
+                    entry.oid,
+                    previous.map(|previous| previous.oid),
+                ));
+            }
         }
         path.truncate(length);
     }
@@ -931,7 +980,14 @@ fn bundle_repo(
                 for base_oid in candidates {
                     if base.as_ref().is_none_or(|(oid, _)| oid != base_oid) {
                         let (base_kind, base_payload) = repo.objects().read_raw(*base_oid)?;
-                        debug_assert_eq!(base_kind, kind);
+                        // A delta rebuilds one type from another of the same
+                        // type: the reader refuses a mismatch, so a plan that
+                        // paired across kinds has to be walked past rather than
+                        // written.
+                        if base_kind != kind {
+                            base = None;
+                            continue;
+                        }
                         // A blob stored as a chunk manifest can only be
                         // assembled at the top of a read, so it cannot be a
                         // base: the reader would ask for it one link down and
@@ -1192,7 +1248,8 @@ fn directory_bytes(path: &Path) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_DEPTH, histories_in_order, one_path_per_blob, settle_plan};
+    use super::{MAX_DEPTH, histories_in_order, one_path_per_blob, same_kind, settle_plan};
+    use etymon_core::ObjectType;
     use etymon_core::oid::Oid;
 
     fn oid(byte: u8) -> Oid {
@@ -1203,6 +1260,22 @@ mod tests {
 
     /// A blob named twice keeps the smallest name, whatever order the walk
     /// happened to insert the paths in.
+    #[test]
+    fn a_base_is_never_another_type() {
+        let mut kinds = std::collections::HashMap::new();
+        kinds.insert(oid(1), ObjectType::Blob);
+        kinds.insert(oid(2), ObjectType::Tree);
+        assert!(same_kind(&kinds, oid(1), oid(1)));
+        assert!(
+            !same_kind(&kinds, oid(1), oid(2)),
+            "a blob must not lean on a tree"
+        );
+        assert!(
+            !same_kind(&kinds, oid(2), oid(1)),
+            "a tree must not lean on a blob"
+        );
+    }
+
     #[test]
     fn one_path_per_blob_keeps_the_smallest_path() {
         let shared = oid(1);
