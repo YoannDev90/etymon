@@ -806,6 +806,34 @@ fn a_damaged_index_checksum_is_reported_by_verify_bundles() {
 }
 
 #[test]
+fn opening_an_index_keeps_its_verdict_beside_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let mut batch = db.bundle_batch(1 << 20).expect("batch");
+    let blob = Object::Blob(b"walk me once\n".to_vec());
+    let oid = db
+        .write_bundle(
+            &mut batch,
+            blob.kind(),
+            &blob.encode_payload().expect("payload"),
+        )
+        .expect("write");
+    db.finish_bundle(batch).expect("finish");
+
+    let reopened = ObjectDb::open(dir.path().join("objects"));
+    assert_eq!(reopened.read(oid).expect("read"), blob);
+    let verdict = std::fs::read_dir(dir.path().join("objects/bundles"))
+        .expect("bundles")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("ok"));
+    assert!(
+        verdict.is_some(),
+        "an opened index leaves its verdict so the next command does not walk it"
+    );
+}
+
+#[test]
 fn an_index_out_of_order_is_refused_at_open() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = db(&dir);
@@ -835,6 +863,9 @@ fn an_index_out_of_order_is_refused_at_open() {
         bytes.swap(first + offset, second + offset);
     }
     std::fs::write(&index, &bytes).expect("reorder index");
+    // The verdict of the walk is a cache keyed by the file's identity; this
+    // test is about the walk, so it starts without one.
+    let _ = std::fs::remove_file(index.with_extension("idx.ok"));
 
     let reopened = ObjectDb::open(dir.path().join("objects"));
     let error = reopened

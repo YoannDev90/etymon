@@ -98,7 +98,8 @@ impl BundleIndex {
     /// Maps an index file and checks everything a lookup relies on.
     pub fn open(path: &Path) -> Result<Self, Error> {
         let file = File::open(path)?;
-        let len = file.metadata()?.len() as usize;
+        let metadata = file.metadata()?;
+        let len = metadata.len() as usize;
         if len < 16 + OID_LEN {
             return Err(Error::BundleFormat {
                 message: format!("{path:?} is too short to hold an index"),
@@ -131,18 +132,25 @@ impl BundleIndex {
                 ),
             });
         }
-        let mut previous: Option<Oid> = None;
-        for chunk in bytes[16..16 + count * ENTRY_LEN].as_chunks::<ENTRY_LEN>().0 {
-            let oid = Oid::from_bytes(chunk[..OID_LEN].try_into().expect("32 bytes"));
-            if previous.is_some_and(|previous| oid <= previous) {
-                return Err(Error::BundleFormat {
-                    message: format!("{path:?} is not sorted by object id at {oid}"),
-                });
+        // Walking every entry is what makes the search sound, and it is also the
+        // last millisecond a command pays before it starts. The verdict is kept
+        // beside the index under the two numbers that identify the file, and a
+        // cache that is missing, stale or unreadable costs one walk.
+        if !verdict_matches(path, &metadata) {
+            let mut previous: Option<Oid> = None;
+            for chunk in bytes[16..16 + count * ENTRY_LEN].as_chunks::<ENTRY_LEN>().0 {
+                let oid = Oid::from_bytes(chunk[..OID_LEN].try_into().expect("32 bytes"));
+                if previous.is_some_and(|previous| oid <= previous) {
+                    return Err(Error::BundleFormat {
+                        message: format!("{path:?} is not sorted by object id at {oid}"),
+                    });
+                }
+                previous = Some(oid);
+                ObjectType::from_byte(chunk[44]).map_err(|_| Error::BundleFormat {
+                    message: format!("{path:?} names an unknown object type {}", chunk[44]),
+                })?;
             }
-            previous = Some(oid);
-            ObjectType::from_byte(chunk[44]).map_err(|_| Error::BundleFormat {
-                message: format!("{path:?} names an unknown object type {}", chunk[44]),
-            })?;
+            write_verdict(path, &metadata);
         }
         Ok(Self {
             data: path.with_extension("bundle"),
@@ -305,4 +313,50 @@ impl BundleWriter {
         crate::atomic_write_relaxed(&index_path, &index)?;
         Ok((self.offset, id))
     }
+}
+
+/// A validated index remembers the two numbers that identify it.
+const VERDICT_MAGIC: &[u8; 8] = b"ETYVRFYD";
+const VERDICT_LEN: usize = 8 + 4 + 8 + 8 + 4;
+
+fn verdict_path(path: &Path) -> PathBuf {
+    path.with_extension("idx.ok")
+}
+
+fn stamp_of(metadata: &fs::Metadata) -> (u64, i64, u32) {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    match modified {
+        Some(duration) => (metadata.len(), duration.as_secs() as i64, duration.subsec_nanos()),
+        None => (metadata.len(), -1, 0),
+    }
+}
+
+/// True when the index file is the one this verdict was written for.
+fn verdict_matches(path: &Path, metadata: &fs::Metadata) -> bool {
+    let Ok(bytes) = fs::read(verdict_path(path)) else {
+        return false;
+    };
+    if bytes.len() != VERDICT_LEN || &bytes[..8] != VERDICT_MAGIC {
+        return false;
+    }
+    let version = u32::from_le_bytes(bytes[8..12].try_into().expect("4 bytes"));
+    let len = u64::from_le_bytes(bytes[12..20].try_into().expect("8 bytes"));
+    let secs = i64::from_le_bytes(bytes[20..28].try_into().expect("8 bytes"));
+    let nanos = u32::from_le_bytes(bytes[28..32].try_into().expect("4 bytes"));
+    version == VERSION && (len, secs, nanos) == stamp_of(metadata)
+}
+
+fn write_verdict(path: &Path, metadata: &fs::Metadata) {
+    let (len, secs, nanos) = stamp_of(metadata);
+    let mut bytes = Vec::with_capacity(VERDICT_LEN);
+    bytes.extend_from_slice(VERDICT_MAGIC);
+    bytes.extend_from_slice(&VERSION.to_le_bytes());
+    bytes.extend_from_slice(&len.to_le_bytes());
+    bytes.extend_from_slice(&secs.to_le_bytes());
+    bytes.extend_from_slice(&nanos.to_le_bytes());
+    // A cache: a store we may not write to simply keeps walking its index.
+    let _ = crate::atomic_write_relaxed(&verdict_path(path), &bytes);
 }
