@@ -1121,6 +1121,18 @@ Deferring the checksum is safe because every object is re-hashed after decoding,
 so a wrong entry is an error and never a silent corruption — the test that
 damaged an index now asserts exactly that, and `verify_bundles` reports the sum.
 
+### The stamps a status keeps
+
+The same duel showed the other half: `.etymon/index` was written by the daemon
+alone, so a `status` that never reached one re-hashed the whole worktree each
+time. The client now keeps its own stamps when no daemon answers, without a
+watcher marker. On `rust-lang/cargo` a second `status` reads 0 files and lists 0
+directories, against 3 110 and 1 652 before — but it still takes 84.7 ms against
+86.9, because the walk itself is 73 ms for 4 762 `lstat` calls. `find -type f`
+does the same stats in 37 ms including process start, so the 73 ms is ours: path
+allocation and a `BTreeMap` lookup per name, not the filesystem. That is the next
+measurement.
+
 ### An earlier version of this table was wrong
 
 The first run of this comparison was taken on `rust-lang/cargo` before the import

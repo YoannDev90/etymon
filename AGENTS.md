@@ -557,11 +557,13 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   1 and `Request::Advance` moves it forward, dropping both tables; `etymon raft
   epoch [--advance N]` is the client side and needs an `admin` principal. An
   election advances the epoch through the same request; no CLI starts one.
-- The daemon owns `.etymon/index`: clients send stamps with `Record`, and only the
-  daemon writes the file, because only it can attest the watcher marker the stamps
-  were taken under. Because of that, a commit starts a daemon when it finds none
-  (`remote::ensure`), so the index exists by default; `ETYMON_NO_DAEMON` opts out and
-  then nothing writes the index, and commits scan. `ETYMON_DAEMON_IDLE` is how many
+- `.etymon/index` is written by the daemon when one answers (`Record`, because only
+  it can attest the watcher marker the stamps were taken under) and by the client
+  itself when none does (`remote::remember`): those stamps travel without a watcher,
+  so the next scan trusts them from the filesystem numbers alone. Before that a
+  `status` with no daemon re-hashed the whole worktree every time. A commit still
+  starts a daemon when it finds none (`remote::ensure`), so the watcher path is the
+  default; `ETYMON_NO_DAEMON` opts out and the client keeps its own stamps. `ETYMON_DAEMON_IDLE` is how many
   seconds of silence the daemon allows itself before it leaves (600 by default, 0 to
   stay). `etymon daemon --stop` asks it to leave now.
 - `etymon-hooks` runs repository hooks like Git's: `pre-commit`, `commit-msg`,
@@ -715,8 +717,11 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   work. Deferring the sum is safe because every object is re-hashed after it is
   decoded, so a wrong entry is an error, never silence. `Bundles::merged` is
   gone: the identifiers are uniform, so each index is searched, and one search is
-  a dozen comparisons in a mapping. `docs/BENCHMARKS.md` has the before and
-  after.
+  a dozen comparisons in a mapping. The verdict of the walk is kept in
+  `.etymon/bundle-verdicts/<id>.idx.ok`, keyed by the index's length and
+  modification time, so only the first open pays for it; it stays out of
+  `objects/`, which `fsck` holds to the pairs it knows. `docs/BENCHMARKS.md` has
+  the before and after.
 - `fsck` lists objects through `ObjectDb::oids` instead of walking fanout
   directories, so a repacked store is checked like any other.
 - `etymon git export` walks with its own stack: the recursive version overflowed
