@@ -867,7 +867,8 @@ Each change below was measured alone, in this order, on `rust-lang/cargo`
 | trees and commits delta-ed too | 233 MB | 40 s | 87 744 |
 | chains up to seven links | 195 MB | 89 s | 104 332 |
 | base = the version the object replaced | 173 MB | 35 s | — |
-| the root tree and every commit against its parent | **159 MB** | 36 s | 141 901 |
+| the root tree and every commit against its parent | 159 MB | 36 s | 141 901 |
+| stored-size comparison, every whole object as a candidate | **157.8 MB** | 36 s | 141 900 |
 
 A Git pack of the same repository is 85 MB, so the remaining gap is a factor of
 1.9. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
@@ -902,11 +903,38 @@ What each row cost:
   left every one of them whole. Naming it against the parent tree takes the
   whole trees from 32 MB to 16 MB. A commit used to be planned only when its
   parent was not, which left half of them whole; the depth cap now decides.
-- Where the 159 MB sits, measured by kind: 95 MB of whole blobs from 15 259
-  objects, 16 MB of whole trees, 12 MB of whole commits, and 25 MB of delta
-  payload (16 MB blobs, 7 MB trees, 1 MB commits). Git's 85 MB is mostly won in
-  the 95 MB: those blobs have no base at all, and Git pairs them with similar
+- Where the 157.8 MB sits, measured by kind: 93 MB of whole blobs from 14 277
+  objects, 16 MB of whole trees, 6 MB of whole commits, and 29 MB of delta
+  payload (22 MB blobs, 7 MB trees, 9 MB commits). Git's 85 MB is mostly won in
+  the 93 MB: those blobs have no base at all, and Git pairs them with similar
   files of any name.
+- Comparing the two stored forms, and not the two payloads, is worth 1 MB. A
+  delta is mostly literal runs of the new object, so it compresses about as well
+  as the object does; comparing raw lengths refuses deltas that are smaller on
+  disk. Both sides are compressed once in the plan and the winner is compressed
+  again by the writer.
+- Standing a store-wide index of whole objects in front of the path window is
+  worth nothing measurable on its own (158.7 MB to 158.7 MB): it only fires for
+  the 1 742 objects the path window cannot reach, and most of those have no near
+  twin anywhere in the store.
+
+Where the plan itself loses is now measured too: counting the deltas the writer
+throws away shows 16 637 refused because the chosen base had not been written
+yet, and 13 158 because it was already the deepest link, so 43 867 of the
+195 545 planned objects were written whole. The cause is that the depth a pass
+assigns is local — a base another pass finds later can land at the same depth as
+the object leaning on it — so the plan is not a topological order and the writer,
+which picks its own base among the candidates, can be asked for one too late.
+
+Two repairs were built and both measured worse, so neither is in the tree. Giving
+every object a level one above its bases, computed to a fixpoint, cuts the plan's
+cycles but drops every object past the cap in one round, which leaves the rest of
+each chain unplanned: 440 MB. Visiting the plan in topological order and cutting a
+chain locally where it passes the cap is much better but still 225 MB, because
+the objects that close a cycle are the big ones — a `Cargo.lock` version left
+whole costs its full compressed size. The lever is real, but it needs a plan
+that is acyclic from the start: a window candidate must never be an object that is
+itself planned, which is what closes the cycles today.
 
 Two orderings were measured and refused. Sorting the plan by the rank of the
 oldest commit that names each object, and letting a base only be an object of a

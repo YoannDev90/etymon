@@ -416,6 +416,11 @@ const WINDOW: usize = 48;
 /// How many bases one object is tried against.
 const CANDIDATES: usize = 4;
 
+/// How many objects one bucket of the global index keeps. The bucket is a power
+/// of two wide, so its neighbours are already within the factor of four the
+/// encoder pays for; a few entries per bucket is enough to find them.
+const BUCKET: usize = 8;
+
 /// How many links a delta chain may have. The reader refuses more than eight.
 const MAX_DEPTH: usize = 7;
 
@@ -518,7 +523,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     // that leans on it: the chain is capped while it is built, not after.
     // Sorted by path, so the plan is a function of the objects and not of the
     // order a hash map happened to iterate in.
-    let mut histories: Vec<&Vec<Oid>> = versions.iter().map(|(_, oids)| oids).collect();
+    let mut histories: Vec<&Vec<Oid>> = versions.values().collect();
     histories.sort_by(|a, b| a.first().cmp(&b.first()));
     for oids in histories {
         for oid in oids.iter().rev() {
@@ -590,6 +595,64 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
             plan.insert(*oid, candidates);
         }
     }
+
+    // What neither the history nor the path window could pair — a file added
+    // once, with no earlier version and no neighbour in the sorted order — is
+    // searched for in an index over the whole store, keyed by extension and by
+    // the power of two its size falls in. Only an object that is whole at this
+    // point is indexed, and a candidate must still be whole when it is used, so
+    // every delta written here is one link deep and the plan cannot cycle.
+    let mut index: std::collections::HashMap<(Vec<u8>, u32), Vec<Oid>> =
+        std::collections::HashMap::new();
+    for (path, oid) in &ordered {
+        if plan.contains_key(oid) {
+            continue;
+        }
+        let size = size_of(repo, *oid);
+        if size < MIN_DELTA_BYTES as u64 || size > MAX_BASE_BYTES as u64 {
+            continue;
+        }
+        let entries = index
+            .entry((extension_of(path).to_vec(), bucket_of(size)))
+            .or_default();
+        if entries.len() < BUCKET {
+            entries.push(*oid);
+        }
+    }
+    for (path, oid) in &ordered {
+        if plan.contains_key(oid) {
+            continue;
+        }
+        let size = size_of(repo, *oid);
+        if size < MIN_DELTA_BYTES as u64 || size > MAX_BASE_BYTES as u64 {
+            continue;
+        }
+        let extension = extension_of(path).to_vec();
+        let bucket = bucket_of(size);
+        let mut candidates: Vec<Oid> = Vec::new();
+        for around in [bucket.saturating_sub(1), bucket, bucket + 1] {
+            let Some(entries) = index.get(&(extension.clone(), around)) else {
+                continue;
+            };
+            for candidate in entries {
+                if candidate == oid || candidates.contains(candidate) {
+                    continue;
+                }
+                if candidates.len() == CANDIDATES {
+                    break;
+                }
+                candidates.push(*candidate);
+            }
+            if candidates.len() == CANDIDATES {
+                break;
+            }
+        }
+        candidates.retain(|candidate| depth.get(candidate).copied().unwrap_or(0) == 0);
+        if !candidates.is_empty() {
+            depth.insert(*oid, 1);
+            plan.insert(*oid, candidates);
+        }
+    }
     // Oldest first: a commit's depth is only known once its parent's is.
     for (commit, parent) in parents.into_iter().rev() {
         if depth.get(&parent).copied().unwrap_or(0) < MAX_DEPTH {
@@ -607,6 +670,12 @@ fn size_of(repo: &Repo, oid: Oid) -> u64 {
 }
 
 /// The extension of a path, without its dot.
+/// The power of two a size falls in, so two sizes in neighbouring buckets are
+/// within a factor of four of each other.
+fn bucket_of(size: u64) -> u32 {
+    63 - size.leading_zeros()
+}
+
 fn extension_of(path: &[u8]) -> &[u8] {
     match path.iter().rposition(|byte| *byte == b'.') {
         Some(dot) if dot + 1 < path.len() => &path[dot + 1..],
@@ -807,8 +876,17 @@ fn bundle_repo(
                 }
                 best
             };
+            // Both sides are compared as they are stored: a delta is mostly
+            // literal runs of the new object, so it compresses like the object
+            // and a raw comparison refuses every delta that is not already
+            // small. The winner is compressed once here and again by the writer.
+            let stored = best
+                .as_ref()
+                .map(|(_, candidate)| repo.objects().encode_for_bundle(kind, candidate))
+                .transpose()?
+                .map(|(_, stored)| stored.len());
             if let Some((base_oid, candidate)) = best
-                && candidate.len() < encoded.len()
+                && stored.is_some_and(|stored| stored < encoded.len())
             {
                 if let Some(batch) = batch.as_mut() {
                     repo.objects()
