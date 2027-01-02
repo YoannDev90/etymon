@@ -26,8 +26,45 @@ use crate::{IGNORE_FILE, LEGACY_IGNORE_FILE};
 #[derive(Clone, Debug, Default)]
 pub struct Ignore {
     root: Option<PathBuf>,
-    root_files: Vec<IgnoreFile>,
-    cache: Arc<Mutex<HashMap<Vec<u8>, IgnoreFile>>>,
+    root_files: Vec<Arc<IgnoreFile>>,
+    cache: Arc<Mutex<HashMap<Vec<u8>, Arc<IgnoreFile>>>>,
+}
+
+/// The ignore files that apply to one directory and everything below it.
+///
+/// A walk asks for a path at a time, and rebuilding this list per path meant a
+/// lock, a hash lookup and a clone of every ancestor's patterns for every entry.
+/// One layer per directory, entered once when the walk descends, is the same
+/// answer with the work done once per directory instead of once per entry.
+#[derive(Clone, Debug, Default)]
+pub struct Layer {
+    files: Vec<Arc<IgnoreFile>>,
+}
+
+impl Layer {
+    /// Returns true when `path` is ignored, by any file that reaches it.
+    #[must_use]
+    pub fn matches(&self, path: &[u8], is_dir: bool) -> bool {
+        let mut ignored = false;
+        for file in &self.files {
+            file.apply(path, is_dir, &mut ignored);
+        }
+        ignored
+    }
+
+    /// The layer of a directory, given the layer of its parent.
+    ///
+    /// Only called when the directory is known to hold an ignore file: asking for
+    /// one that is not there costs three failed opens, and a walk visits every
+    /// directory there is.
+    #[must_use]
+    pub fn with_dir(&self, ignore: &Ignore, dir: &[u8]) -> Self {
+        let mut files = self.files.clone();
+        if let Some(root) = &ignore.root {
+            files.push(ignore.load_dir(root, dir));
+        }
+        Self { files }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -56,7 +93,7 @@ impl Ignore {
     pub fn parse_at(base: &[u8], text: &str) -> Self {
         Self {
             root: None,
-            root_files: vec![IgnoreFile::parse(base, text)],
+            root_files: vec![Arc::new(IgnoreFile::parse(base, text))],
             cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -73,16 +110,16 @@ impl Ignore {
             && let Some(path) = global_excludes_file(git_dir.as_deref())
             && let Some(file) = read_ignore_file(&path, b"")?
         {
-            root_files.push(file);
+            root_files.push(Arc::new(file));
         }
         if let Some(git_dir) = &git_dir
             && let Some(file) = read_ignore_file(&git_dir.join("info").join("exclude"), b"")?
         {
-            root_files.push(file);
+            root_files.push(Arc::new(file));
         }
         if let Some(file) = read_first(root, b"", &[IGNORE_FILE, LEGACY_IGNORE_FILE, ".gitignore"])?
         {
-            root_files.push(file);
+            root_files.push(Arc::new(file));
         }
         Ok(Self {
             root: Some(root.to_path_buf()),
@@ -108,20 +145,43 @@ impl Ignore {
         let Some(root) = &self.root else {
             return ignored;
         };
-        let parts: Vec<&[u8]> = path
+        let mut parts = path
             .split(|&byte| byte == b'/')
             .filter(|part| !part.is_empty())
-            .collect();
+            .peekable();
         let mut base = Vec::new();
-        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                break;
+            }
             if !base.is_empty() {
                 base.push(b'/');
             }
             base.extend_from_slice(part);
-            let file = self.load_dir(root, &base);
-            file.apply(path, is_dir, &mut ignored);
+            self.load_dir(root, &base).apply(path, is_dir, &mut ignored);
         }
         ignored
+    }
+
+    /// The layer that applies to `dir`: the root files and every ancestor's.
+    #[must_use]
+    pub fn layer(&self, dir: &[u8]) -> Layer {
+        let mut files = self.root_files.clone();
+        let Some(root) = &self.root else {
+            return Layer { files };
+        };
+        let mut base = Vec::new();
+        for part in dir
+            .split(|&byte| byte == b'/')
+            .filter(|part| !part.is_empty())
+        {
+            if !base.is_empty() {
+                base.push(b'/');
+            }
+            base.extend_from_slice(part);
+            files.push(self.load_dir(root, &base));
+        }
+        Layer { files }
     }
 
     /// Returns true when `path` or one of its parent directories is ignored.
@@ -148,22 +208,24 @@ impl Ignore {
         false
     }
 
-    fn load_dir(&self, root: &Path, base: &[u8]) -> IgnoreFile {
+    fn load_dir(&self, root: &Path, base: &[u8]) -> Arc<IgnoreFile> {
         let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(file) = cache.get(base) {
-            return file.clone();
+            return Arc::clone(file);
         }
-        let file = read_first(root, base, &[IGNORE_FILE, LEGACY_IGNORE_FILE, ".gitignore"])
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| IgnoreFile {
-                base: base.to_vec(),
-                patterns: Vec::new(),
-            });
-        cache.insert(base.to_vec(), file.clone());
+        let file = Arc::new(
+            read_first(root, base, &[IGNORE_FILE, LEGACY_IGNORE_FILE, ".gitignore"])
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| IgnoreFile {
+                    base: base.to_vec(),
+                    patterns: Vec::new(),
+                }),
+        );
+        cache.insert(base.to_vec(), Arc::clone(&file));
         file
     }
 }
@@ -371,29 +433,50 @@ fn path_for(root: &Path, base: &[u8]) -> PathBuf {
 
 impl Pattern {
     fn matches(&self, path: &[u8]) -> bool {
-        let path: Vec<&[u8]> = path
-            .split(|&byte| byte == b'/')
-            .filter(|part| !part.is_empty())
-            .collect();
         if self.anchored {
-            match_parts(&self.parts, &path)
-        } else {
-            (0..=path.len()).any(|start| match_parts(&self.parts, &path[start..]))
+            return match_parts(&self.parts, path);
+        }
+        // A pattern without a slash matches at any depth, so every component
+        // start is a candidate. The path is walked in place: splitting it into a
+        // `Vec` allocated once per pattern per file.
+        let mut start = 0;
+        loop {
+            if match_parts(&self.parts, &path[start..]) {
+                return true;
+            }
+            match path[start..].iter().position(|&byte| byte == b'/') {
+                Some(at) => start += at + 1,
+                None => return false,
+            }
         }
     }
 }
 
-fn match_parts(pattern: &[Vec<u8>], path: &[&[u8]]) -> bool {
+/// Matches `pattern` against a path whose components are separated by `/`.
+fn match_parts(pattern: &[Vec<u8>], path: &[u8]) -> bool {
     let Some((first, rest)) = pattern.split_first() else {
         return path.is_empty();
     };
     if first == b"**" {
-        return match_parts(rest, path) || (!path.is_empty() && match_parts(pattern, &path[1..]));
+        return match_parts(rest, path)
+            || (!path.is_empty() && match_parts(pattern, after_component(path)));
     }
-    let Some((part, tail)) = path.split_first() else {
+    if path.is_empty() {
         return false;
-    };
-    glob(first, part) && match_parts(rest, tail)
+    }
+    let (component, tail) = split_component(path);
+    glob(first, component) && match_parts(rest, tail)
+}
+
+fn split_component(path: &[u8]) -> (&[u8], &[u8]) {
+    match path.iter().position(|&byte| byte == b'/') {
+        Some(at) => (&path[..at], &path[at + 1..]),
+        None => (path, &[]),
+    }
+}
+
+fn after_component(path: &[u8]) -> &[u8] {
+    split_component(path).1
 }
 
 fn glob(pattern: &[u8], text: &[u8]) -> bool {
@@ -531,6 +614,43 @@ mod tests {
         assert!(!ignore.ignores_path(b"file12.txt"));
         assert!(ignore.ignores_path(b"a.rs"));
         assert!(!ignore.ignores_path(b"d.rs"));
+    }
+
+    #[test]
+    fn a_layer_answers_what_the_path_answers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), "*.log\n").expect("write");
+        fs::create_dir(root.join("src")).expect("mkdir");
+        fs::write(root.join("src/.gitignore"), "!app.log\nbuild/\n").expect("write");
+        fs::create_dir(root.join("src/build")).expect("mkdir");
+
+        let ignore = Ignore::load(root).expect("load");
+        // A walk builds the layer once per directory; it has to give the same
+        // answer as asking with the whole path, for every path below it.
+        let root_layer = ignore.layer(b"");
+        let src_layer = root_layer.with_dir(&ignore, b"src");
+        for (layer, path, is_dir) in [
+            (&root_layer, b"app.log".as_slice(), false),
+            (&src_layer, b"src/app.log", false),
+            (&src_layer, b"src/build/x", true),
+            (&src_layer, b"src/other.log", false),
+            (&src_layer, b"src/main.rs", false),
+        ] {
+            assert_eq!(
+                layer.matches(path, is_dir),
+                ignore.matches(path, is_dir),
+                "{path:?}"
+            );
+        }
+        assert!(
+            !src_layer.matches(b"src/app.log", false),
+            "the nested negation re-includes it"
+        );
+        assert!(
+            root_layer.matches(b"src/app.log", false),
+            "the root ignores it"
+        );
     }
 
     #[test]

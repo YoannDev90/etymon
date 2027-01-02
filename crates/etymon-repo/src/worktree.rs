@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -16,10 +17,10 @@ use etymon_core::tree::{EntryMode, Tree};
 use etymon_odb::{Error as OdbError, ObjectDb};
 use etymon_storage::{CloneKind, CloneMode};
 
-use crate::Error;
-use crate::ignore::Ignore;
+use crate::ignore::{Ignore, Layer};
 use crate::index::{DirStamp, Index};
 use crate::tree_builder::{Change, PathChanges};
+use crate::{Error, IGNORE_FILE, LEGACY_IGNORE_FILE};
 
 /// Name of the file that marks a directory as a workspace.
 pub const MARKER: &str = ".etymon-workspace";
@@ -230,7 +231,15 @@ fn diff_files(
         Some(tree) => flatten(tree, store)?,
         None => Files::new(),
     };
+    Ok(diff_against(work, &base_files))
+}
 
+/// The changes between a scanned worktree and an already flattened base.
+///
+/// Flattening a tree walks and decodes every tree object; a caller that has the
+/// base for another reason should hand it over rather than pay for it again.
+#[must_use]
+pub fn diff_against(work: &Files, base_files: &Files) -> PathChanges {
     let mut changes = PathChanges::new();
     for (path, (oid, mode)) in work {
         match base_files.get(path) {
@@ -251,7 +260,7 @@ fn diff_files(
             changes.insert(path.clone(), Change::Delete);
         }
     }
-    Ok(changes)
+    changes
 }
 
 /// Hashes every file under `root` into the object store.
@@ -306,86 +315,147 @@ pub fn scan_files_reusing_with(
     ignore: &Ignore,
 ) -> Result<Scan, Error> {
     let mut scan = Scan::default();
-    let limit = etymon_odb::object_limit()?;
-    walk(root, &[], store, known, &mut scan, limit, ignore)?;
+    let walker = Walker {
+        store,
+        known,
+        limit: etymon_odb::object_limit()?,
+        ignore,
+    };
+    walker.walk(root, &[], None, &mut scan, &ignore.layer(b""))?;
     Ok(scan)
 }
 
-fn walk(
-    dir: &Path,
-    relative: &[u8],
-    store: &dyn ObjectStore,
-    known: &Index,
-    scan: &mut Scan,
+/// What a walk needs and does not change as it descends.
+struct Walker<'a> {
+    store: &'a dyn ObjectStore,
+    known: &'a Index,
     limit: u64,
-    ignore: &Ignore,
-) -> Result<(), Error> {
-    let metadata = fs::symlink_metadata(dir)?;
-    let stamp = DirStamp::from_metadata(&metadata);
-    let names = match known.dirs().get(relative) {
-        Some(known_stamp) if *known_stamp == stamp => cached_names(known, relative),
-        _ => {
-            scan.listed += 1;
-            listed_names(dir)?
-        }
-    };
-    scan.index.insert_dir(relative.to_vec(), stamp);
+    ignore: &'a Ignore,
+}
 
-    for name in names {
-        if name == b".etymon" {
-            continue;
-        }
-        // The Git database is metadata, as `.etymon` is: Git never tracks it either.
-        if name == b".git" {
-            continue;
-        }
-        // The marker names a workspace; it is metadata, not content.
-        if name == MARKER.as_bytes() {
-            continue;
-        }
-        let full = dir.join(OsStr::from_bytes(&name));
-        let child = entry_path(relative, &name);
-        let metadata = fs::symlink_metadata(&full)?;
-        if ignore.matches(&child, metadata.is_dir()) {
-            continue;
-        }
+/// A directory's entries: a name with the metadata its listing already carried,
+/// or none when the name came from the index.
+type Entries = Vec<(Vec<u8>, Option<Metadata>)>;
 
-        if metadata.is_dir() {
-            if full.join(MARKER).is_file() {
-                continue;
-            }
-            walk(&full, &child, store, known, scan, limit, ignore)?;
-            continue;
-        }
-
-        let mode = mode_of(&metadata);
-        if !metadata.file_type().is_symlink() && !metadata.is_file() {
-            continue;
-        }
-
-        let oid = match known.files().get(&child) {
-            Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
+impl Walker<'_> {
+    fn walk(
+        &self,
+        dir: &Path,
+        relative: &[u8],
+        listed_metadata: Option<Metadata>,
+        scan: &mut Scan,
+        parent: &Layer,
+    ) -> Result<(), Error> {
+        // A listing of the parent already carried this directory's metadata; only the
+        // cached path has to ask the filesystem again.
+        let metadata = match listed_metadata {
+            Some(metadata) => metadata,
+            None => fs::symlink_metadata(dir)?,
+        };
+        let stamp = DirStamp::from_metadata(&metadata);
+        // A listing hands back each entry's metadata with its name, in one `fstatat`;
+        // asking for the name and then stat'ing the path costs a second syscall and a
+        // path allocation per entry.
+        let entries: Entries = match self.known.dirs().get(relative) {
+            Some(known_stamp) if *known_stamp == stamp => cached_names(self.known, relative)
+                .into_iter()
+                .map(|name| (name, None))
+                .collect(),
             _ => {
-                let content = read_content(&full, &metadata, &child, limit)?;
-                scan.read += 1;
-                write_blob_at(store, &child, &content)?
+                scan.listed += 1;
+                listed_entries(dir)?
             }
         };
+        // What the listing says about the directory itself, without a second look: a
+        // workspace is content of its own, and an ignore file here changes the layer
+        // for everything below.
+        let mut workspace = false;
+        let mut ignores = false;
+        for (name, _) in &entries {
+            if name == MARKER.as_bytes() {
+                workspace = true;
+            } else if is_ignore_name(name) {
+                ignores = true;
+            }
+        }
+        // The scan root may itself be a workspace, which is what its marker said when
+        // it was created; a marker further down names a repository inside this one.
+        if workspace && !relative.is_empty() {
+            return Ok(());
+        }
+        let layer = if ignores && !relative.is_empty() {
+            parent.with_dir(self.ignore, relative)
+        } else {
+            parent.clone()
+        };
 
-        scan.index.insert_file(
-            child.clone(),
-            Stamp {
-                oid,
-                mode,
-                size: metadata.len(),
-                mtime: metadata.mtime(),
-                mtime_nanos: metadata.mtime_nsec(),
-                inode: metadata.ino(),
-            },
-        );
-        scan.files.insert(child, (oid, mode));
+        scan.index.insert_dir(relative.to_vec(), stamp);
+
+        // One path buffer for the whole directory: `dir.join(name)` allocates per
+        // entry, and a stat needs the path anyway.
+        let mut full = dir.to_path_buf();
+        full.reserve(128);
+        for (name, listed) in entries {
+            if name == b".etymon".as_slice() {
+                continue;
+            }
+            // The Git database is metadata, as `.etymon` is: Git never tracks it either.
+            if name == b".git".as_slice() {
+                continue;
+            }
+            // The marker names a workspace; it is metadata, not content.
+            if name == MARKER.as_bytes() {
+                continue;
+            }
+            full.push(OsStr::from_bytes(&name));
+            let child = entry_path(relative, &name);
+            let metadata = match listed {
+                Some(metadata) => metadata,
+                None => fs::symlink_metadata(&full)?,
+            };
+            if layer.matches(&child, metadata.is_dir()) {
+                full.pop();
+                continue;
+            }
+
+            if metadata.is_dir() {
+                let outcome = self.walk(&full, &child, Some(metadata), scan, &layer);
+                full.pop();
+                outcome?;
+                continue;
+            }
+
+            let mode = mode_of(&metadata);
+            if !metadata.file_type().is_symlink() && !metadata.is_file() {
+                full.pop();
+                continue;
+            }
+
+            let oid = match self.known.files().get(&child) {
+                Some(stamp) if stamp.matches(&metadata, mode) => stamp.oid,
+                _ => {
+                    let content = read_content(&full, &metadata, &child, self.limit)?;
+                    scan.read += 1;
+                    write_blob_at(self.store, &child, &content)?
+                }
+            };
+            full.pop();
+
+            scan.index.insert_file(
+                child.clone(),
+                Stamp {
+                    oid,
+                    mode,
+                    size: metadata.len(),
+                    mtime: metadata.mtime(),
+                    mtime_nanos: metadata.mtime_nsec(),
+                    inode: metadata.ino(),
+                },
+            );
+            scan.files.insert(child, (oid, mode));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Like [`diff_reusing`], with the paths that moved supplied by a watcher.
@@ -597,14 +667,20 @@ fn entry_path(dir: &[u8], name: &[u8]) -> Vec<u8> {
     path
 }
 
-fn listed_names(dir: &Path) -> Result<Vec<Vec<u8>>, Error> {
-    let mut names: Vec<Vec<u8>> = fs::read_dir(dir)?
+fn is_ignore_name(name: &[u8]) -> bool {
+    name == IGNORE_FILE.as_bytes()
+        || name == LEGACY_IGNORE_FILE.as_bytes()
+        || name == b".gitignore".as_slice()
+}
+
+fn listed_entries(dir: &Path) -> Result<Entries, Error> {
+    let mut entries: Entries = fs::read_dir(dir)?
         .collect::<Result<Vec<_>, _>>()?
         .iter()
-        .map(|entry| entry.file_name().as_bytes().to_vec())
+        .map(|entry| (entry.file_name().as_bytes().to_vec(), entry.metadata().ok()))
         .collect();
-    names.sort();
-    Ok(names)
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(entries)
 }
 
 /// The names a directory holds, taken from the cache instead of the filesystem.
