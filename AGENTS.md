@@ -738,6 +738,18 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   smallest path) and `histories_in_order` (two paths that start from one blob are
   ordered by path); `tests/cli.rs`
   `repack_bundle_writes_the_same_bytes_twice` compares two real stores.
+- A delta's base is **the same type** (`same_kind`). A path is not a type: a file
+  that becomes a directory leaves one path with a blob in a commit and a tree in
+  the next, so the versions of a path disagree and the chain pass paired them.
+  The first rewrite wrote such an entry and its own index check passed; the
+  second failed reading its own store (`is a Blob delta against a Tree`, #107).
+  The plan carries the type of every object its trees name, from the tree entry
+  mode, and the writer walks past a candidate of another type instead of trusting
+  an assertion. Measured at 427 057 objects: `git/git` rewrites from 4 253 228 116
+  to 779 929 561 bytes in 257 s at 497 MiB, then writes the same bytes again
+  (204 s); its trees weigh 414.5 MB, of which 323 MB are the 23 492 trees stored
+  whole at a chain cut — the next lever, and the reason a full chain has to lean
+  on its head rather than start another copy (`docs/BENCHMARKS.md`).
 - The plan is settled in one topological pass (`settle_plan`), because a candidate
   the writer cannot take is a candidate that cost a delta: 16 637 times the base
   had not been written yet and 15 432 times it sat at the cap, so 43 363 planned

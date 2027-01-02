@@ -1042,20 +1042,46 @@ this was reachable before any chunk parameter changed.
 
 `repack --bundle` moves the store from one file per object to a handful of files,
 which is the change that makes the file *count* stop depending on the repository.
-Measured on the same shape: 427 057 objects in 427 057 files before, 28 files
-after, 4.25 GB to 3.67 GB, in 620 s, with 24 328 of the entries stored as deltas
-against a base. `rust-lang/cargo` (202 118 objects) goes from 489 MB in 202 118
-files to 367 MB in 4 files in 124 s.
+Measured on the same shape, with the plan by path and the logical sizes (#107):
+427 057 objects in 427 057 files before, 3 bundle files after, **4 253 228 116 to
+779 929 561 bytes in 257 s**, peak 497 MiB, nothing left loose. A second rewrite
+of that store writes the same 779 929 561 bytes in 204 s, peak 411 MiB, which is
+the fixed point of #112 holding at 427 057 objects. `rust-lang/cargo` (202 122
+objects) goes from 488 936 043 bytes in 202 122 files to 119 728 364 in 3 bundle
+files in 28 s.
+
+The pack Git writes for the same repositories is 331 800 761 bytes for `git/git`
+and 82 205 777 for `cargo`, so the store costs 2.35× and 1.46×. Where the bytes
+sit on `git/git`, measured by reading the bundle indexes: 291.9 MB of blobs
+(168 192 entries, 141 736 of them deltas), 414.5 MB of trees (171 005 entries,
+147 513 deltas), 39.5 MB of commits and 0.7 MB of tags. **The trees are the
+gap**: 23 492 of them are stored whole, 323.3 MB, average 13.7 KB, because a
+directory that changes thousands of times restarts a chain every eight versions
+and the larger the tree the more each restart costs. The delta payload of the
+whole store is 91 MB of trees against 323 MB for the restarts.
+
+The plan was also pairing objects of different types, which `git/git` exposed and
+`cargo` never did: a path can be a file in one commit and a directory in the
+next, so the versions of that path held a blob and a tree, and the chain pass
+stored one against the other. The first rewrite wrote it — the index check after
+the write only asks whether an object is present — and the second rewrite failed
+reading its own store: `object 4e2afa53… is a Blob delta against a Tree`. The
+plan now carries the type of every object its trees name, and the writer walks
+past a candidate of another type (#107).
 
 The bundle itself is not faster or slower to read than a loose file once the
-descriptor is kept open — `diff HEAD~1 HEAD` on the `cargo` shape is 62 ms bundled
-against 70 ms loose, `status` 226 ms against 1 094 ms, because 200 000 files cost
-more to look up in the directory than 4 do. What changed is the write side and
+descriptor is kept open — on the `cargo` shape `status` takes 62 ms against 75 ms
+loose and `diff HEAD~1 HEAD` 47 ms against 62 ms, and on the `git/git` shape,
+from the bundled store, `status` 162 ms and `diff HEAD~1 HEAD` 135 ms. What changed is the write side and
 the file count.
 
-The import's peak RSS is 8.7 GB on this shape, up from 4.0 GB of store: the
+The import's peak RSS is 8 476 MiB on this shape, up from 4.25 GB of store: the
 importer holds the batch it has not written yet plus one index entry per object.
 It is the next thing to attack, and it is why the daemon story mentions memory.
+`fsck` has the same shape of problem: on 427 057 objects it asks for more than
+6.5 GiB and is refused by a limit of that size, so the read-back of this store is
+measured on `cargo` (202 122 of 202 122) and the memory of `fsck` is its own
+issue. The rewrite does not share it: its peak is 497 MiB.
 
 `etymon blame` is not in the table on purpose: it attributes *symbols* to the commit
 that introduced them, not lines to commits, so putting it beside `git blame` would
