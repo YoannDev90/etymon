@@ -5667,6 +5667,108 @@ fn fsck_reports_a_missing_chunk() {
     assert!(text.contains("chunk"), "{text}");
 }
 
+/// Every file under a store's object directory, named and hashed in order.
+fn store_digest(root: &Path) -> String {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else {
+                let name = path
+                    .strip_prefix(base)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                out.push((name, fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    let objects = root.join(".etymon/objects");
+    let mut files = Vec::new();
+    walk(&objects, &objects, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = blake3::Hasher::new();
+    for (name, bytes) in files {
+        hasher.update(name.as_bytes());
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("mkdir");
+    for entry in fs::read_dir(from).expect("read dir") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy");
+        }
+    }
+}
+
+#[test]
+fn repack_bundle_writes_the_same_bytes_twice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let first = dir.path().join("first");
+    fs::create_dir_all(&first).expect("mkdir");
+    assert!(run(&first, &["init"]).status.success());
+    // Several versions of one file, and one blob that two paths name: both are
+    // places where the plan could follow a hash map's order instead of the
+    // objects.
+    // What the plan can be tempted to order by a hash: blobs that several paths
+    // name, paths whose versions start from the same blob, and files of one
+    // extension close in size, which is what the window picks between.
+    for directory in 0..6 {
+        let nested = first.join(format!("d{directory}"));
+        fs::create_dir_all(&nested).expect("mkdir");
+        for file in 0..8 {
+            let body = format!(
+                "{}{directory} {file}\n{}",
+                "shared opening line\n".repeat(40),
+                format!("distinct {directory}/{file}\n").repeat(20)
+            );
+            fs::write(nested.join(format!("f{file}.rs")), body).expect("write");
+        }
+    }
+    assert!(run(&first, &["commit", "-m", "base"]).status.success());
+    for round in 0..6 {
+        for directory in 0..6 {
+            let path = first.join(format!("d{directory}/f0.rs"));
+            let body = format!(
+                "{}{directory} {round}\n{}",
+                "shared opening line\n".repeat(40),
+                format!("version {round}\n").repeat(20)
+            );
+            fs::write(path, body).expect("write");
+        }
+        let message = format!("round {round}");
+        assert!(run(&first, &["commit", "-m", &message]).status.success());
+    }
+    let second = dir.path().join("second");
+    copy_tree(&first, &second);
+
+    for root in [&first, &second] {
+        let repack = run(root, &["repack", "--bundle"]);
+        assert!(
+            repack.status.success(),
+            "{}",
+            String::from_utf8_lossy(&repack.stderr)
+        );
+    }
+    assert_eq!(
+        store_digest(&first),
+        store_digest(&second),
+        "the same store must be written the same way twice"
+    );
+}
+
 #[test]
 fn repack_dry_run_is_read_only_and_a_rerun_is_idempotent() {
     let dir = tempfile::tempdir().expect("tempdir");

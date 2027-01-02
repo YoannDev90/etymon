@@ -489,18 +489,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     // sorted: by path first, so the versions of a file and the files of one
     // directory are neighbours, and by size inside a path, so a version is
     // next to the one it grew from.
-    let mut named: Vec<(&Vec<u8>, Oid)> = Vec::new();
-    let mut one_path: std::collections::HashSet<Oid> = std::collections::HashSet::new();
-    for (path, oids) in &versions {
-        for oid in oids {
-            // One path per blob, the smallest, so the sort is a function of the
-            // object and not of the order the walk found it in.
-            if one_path.insert(*oid) {
-                named.push((path, *oid));
-            }
-        }
-    }
-    named.sort_unstable();
+    let named = one_path_per_blob(&versions);
     let mut blob_path: std::collections::HashMap<Oid, &Vec<u8>> =
         std::collections::HashMap::with_capacity(named.len());
     for (path, oid) in &named {
@@ -521,11 +510,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     let mut depth: std::collections::HashMap<Oid, usize> = std::collections::HashMap::new();
     // Oldest version first, so the depth of a base is known before the object
     // that leans on it: the chain is capped while it is built, not after.
-    // Sorted by path, so the plan is a function of the objects and not of the
-    // order a hash map happened to iterate in.
-    let mut histories: Vec<&Vec<Oid>> = versions.values().collect();
-    histories.sort_by(|a, b| a.first().cmp(&b.first()));
-    for oids in histories {
+    for (_, oids) in histories_in_order(&versions) {
         for oid in oids.iter().rev() {
             let Some(replaced) = replaced_of.get(oid).copied() else {
                 continue;
@@ -737,6 +722,46 @@ fn changed_blobs(
         path.truncate(length);
     }
     Ok(())
+}
+
+/// Every blob once, with the smallest path that names it, sorted by path and id.
+///
+/// A blob reaches a path through every name it is checked out under and through
+/// every rename, so the same object can be named many times. Which name is kept
+/// decides where the object sits in the sorted pack order, and that decides
+/// which neighbours it is compared against, so it must be the smallest path and
+/// not the first one a hash map happened to yield: the store is otherwise a
+/// function of the process, not of its content.
+fn one_path_per_blob(
+    versions: &std::collections::HashMap<Vec<u8>, Vec<Oid>>,
+) -> Vec<(&Vec<u8>, Oid)> {
+    let mut by_path: Vec<(&Vec<u8>, &Vec<Oid>)> = versions.iter().collect();
+    by_path.sort_by(|a, b| a.0.cmp(b.0));
+    let mut named: Vec<(&Vec<u8>, Oid)> = Vec::new();
+    let mut seen: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    for (path, oids) in by_path {
+        for oid in oids {
+            if seen.insert(*oid) {
+                named.push((path, *oid));
+            }
+        }
+    }
+    named.sort_unstable();
+    named
+}
+
+/// The versions of every path in the order the chains are built: by the oldest
+/// version, and by path where two paths start from the same blob.
+///
+/// The path is the tiebreak because two paths can begin with one blob — a file
+/// copied to a new name keeps its object — and without it the chain order is the
+/// walk's hash order.
+fn histories_in_order(
+    versions: &std::collections::HashMap<Vec<u8>, Vec<Oid>>,
+) -> Vec<(&Vec<u8>, &Vec<Oid>)> {
+    let mut histories: Vec<(&Vec<u8>, &Vec<Oid>)> = versions.iter().collect();
+    histories.sort_by(|a, b| a.1.first().cmp(&b.1.first()).then_with(|| a.0.cmp(b.0)));
+    histories
 }
 
 /// Orders objects so a delta base is written immediately before its versions.
@@ -1097,4 +1122,70 @@ fn directory_bytes(path: &Path) -> Result<u64> {
         }
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{histories_in_order, one_path_per_blob};
+    use etymon_core::oid::Oid;
+
+    fn oid(byte: u8) -> Oid {
+        let mut bytes = [0u8; 32];
+        bytes[0] = byte;
+        Oid::from_bytes(bytes)
+    }
+
+    /// A blob named twice keeps the smallest name, whatever order the walk
+    /// happened to insert the paths in.
+    #[test]
+    fn one_path_per_blob_keeps_the_smallest_path() {
+        let shared = oid(1);
+        let mut versions = std::collections::HashMap::new();
+        versions.insert(b"zeta.txt".to_vec(), vec![shared]);
+        versions.insert(b"alpha.txt".to_vec(), vec![shared]);
+
+        let named = one_path_per_blob(&versions);
+        assert_eq!(named.len(), 1, "one entry per blob");
+        assert_eq!(named[0].0, b"alpha.txt");
+        assert_eq!(named[0].1, shared);
+    }
+
+    #[test]
+    fn one_path_per_blob_sorts_by_path_then_id() {
+        let mut versions = std::collections::HashMap::new();
+        versions.insert(b"b.txt".to_vec(), vec![oid(9), oid(3)]);
+        versions.insert(b"a.txt".to_vec(), vec![oid(7)]);
+
+        let named = one_path_per_blob(&versions);
+        let pairs: Vec<(&[u8], Oid)> = named
+            .iter()
+            .map(|(path, oid)| (path.as_slice(), *oid))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (&b"a.txt"[..], oid(7)),
+                (&b"b.txt"[..], oid(3)),
+                (&b"b.txt"[..], oid(9)),
+            ]
+        );
+    }
+
+    /// Two paths that start from the same blob are ordered by path, so the
+    /// chain order does not depend on a hash map.
+    #[test]
+    fn histories_break_a_shared_first_version_by_path() {
+        let shared = oid(5);
+        let mut versions = std::collections::HashMap::new();
+        versions.insert(b"second.rs".to_vec(), vec![shared, oid(6)]);
+        versions.insert(b"first.rs".to_vec(), vec![shared, oid(7)]);
+        versions.insert(b"only.rs".to_vec(), vec![oid(8)]);
+
+        let histories = histories_in_order(&versions);
+        let paths: Vec<&[u8]> = histories.iter().map(|(path, _)| path.as_slice()).collect();
+        assert_eq!(
+            paths,
+            vec![&b"first.rs"[..], &b"second.rs"[..], &b"only.rs"[..]]
+        );
+    }
 }
