@@ -694,7 +694,8 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
 - Objects can live many to a file. `objects/bundles/<id>.bundle` holds stored
   entries back to back and `<id>.idx` locates them (`docs/FORMAT.md`, "Bundled
   objects"); an entry is either an object's stored bytes or a delta against one
-  base, and a base is never a delta, so a read follows one link. `bundle_put_stored`
+  base; a delta may name another delta, up to eight links, which is what
+  `MAX_DEPTH` keeps the plan inside. `bundle_put_stored`
   skips what exists (an import is idempotent), `bundle_put_stored_unconditional`
   is the rewrite. A chunk manifest is never stored as a delta, because the
   collector follows it to the chunks. `repack --bundle` builds the store and
@@ -737,6 +738,18 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   smallest path) and `histories_in_order` (two paths that start from one blob are
   ordered by path); `tests/cli.rs`
   `repack_bundle_writes_the_same_bytes_twice` compares two real stores.
+- The plan is settled in one topological pass (`settle_plan`), because a candidate
+  the writer cannot take is a candidate that cost a delta: 16 637 times the base
+  had not been written yet and 15 432 times it sat at the cap, so 43 363 planned
+  deltas were written whole. The queue starts with the whole objects, a version
+  joins it when its last base is out, and its depth is read off the bases already
+  written, so the writer refuses nothing. A version whose bases all sit at
+  `MAX_DEPTH` is written whole and the versions above it start a new chain;
+  cutting the whole chain instead costs a copy of every object in it. Two
+  versions that name each other as their base never come ready — two paths
+  holding the same two blobs in the opposite order do that — so one object of the
+  cycle is written whole and the rest of the cycle follows. On `rust-lang/cargo`
+  the store went from 157 758 523 to 119 393 739 bytes.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`

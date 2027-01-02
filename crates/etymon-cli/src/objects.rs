@@ -554,9 +554,12 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
             if candidate == oid {
                 continue;
             }
-            // A chain costs a read per link; the reader refuses more than
-            // eight, and three already covers what a version needs.
-            if depth.get(candidate).copied().unwrap_or(0) >= MAX_DEPTH {
+            // Only a whole object: a chain here would grow a depth that
+            // belongs to a history. Two files far apart in the sort gather
+            // links from unrelated neighbours, and after a few files every
+            // candidate sits at the cap and the plan has to drop whole chains.
+            // A version's chain is the history pass's business.
+            if depth.get(candidate).copied().unwrap_or(0) != 0 {
                 continue;
             }
             let candidate_size = stored_of(*candidate);
@@ -772,45 +775,102 @@ fn histories_in_order(
     histories
 }
 
-/// Orders objects so a delta base is written immediately before its versions.
-fn plan_order(objects: &[Oid], plan: &std::collections::HashMap<Oid, Vec<Oid>>) -> Vec<Oid> {
-    let mut targets: std::collections::HashMap<Oid, Vec<Oid>> = std::collections::HashMap::new();
+/// Settles the plan and orders the objects, in one pass over the graph.
+///
+/// Each candidate is an edge of `base -> version`: a delta can only be written
+/// once its base is on disk, so the order is a topological sort — seeded with
+/// the whole objects, releasing a version when its last base is out, which also
+/// keeps a base next to the versions stored against it.
+///
+/// The depth is settled where it is known: an object's chain is one longer than
+/// its deepest base, so a version whose bases are all at the cap has nowhere to
+/// go and is written whole, and the versions above it restart from it. Cutting
+/// the chain locally like this loses one delta per eight versions; cutting
+/// every chain that reaches the cap loses the rest of the chain.
+fn settle_plan(
+    objects: &[Oid],
+    plan: std::collections::HashMap<Oid, Vec<Oid>>,
+) -> (Vec<Oid>, std::collections::HashMap<Oid, Vec<Oid>>) {
+    let held: std::collections::HashSet<Oid> = objects.iter().copied().collect();
+    let mut dependents: std::collections::HashMap<Oid, Vec<Oid>> = std::collections::HashMap::new();
+    let mut waiting: std::collections::HashMap<Oid, usize> = std::collections::HashMap::new();
+    let mut kept: std::collections::HashMap<Oid, Vec<Oid>> = std::collections::HashMap::new();
     for (oid, candidates) in plan {
-        if let Some(base) = candidates.first() {
-            targets.entry(*base).or_default().push(*oid);
+        // A base the store does not hold cannot be waited for: the writer
+        // refuses it, so it must not hold the object back either.
+        let bases: Vec<Oid> = candidates
+            .into_iter()
+            .filter(|candidate| held.contains(candidate))
+            .collect();
+        waiting.insert(oid, bases.len());
+        for base in &bases {
+            dependents.entry(*base).or_default().push(oid);
         }
+        kept.insert(oid, bases);
     }
-    for versions in targets.values_mut() {
+    for versions in dependents.values_mut() {
         versions.sort_unstable();
     }
-    let mut order: Vec<Oid> = objects
+    let mut depth: std::collections::HashMap<Oid, usize> = std::collections::HashMap::new();
+    let mut order: Vec<Oid> = Vec::with_capacity(objects.len());
+    let mut emitted: std::collections::HashSet<Oid> = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<Oid> = objects
         .iter()
         .copied()
-        .filter(|oid| !plan.contains_key(oid))
+        .filter(|oid| !kept.contains_key(oid))
         .collect();
-    // A base is written before the versions stored against it, and a version
-    // that is itself a base comes before its own versions: the chain is walked
-    // as a queue, not as one pass over the bases.
-    let mut emitted: std::collections::HashSet<Oid> = order.iter().copied().collect();
-    let mut queue: std::collections::VecDeque<Oid> = order.iter().copied().collect();
-    while let Some(base) = queue.pop_front() {
-        if let Some(versions) = targets.remove(&base) {
+    emitted.extend(queue.iter().copied());
+    let mut settle = |oid: Oid, kept: &mut std::collections::HashMap<Oid, Vec<Oid>>| {
+        let Some(candidates) = kept.get_mut(&oid) else {
+            depth.insert(oid, 0);
+            return;
+        };
+        // A base at the cap cannot carry another link: the reader stops.
+        candidates.retain(|candidate| depth.get(candidate).copied().unwrap_or(0) < MAX_DEPTH);
+        if candidates.is_empty() {
+            kept.remove(&oid);
+            depth.insert(oid, 0);
+            return;
+        }
+        let deepest = candidates
+            .iter()
+            .map(|candidate| depth.get(candidate).copied().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        depth.insert(oid, deepest + 1);
+    };
+    loop {
+        while let Some(oid) = queue.pop_front() {
+            order.push(oid);
+            settle(oid, &mut kept);
+            let Some(versions) = dependents.remove(&oid) else {
+                continue;
+            };
             for version in versions {
-                if emitted.insert(version) {
-                    order.push(version);
+                let left = waiting
+                    .get_mut(&version)
+                    .expect("a planned object waits for its bases");
+                *left = left.saturating_sub(1);
+                if *left == 0 && emitted.insert(version) {
                     queue.push_back(version);
                 }
             }
         }
+        // A version whose base is a version of it — two paths that hold the
+        // same two blobs in the opposite order do exactly that — never comes
+        // ready. One object of the cycle is stored whole and the rest of it
+        // follows; dropping every object in the cycle instead would pay a
+        // stored copy of each.
+        let Some(halt) = objects.iter().copied().find(|oid| !emitted.contains(oid)) else {
+            break;
+        };
+        kept.remove(&halt);
+        // Marked as soon as it is scheduled: without this the same object is
+        // picked again on the next round and the loop never ends.
+        emitted.insert(halt);
+        queue.push_back(halt);
     }
-    // A cycle in the plan, or a base this store does not hold, must still be
-    // written: a rewrite that skipped an object would lose it.
-    for oid in objects {
-        if emitted.insert(*oid) {
-            order.push(*oid);
-        }
-    }
-    order
+    (order, kept)
 }
 
 fn bundle_repo(
@@ -834,7 +894,7 @@ fn bundle_repo(
     } else {
         std::collections::HashMap::new()
     };
-    let order = plan_order(&objects, &plan);
+    let (order, plan) = settle_plan(&objects, plan);
     // The chain a read will follow, counted as the rewrite writes: the order
     // puts a base before the objects that lean on it.
     let mut written_depth: std::collections::HashMap<Oid, usize> = std::collections::HashMap::new();
@@ -1134,7 +1194,7 @@ fn directory_bytes(path: &Path) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{histories_in_order, one_path_per_blob};
+    use super::{MAX_DEPTH, histories_in_order, one_path_per_blob, settle_plan};
     use etymon_core::oid::Oid;
 
     fn oid(byte: u8) -> Oid {
@@ -1176,6 +1236,85 @@ mod tests {
                 (&b"b.txt"[..], oid(3)),
                 (&b"b.txt"[..], oid(9)),
             ]
+        );
+    }
+
+    fn plan_of(edges: &[(u8, u8)]) -> std::collections::HashMap<Oid, Vec<Oid>> {
+        let mut plan = std::collections::HashMap::new();
+        for (version, base) in edges {
+            plan.insert(oid(*version), vec![oid(*base)]);
+        }
+        plan
+    }
+
+    fn position(order: &[Oid], target: Oid) -> usize {
+        order
+            .iter()
+            .position(|oid| *oid == target)
+            .expect("every object is written once")
+    }
+
+    /// A delta names a base the writer has to have written, so the base comes
+    /// first even when the object ids sort the other way round.
+    #[test]
+    fn settle_plan_writes_a_base_before_its_versions() {
+        let objects = vec![oid(1), oid(2), oid(3)];
+        let (order, plan) = settle_plan(&objects, plan_of(&[(1, 3), (2, 1)]));
+
+        assert_eq!(order.len(), objects.len());
+        assert!(position(&order, oid(3)) < position(&order, oid(1)));
+        assert!(position(&order, oid(1)) < position(&order, oid(2)));
+        assert_eq!(plan.len(), 2, "both deltas stand");
+    }
+
+    /// The reader stops at eight links, so the ninth version of a file is
+    /// stored whole and the ones above it start a new chain.
+    #[test]
+    fn settle_plan_cuts_a_chain_at_the_cap() {
+        let objects: Vec<Oid> = (0..=(MAX_DEPTH as u8 + 2)).rev().map(oid).collect();
+        let edges: Vec<(u8, u8)> = (1..=(MAX_DEPTH as u8 + 2)).map(|v| (v, v - 1)).collect();
+        let (order, plan) = settle_plan(&objects, plan_of(&edges));
+
+        assert_eq!(order.len(), objects.len());
+        for depth in 1..=MAX_DEPTH as u8 {
+            assert!(
+                plan.contains_key(&oid(depth)),
+                "version {depth} keeps its delta"
+            );
+        }
+        assert!(
+            !plan.contains_key(&oid(MAX_DEPTH as u8 + 1)),
+            "the version past the cap is written whole"
+        );
+        assert!(
+            plan.contains_key(&oid(MAX_DEPTH as u8 + 2)),
+            "the chain starts again above the cut"
+        );
+        assert!(
+            position(&order, oid(MAX_DEPTH as u8 + 1)) < position(&order, oid(MAX_DEPTH as u8 + 2)),
+            "the whole version still comes before the delta that leans on it"
+        );
+    }
+
+    /// Two versions that name each other as their base never come ready. One
+    /// of them is written whole and the other keeps its delta against it.
+    #[test]
+    fn settle_plan_breaks_a_cycle() {
+        let objects = vec![oid(1), oid(2), oid(3)];
+        let (order, plan) = settle_plan(&objects, plan_of(&[(1, 2), (2, 1)]));
+
+        assert_eq!(order.len(), objects.len(), "every object is written once");
+        assert_eq!(plan.len(), 1, "one edge carries the pair");
+        let (version, bases) = plan.iter().next().expect("one delta left");
+        assert_eq!(bases.len(), 1);
+        assert!(
+            position(&order, bases[0]) < position(&order, *version),
+            "the base is written before the version that keeps the delta"
+        );
+        assert_eq!(
+            position(&order, oid(3)),
+            0,
+            "an object with no base comes first"
         );
     }
 

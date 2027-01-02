@@ -869,8 +869,24 @@ Each change below was measured alone, in this order, on `rust-lang/cargo`
 | base = the version the object replaced | 173 MB | 35 s | — |
 | the root tree and every commit against its parent | 159 MB | 36 s | 141 901 |
 | stored-size comparison, every whole object as a candidate | **157.8 MB** | 26 s | 141 900 |
+| the plan settled topologically, chains cut at the cap | **119.4 MB** | 28 s | 158 235 |
 
-The rewrite is 26 s for 202 122 objects, and 24 s of that is the plan, not the
+The last row is #109. The plan used to list candidates the writer could not
+take: 16 637 times the base it named had not been written yet, and 15 432 times
+the base was already seven links deep, so the object came out whole. Settling
+the plan in one topological pass fixes both: the queue starts with the whole
+objects, a version joins it when its last base is out, and its depth is read off
+the bases that are already written. A version whose bases all sit at the cap has
+nowhere to go, so it is written whole and the versions above it start a new
+chain; cutting the whole chain instead costs a copy of every object in it. Two
+versions that name each other as their base — two paths holding the same two
+blobs in the opposite order — never come ready, so one object of the cycle is
+written whole and the rest of the cycle follows. On this store 20 046 versions
+are written whole at a chain cut and 2 028 break a cycle; the writer refuses
+nothing, and `repack --bundle` counts 158 235 deltas where it counted 152 134
+before. The price is 2 s of planning and no measurable memory (282 MiB).
+
+The rewrite is 28 s for 202 122 objects, and most of that is the plan, not the
 writing: the plan reads every object's stored size through a syscall, and the
 sort asked for it four times per comparison, which is 3.5 million `stat` calls
 for 202 122 entries. Reading each size once into a table took the plan from
@@ -886,11 +902,13 @@ kept for a blob that many names reach, and the order of two paths that start fro
 one blob, were the walk's hash order, so the same store came out a few kilobytes
 apart — up to 2 MB, which is more than most rows above are worth. Both are the
 smallest path now (`one_path_per_blob`, `histories_in_order`), and the chain order
-is by the oldest version with the path as tiebreak. The number every row here
-ends on is 157 758 523 bytes.
+is by the oldest version with the path as tiebreak. The chain depth and the order
+are settled the same way (`settle_plan`). The number every row here ends on is
+119 393 739 bytes: two runs on two copies of one store wrote the same bytes, and
+`fsck` reads 202 122 of 202 122 back.
 
 A Git pack of the same repository is 85 MB, so the remaining gap is a factor of
-1.9. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
+1.4. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
 of blobs, 94 MB of trees, 18 MB of commits and 0.1 MB of tags; Git deltas 114 435
 trees and 25 139 commits into almost nothing, and searches a window across every
 object, where this only pairs a file with itself or with a file of the same
