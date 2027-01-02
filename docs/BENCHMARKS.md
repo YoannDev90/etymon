@@ -1094,6 +1094,33 @@ What etymon answers that the others do not, on the `rust-lang/cargo` shape (24 3
 commits, 3 111 files): `semantic-diff HEAD~1 HEAD` 70 ms, `affected-tests HEAD~1
 HEAD` 255 ms, `history <symbol>` 65 ms, `names` (3 500 symbols) 41 ms.
 
+### Opening a store: what a command pays before it starts
+
+Measured against git on `rust-lang/cargo` (202 122 objects, 2 988 files, same
+worktree, median of five), the 43 ms that every command paid were not the
+command: `diff HEAD HEAD`, which compares a tree with itself, took 48 ms while a
+one-commit repository answered `status` in 3 ms and the binary starts in 4.7 ms.
+`BundleIndex::load` read each index whole (15.8 MB for 202 122 entries of 78
+bytes), hashed it, decoded every entry into a vector, sorted it, and a second
+pass merged the vectors of every bundle into one.
+
+The index is mapped now and searched in place, and the checksum of the whole
+file is `fsck`'s job rather than the opening's:
+
+| opération | git | avant | après |
+|---|---|---|---|
+| `diff HEAD HEAD` | — | 48 ms | **14.7 ms** |
+| `diff HEAD~1 HEAD` | 2 ms | 48 ms | **15.7 ms** |
+| `status` | 30 ms | 97–159 ms | **65 ms** |
+| `commit` 1 ligne | 15 ms | 122–230 ms | **89.5 ms** |
+| `log --oneline` | 200 ms | 559 ms | 534 ms |
+
+The 10 ms left above the 4.8 ms floor is the pass that checks the order and the
+types of 202 122 entries, which a binary search depends on; it is the next step.
+Deferring the checksum is safe because every object is re-hashed after decoding,
+so a wrong entry is an error and never a silent corruption — the test that
+damaged an index now asserts exactly that, and `verify_bundles` reports the sum.
+
 ### An earlier version of this table was wrong
 
 The first run of this comparison was taken on `rust-lang/cargo` before the import

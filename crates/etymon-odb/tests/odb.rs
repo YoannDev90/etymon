@@ -762,8 +762,18 @@ fn a_delta_that_does_not_pay_is_refused() {
     db.finish_bundle(batch).expect("finish");
 }
 
+/// The `.idx` file of the only bundle in `dir`.
+fn bundle_index(dir: &std::path::Path) -> std::path::PathBuf {
+    std::fs::read_dir(dir.join("objects/bundles"))
+        .expect("bundles")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("idx"))
+        .expect("an index")
+}
+
 #[test]
-fn a_corrupt_bundle_index_is_refused_rather_than_ignored() {
+fn a_damaged_index_checksum_is_reported_by_verify_bundles() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = db(&dir);
     let mut batch = db.bundle_batch(1 << 20).expect("batch");
@@ -777,20 +787,89 @@ fn a_corrupt_bundle_index_is_refused_rather_than_ignored() {
         .expect("write");
     db.finish_bundle(batch).expect("finish");
 
-    let index = std::fs::read_dir(dir.path().join("objects/bundles"))
-        .expect("bundles")
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("idx"))
-        .expect("an index");
+    let index = bundle_index(dir.path());
     let mut bytes = std::fs::read(&index).expect("read index");
     let last = bytes.len() - 1;
     bytes[last] ^= 0xff;
     std::fs::write(&index, &bytes).expect("damage index");
 
+    // Opening an index no longer hashes it: a command that reads two objects
+    // must not pay for the two hundred thousand it does not read. The object is
+    // still readable, because the entry is intact, and `fsck` is what reports
+    // the sum.
     let reopened = ObjectDb::open(dir.path().join("objects"));
-    let error = reopened.read(oid).expect_err("a damaged index is refused");
+    assert_eq!(reopened.read(oid).expect("the entry is intact"), blob);
+    let error = reopened
+        .verify_bundles()
+        .expect_err("a damaged checksum is reported");
     assert!(matches!(error, Error::BundleFormat { .. }), "{error}");
+}
+
+#[test]
+fn an_index_out_of_order_is_refused_at_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let mut batch = db.bundle_batch(1 << 20).expect("batch");
+    let mut oids = Vec::new();
+    for body in [&b"one\n"[..], b"two\n", b"three\n"] {
+        let blob = Object::Blob(body.to_vec());
+        oids.push(
+            db.write_bundle(
+                &mut batch,
+                blob.kind(),
+                &blob.encode_payload().expect("payload"),
+            )
+            .expect("write"),
+        );
+    }
+    db.finish_bundle(batch).expect("finish");
+
+    // Swapping two entries keeps the length and the checksum is not read at
+    // open, so only the order check can catch it — and it must, because a
+    // binary search over an unsorted index answers wrongly and silently.
+    let index = bundle_index(dir.path());
+    let mut bytes = std::fs::read(&index).expect("read index");
+    let first = 16;
+    let second = 16 + 78;
+    for offset in 0..78 {
+        bytes.swap(first + offset, second + offset);
+    }
+    std::fs::write(&index, &bytes).expect("reorder index");
+
+    let reopened = ObjectDb::open(dir.path().join("objects"));
+    let error = reopened
+        .read(oids[0])
+        .expect_err("an index out of order is refused");
+    assert!(matches!(error, Error::BundleFormat { .. }), "{error}");
+}
+
+#[test]
+fn a_damaged_entry_is_refused_when_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = db(&dir);
+    let mut batch = db.bundle_batch(1 << 20).expect("batch");
+    let blob = Object::Blob(b"point me somewhere else\n".to_vec());
+    let oid = db
+        .write_bundle(
+            &mut batch,
+            blob.kind(),
+            &blob.encode_payload().expect("payload"),
+        )
+        .expect("write");
+    db.finish_bundle(batch).expect("finish");
+
+    let index = bundle_index(dir.path());
+    let mut bytes = std::fs::read(&index).expect("read index");
+    // The offset of the only entry, pushed past the end of the data file.
+    bytes[16 + 32..16 + 40].copy_from_slice(&u64::MAX.to_le_bytes());
+    std::fs::write(&index, &bytes).expect("damage index");
+
+    let reopened = ObjectDb::open(dir.path().join("objects"));
+    let error = reopened.read(oid).expect_err("a bad offset cannot read");
+    assert!(
+        matches!(error, Error::BundleFormat { .. } | Error::Io(_)),
+        "{error}"
+    );
 }
 
 #[test]

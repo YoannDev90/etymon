@@ -214,6 +214,9 @@ fn inspect(repo: &Repo, limit: usize, audit_key: &[PathBuf]) -> Result<FsckRepor
             Err(error) => errors.push(format!("audit: {error}")),
         }
     }
+    if let Err(error) = repo.objects().verify_bundles() {
+        errors.push(format!("bundle index: {error}"));
+    }
     let objects = load_objects(repo, &mut errors)?;
 
     let mut edges = BTreeMap::new();

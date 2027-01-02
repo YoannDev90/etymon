@@ -77,24 +77,39 @@ impl Entry {
     }
 }
 
-/// A bundle's index, loaded into memory.
+/// A bundle's index, mapped rather than read.
+///
+/// Mapping keeps a command that consults two objects from paying for the two
+/// hundred thousand it does not: the header is checked, the order and the types
+/// are walked once (a search on an unsorted index would answer wrongly), and an
+/// entry is decoded only when it is found. The checksum of the whole index is
+/// [`BundleIndex::verify_checksum`]'s job, which `fsck` calls; a wrong entry is
+/// still caught when the object it points at fails its own hash.
 #[derive(Debug)]
 pub(crate) struct BundleIndex {
     /// The `.bundle` file this index describes.
     pub data: PathBuf,
-    /// Entries, sorted by identifier.
-    pub entries: Vec<Entry>,
+    map: memmap2::Mmap,
+    count: usize,
+    path: PathBuf,
 }
 
 impl BundleIndex {
-    /// Reads and verifies an index file.
-    pub fn load(path: &Path) -> Result<Self, Error> {
-        let bytes = fs::read(path)?;
-        if bytes.len() < 16 + OID_LEN {
+    /// Maps an index file and checks everything a lookup relies on.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len() as usize;
+        if len < 16 + OID_LEN {
             return Err(Error::BundleFormat {
                 message: format!("{path:?} is too short to hold an index"),
             });
         }
+        // SAFETY: an index is written by `atomic_write_relaxed`, which renames a
+        // complete file into place and never edits one, so these bytes cannot
+        // change under the mapping even when another process publishes a bundle.
+        #[allow(unsafe_code)]
+        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(std::io::Error::other)?;
+        let bytes: &[u8] = &map;
         if &bytes[..8] != MAGIC {
             return Err(Error::BundleFormat {
                 message: format!("{path:?} does not start with the bundle magic"),
@@ -116,21 +131,77 @@ impl BundleIndex {
                 ),
             });
         }
-        let checksum = blake3::hash(&bytes[..16 + count * ENTRY_LEN]);
-        if checksum.as_bytes() != &bytes[16 + count * ENTRY_LEN..] {
-            return Err(Error::BundleFormat {
-                message: format!("{path:?} does not match its own checksum"),
-            });
-        }
-        let mut entries = Vec::with_capacity(count);
+        let mut previous: Option<Oid> = None;
         for chunk in bytes[16..16 + count * ENTRY_LEN].as_chunks::<ENTRY_LEN>().0 {
-            entries.push(Entry::decode(chunk)?);
+            let oid = Oid::from_bytes(chunk[..OID_LEN].try_into().expect("32 bytes"));
+            if previous.is_some_and(|previous| oid <= previous) {
+                return Err(Error::BundleFormat {
+                    message: format!("{path:?} is not sorted by object id at {oid}"),
+                });
+            }
+            previous = Some(oid);
+            ObjectType::from_byte(chunk[44]).map_err(|_| Error::BundleFormat {
+                message: format!("{path:?} names an unknown object type {}", chunk[44]),
+            })?;
         }
-        entries.sort_unstable_by_key(|entry| entry.oid);
         Ok(Self {
             data: path.with_extension("bundle"),
-            entries,
+            map,
+            count,
+            path: path.to_path_buf(),
         })
+    }
+
+    fn chunk(&self, position: usize) -> &[u8] {
+        let start = 16 + position * ENTRY_LEN;
+        &self.map[start..start + ENTRY_LEN]
+    }
+
+    /// Decodes one entry. The position must be below [`BundleIndex::len`].
+    #[must_use]
+    pub fn entry(&self, position: usize) -> Entry {
+        Entry::decode(self.chunk(position)).expect("an index entry is checked at open")
+    }
+
+    /// Every object identifier of the index, in order.
+    pub fn oids(&self) -> impl Iterator<Item = Oid> + '_ {
+        (0..self.count).map(|position| {
+            Oid::from_bytes(
+                self.chunk(position)[..OID_LEN]
+                    .try_into()
+                    .expect("32 bytes"),
+            )
+        })
+    }
+
+    /// Finds one object's entry by binary search over the mapped bytes.
+    #[must_use]
+    pub fn find(&self, oid: Oid) -> Option<Entry> {
+        let (mut low, mut high) = (0, self.count);
+        let target = oid.as_bytes();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let chunk = self.chunk(middle);
+            match chunk[..OID_LEN].cmp(target.as_slice()) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+                std::cmp::Ordering::Equal => return Some(self.entry(middle)),
+            }
+        }
+        None
+    }
+
+    /// Recomputes the index checksum, which opening the index no longer does.
+    pub fn verify_checksum(&self) -> Result<(), Error> {
+        let bytes: &[u8] = &self.map;
+        let body = 16 + self.count * ENTRY_LEN;
+        let checksum = blake3::hash(&bytes[..body]);
+        if checksum.as_bytes() != &bytes[body..] {
+            return Err(Error::BundleFormat {
+                message: format!("{:?} does not match its own checksum", self.path),
+            });
+        }
+        Ok(())
     }
 }
 

@@ -175,12 +175,6 @@ pub struct ObjectDb {
 #[derive(Debug, Default)]
 struct Bundles {
     indexes: Vec<Arc<bundle::BundleIndex>>,
-    /// Every entry of every bundle in one sorted list.
-    ///
-    /// An object's identifier is random, so each bundle covers the whole space
-    /// and searching them one by one would compare every bundle for every
-    /// object — the import does that a few hundred thousand times.
-    merged: Vec<(Oid, u32, bundle::Entry)>,
     /// Modification time of the directory the indexes came from.
     ///
     /// A daemon keeps one handle for its whole life while clients write bundles
@@ -188,22 +182,6 @@ struct Bundles {
     /// anything arrived rather than trusting the cache forever.
     stamp: Option<std::time::SystemTime>,
     problems: Vec<String>,
-}
-
-impl Bundles {
-    fn rebuild(&mut self) {
-        self.merged.clear();
-        for (position, index) in self.indexes.iter().enumerate() {
-            let position = u32::try_from(position).unwrap_or(u32::MAX);
-            self.merged.extend(
-                index
-                    .entries
-                    .iter()
-                    .map(|entry| (entry.oid, position, *entry)),
-            );
-        }
-        self.merged.sort_unstable_by_key(|(oid, _, _)| *oid);
-    }
 }
 
 impl ObjectDb {
@@ -513,13 +491,11 @@ impl ObjectDb {
             Some(bundles) => {
                 let mut indexes = bundles.indexes.clone();
                 indexes.push(index);
-                let mut next = Bundles {
+                let next = Bundles {
                     indexes,
-                    merged: Vec::new(),
                     stamp: bundles.stamp,
                     problems: bundles.problems.clone(),
                 };
-                next.rebuild();
                 *slot = Some(Arc::new(next));
             }
             None => *slot = None,
@@ -546,17 +522,15 @@ impl ObjectDb {
                 message: problem.clone(),
             });
         }
-        match bundles
-            .merged
-            .binary_search_by_key(&oid, |(key, _, _)| *key)
-        {
-            Ok(position) => {
-                let (_, bundle, entry) = bundles.merged[position];
-                let data = bundles.indexes[bundle as usize].data.clone();
-                Ok(Some((data, entry)))
+        // The identifiers are uniform, so no index can be ruled out: each one
+        // is searched, and the search itself is a handful of comparisons in a
+        // mapping rather than a vector built at open.
+        for index in &bundles.indexes {
+            if let Some(entry) = index.find(oid) {
+                return Ok(Some((index.data.clone(), entry)));
             }
-            Err(_) => Ok(None),
         }
+        Ok(None)
     }
 
     /// Returns the length of one object's encoding, whatever the store holds.
@@ -1015,11 +989,29 @@ impl ObjectDb {
             }
         }
         for index in &self.bundles().indexes {
-            out.extend(index.entries.iter().map(|entry| entry.oid));
+            out.extend(index.oids());
         }
         out.sort_unstable();
         out.dedup();
         Ok(out)
+    }
+
+    /// Recomputes every bundle index checksum.
+    ///
+    /// Opening an index checks its header, its order and its types but not this
+    /// sum, because a command that reads two objects should not hash sixteen
+    /// megabytes first. `fsck` asks for it.
+    pub fn verify_bundles(&self) -> Result<(), Error> {
+        let bundles = self.bundles();
+        if let Some(problem) = bundles.problems.first() {
+            return Err(Error::BundleFormat {
+                message: problem.clone(),
+            });
+        }
+        for index in &bundles.indexes {
+            index.verify_checksum()?;
+        }
+        Ok(())
     }
 
     /// Removes an object file. Returns false when it was already absent.
@@ -1375,7 +1367,7 @@ impl ObjectDb {
         }
         let (bytes, id) = batch.writer.finish()?;
         let index_path = self.root.join("bundles").join(format!("{id}.idx"));
-        self.add_bundle(Arc::new(bundle::BundleIndex::load(&index_path)?));
+        self.add_bundle(Arc::new(bundle::BundleIndex::open(&index_path)?));
         match max_bytes(MAX_STORE_BYTES_ENV)? {
             Some(limit) => self.reserve(bytes, limit)?,
             None => self.adjust(bytes as i128)?,
@@ -1402,13 +1394,12 @@ fn load_bundles(root: &Path) -> Bundles {
         .collect();
     paths.sort();
     for path in paths {
-        match bundle::BundleIndex::load(&path) {
+        match bundle::BundleIndex::open(&path) {
             Ok(index) => bundles.indexes.push(Arc::new(index)),
             Err(error) => bundles.problems.push(format!("{path:?}: {error}")),
         }
     }
     bundles.stamp = bundles_dir_stamp(root);
-    bundles.rebuild();
     bundles
 }
 

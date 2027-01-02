@@ -707,6 +707,16 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   directory's mtime moved, because a daemon holds one handle while clients write
   bundles from other processes. Descriptors are kept open (`read_exact_at`): an
   entry read is one syscall, not an open, a seek and a read.
+- An index is **mapped, not read** (`BundleIndex::open`, `memmap2` behind one
+  `#[allow(unsafe_code)]`): the header, the order and the types are checked, an
+  entry is decoded only when a binary search finds it, and the checksum of the
+  whole file is `verify_bundles`' job, which `fsck` calls. Reading it whole cost
+  43 ms on every command at 202 122 objects — `diff HEAD HEAD` took 48 ms for no
+  work. Deferring the sum is safe because every object is re-hashed after it is
+  decoded, so a wrong entry is an error, never silence. `Bundles::merged` is
+  gone: the identifiers are uniform, so each index is searched, and one search is
+  a dozen comparisons in a mapping. `docs/BENCHMARKS.md` has the before and
+  after.
 - `fsck` lists objects through `ObjectDb::oids` instead of walking fanout
   directories, so a repacked store is checked like any other.
 - `etymon git export` walks with its own stack: the recursive version overflowed
