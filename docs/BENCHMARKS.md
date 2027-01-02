@@ -870,6 +870,16 @@ Each change below was measured alone, in this order, on `rust-lang/cargo`
 | the root tree and every commit against its parent | 159 MB | 36 s | 141 901 |
 | stored-size comparison, every whole object as a candidate | **157.8 MB** | 36 s | 141 900 |
 
+`repack` is a function of its input: two runs on two copies of one store write
+the same bytes, compared file by file, which is what makes these rows comparable.
+What it must not read is the order a hash map iterates in, and it did: the path
+kept for a blob that many names reach, and the order of two paths that start from
+one blob, were the walk's hash order, so the same store came out a few kilobytes
+apart — up to 2 MB, which is more than most rows above are worth. Both are the
+smallest path now (`one_path_per_blob`, `histories_in_order`), and the chain order
+is by the oldest version with the path as tiebreak. The number every row here
+ends on is 157 758 523 bytes.
+
 A Git pack of the same repository is 85 MB, so the remaining gap is a factor of
 1.9. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
 of blobs, 94 MB of trees, 18 MB of commits and 0.1 MB of tags; Git deltas 114 435

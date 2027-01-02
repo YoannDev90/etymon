@@ -730,7 +730,13 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   dictionary, upgrades the header to format 3 first so a crash never leaves a v1
   header naming compressed objects, and offers `--dry-run`, `--progress` and
   `--prune` (the collector after the rewrite). It streams one object at a time;
-  it is idempotent and needs no resume journal.
+  it is idempotent and needs no resume journal, and it is reproducible: the plan
+  is a function of the objects and never of a hash map's iteration order, so two
+  copies of one store are written byte for byte identically. The two places the
+  order had leaked are `one_path_per_blob` (a blob many names reach keeps the
+  smallest path) and `histories_in_order` (two paths that start from one blob are
+  ordered by path); `tests/cli.rs`
+  `repack_bundle_writes_the_same_bytes_twice` compares two real stores.
 - Objects and checked-out files are written with `atomic_write_relaxed` (rename, no
   fsync); `Log::append` calls `etymon_storage::sync_filesystem` once before writing
   the entry, so the objects are durable before the entry that names them. `atomic_write`
