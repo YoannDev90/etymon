@@ -563,9 +563,10 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   so the next scan trusts them from the filesystem numbers alone. Before that a
   `status` with no daemon re-hashed the whole worktree every time. A commit still
   starts a daemon when it finds none (`remote::ensure`), so the watcher path is the
-  default; `ETYMON_NO_DAEMON` opts out and the client keeps its own stamps. `ETYMON_DAEMON_IDLE` is how many
-  seconds of silence the daemon allows itself before it leaves (600 by default, 0 to
-  stay). `etymon daemon --stop` asks it to leave now.
+  default; `ETYMON_NO_DAEMON` opts out and the client keeps its own stamps.
+  `ETYMON_DAEMON_IDLE` is how many seconds of silence the daemon allows itself
+  before it leaves (600 by default, 0 to stay). `etymon daemon --stop` asks it to
+  leave now.
 - `etymon-hooks` runs repository hooks like Git's: `pre-commit`, `commit-msg`,
   `post-commit`, `pre-push` and `post-merge`, as executable files under
   `.etymon/hooks/`. `pre-commit` and `commit-msg` abort the commit, `pre-push`
