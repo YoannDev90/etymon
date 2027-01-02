@@ -493,6 +493,14 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
   reserves bytes under `store-bytes.lock` before the object is written, and `gc`
   subtracts on removal. The counter is a cache, not durable state; a missing or
   unreadable value is rebuilt from the files, and a crash can only overcount.
+- A scan walks the tree with one listing per directory and one `stat` per file.
+  A listing carries each entry's metadata with its name (`DirEntry::metadata`),
+  the ignore files that apply are a `Layer` built once per directory rather than
+  resolved per path, and the workspace marker and the directory's own ignore file
+  are read from the listing instead of stat'ed again. The base tree is flattened
+  once through `.etymon/trees-v1` and handed to `diff_against`; a caller must not
+  make `diff_reusing_with` flatten it a second time. `status` on the 2 988-file
+  cargo shape is 37.3 ms against `git status` at 36.3 ms (#119, `docs/BENCHMARKS.md`).
 - A workspace keeps a `stats` cache next to its overlay, and the repository keeps
   `.etymon/index` for its own working directory; a stamp is trusted only if the
   filesystem numbers still match and the file is older than the scan. These are

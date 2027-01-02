@@ -746,6 +746,46 @@ hash of the tree, which is the correct fallback when no trustworthy stamps exist
 The base tree is read from `.etymon/trees-v1` on both paths, so a warm run does
 not walk the tree objects.
 
+## The walk, against git on the same tree
+
+```sh
+git archive -o /tmp/cargo.tar HEAD && tar -x -C /workspace/bench/root
+ETYMON_NO_DAEMON=1 etymon status      # 9 runs, median
+git --git-dir=/workspace/bench/cargo.git --work-tree=/workspace/bench/root status
+```
+
+`rust-lang/cargo` at `9f9b934`: 2 988 files and 1 652 directories extracted, the
+store built by `etymon git import` of the same repository, warm page cache, 9 runs
+each, median.
+
+| What | Before | After | git |
+|---|---|---|---|
+| `status`, warm index | 84.7 ms | **37.3 ms** | 36.3 ms |
+| `commit`, nothing to commit | 84.2 ms | **38.2 ms** | — |
+
+The walk was 73 ms of the 84.7, and a minimal Rust walk over the same entries
+costs 29–35 ms whichever way it asks (`read_dir` + `DirEntry::metadata`, or
+`dir.join` + `symlink_metadata`), so most of the 73 ms was ours. Four things paid:
+
+- the ignore files that apply to a directory were rebuilt per path — a lock, a
+  hash lookup and a clone of every ancestor's patterns, 12 440 times. They are now
+  a layer built once per directory, and a pattern is matched without splitting the
+  path into a `Vec` (8 ms of `.gitignore` matching before, 3.4 ms after);
+- asking a directory for its names and then stat'ing each `dir.join(name)` is two
+  syscalls and a path allocation per entry; a listing now carries the metadata
+  with the name (`3.4 µs` per entry instead of `5.5`);
+- the ignore file of a directory and the workspace marker are read from the
+  listing that is already in hand, instead of three failed opens and one `is_file`
+  per directory;
+- `diff_reusing_with` flattened the base tree a second time, after the index had
+  already done it: 13 ms to re-walk 1 652 tree objects. The base is now flattened
+  once, through `.etymon/trees-v1`, and handed to the diff.
+
+What is left is one `stat` per file (17 ms), the cached name lists (3.2 ms), the
+layer matching (3.4 ms) and two map inserts per file. `git status` on the same
+tree spends the same 36 ms in the same syscalls, which is why the two now land
+within a millisecond of each other.
+
 ## Integrating two branches
 
 ```sh

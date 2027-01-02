@@ -6,6 +6,15 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+- A `status` or a commit on `rust-lang/cargo` (2 988 files) goes from 84.7 ms to
+  37.3 ms, level with `git status` at 36.3 ms on the same tree. The walk asks each
+  directory once: the listing carries its entries' metadata, the ignore rules that
+  apply are a layer built once per directory instead of resolved per path, the
+  workspace marker and a directory's own ignore file come from the listing, and a
+  pattern is matched without splitting the path into a `Vec`. The base tree is also
+  flattened once, through `.etymon/trees-v1`, instead of a second time inside the
+  diff. `docs/BENCHMARKS.md` has the row-by-row numbers (#119).
+
 - `repack --bundle` stores far less. The history is walked once, every object is
   sorted by path, and a base is chosen from a window of that order, so a file
   that never changed can lean on a similar one; trees and commits are deltas too,
