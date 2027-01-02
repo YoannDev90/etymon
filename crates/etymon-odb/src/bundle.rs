@@ -9,8 +9,9 @@
 //! existed keeps working and `repack` folds it in.
 //!
 //! An entry is either the stored form of an object — the same bytes a loose file
-//! holds — or a delta against another entry of the same bundle. A delta's base is
-//! never itself a delta, so a chain is one link and a read is at most two.
+//! holds — or a delta against another entry of the same bundle. A base may itself
+//! be a delta, so an object is read by following its chain down to a whole entry;
+//! `repack` stops the chains at eight links and the reader refuses a longer one.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
