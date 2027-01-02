@@ -868,7 +868,16 @@ Each change below was measured alone, in this order, on `rust-lang/cargo`
 | chains up to seven links | 195 MB | 89 s | 104 332 |
 | base = the version the object replaced | 173 MB | 35 s | — |
 | the root tree and every commit against its parent | 159 MB | 36 s | 141 901 |
-| stored-size comparison, every whole object as a candidate | **157.8 MB** | 36 s | 141 900 |
+| stored-size comparison, every whole object as a candidate | **157.8 MB** | 26 s | 141 900 |
+
+The rewrite is 26 s for 202 122 objects, and 24 s of that is the plan, not the
+writing: the plan reads every object's stored size through a syscall, and the
+sort asked for it four times per comparison, which is 3.5 million `stat` calls
+for 202 122 entries. Reading each size once into a table took the plan from
+34.9 s to 24.1 s with the same store written to the byte, so the table (10 MiB)
+bought 10 s of kernel time. What the plan spends the rest on is the walk: it
+reads every commit and every tree a commit changed, which is how it learns which
+path each blob is a version of.
 
 `repack` is a function of its input: two runs on two copies of one store write
 the same bytes, compared file by file, which is what makes these rows comparable.

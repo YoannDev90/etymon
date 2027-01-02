@@ -495,13 +495,21 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
     for (path, oid) in &named {
         blob_path.entry(*oid).or_insert(path);
     }
+    // One `stat` per object, not one per comparison: the sort below asks a few
+    // million times and `stored_size` is a syscall, so reading it inside the
+    // comparator was most of the plan's time.
+    let stored: std::collections::HashMap<Oid, u64> = named
+        .iter()
+        .map(|(_, oid)| (*oid, size_of(repo, *oid)))
+        .collect();
+    let stored_of = |oid: Oid| stored.get(&oid).copied().unwrap_or(0);
     let mut ordered: Vec<(Vec<u8>, Oid)> = named
         .iter()
         .map(|(path, oid)| ((*path).clone(), *oid))
         .collect();
     ordered.sort_by(|a, b| {
         a.0.cmp(&b.0)
-            .then_with(|| size_of(repo, b.1).cmp(&size_of(repo, a.1)))
+            .then_with(|| stored_of(b.1).cmp(&stored_of(a.1)))
             .then_with(|| a.1.cmp(&b.1))
     });
 
@@ -534,7 +542,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
         if plan.contains_key(oid) || used.contains(oid) {
             continue;
         }
-        let size = size_of(repo, *oid);
+        let size = stored_of(*oid);
         if size < MIN_DELTA_BYTES as u64 || size > MAX_BASE_BYTES as u64 {
             continue;
         }
@@ -551,7 +559,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
             if depth.get(candidate).copied().unwrap_or(0) >= MAX_DEPTH {
                 continue;
             }
-            let candidate_size = size_of(repo, *candidate);
+            let candidate_size = stored_of(*candidate);
             if candidate_size * 4 < size || size * 4 < candidate_size {
                 continue;
             }
@@ -593,7 +601,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
         if plan.contains_key(oid) {
             continue;
         }
-        let size = size_of(repo, *oid);
+        let size = stored_of(*oid);
         if size < MIN_DELTA_BYTES as u64 || size > MAX_BASE_BYTES as u64 {
             continue;
         }
@@ -608,7 +616,7 @@ fn delta_plan(repo: &Repo) -> Result<std::collections::HashMap<Oid, Vec<Oid>>> {
         if plan.contains_key(oid) {
             continue;
         }
-        let size = size_of(repo, *oid);
+        let size = stored_of(*oid);
         if size < MIN_DELTA_BYTES as u64 || size > MAX_BASE_BYTES as u64 {
             continue;
         }
