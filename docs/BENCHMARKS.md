@@ -1151,13 +1151,16 @@ loose and `diff HEAD~1 HEAD` 47 ms against 62 ms, and on the `git/git` shape,
 from the bundled store, `status` 162 ms and `diff HEAD~1 HEAD` 135 ms. What changed is the write side and
 the file count.
 
-The import's peak RSS is 8 476 MiB on this shape, up from 4.25 GB of store: the
-importer holds the batch it has not written yet plus one index entry per object.
-It is the next thing to attack, and it is why the daemon story mentions memory.
-`fsck` has the same shape of problem: on 427 057 objects it asks for more than
-6.5 GiB and is refused by a limit of that size, so the read-back of this store is
-measured on `cargo` (202 122 of 202 122) and the memory of `fsck` is its own
-issue. The rewrite does not share it: its peak is 497 MiB.
+The import's peak RSS was 8 476 MiB on this shape, up from 4.25 GB of store, and
+the suspect the code named — the unwritten batch and one index entry per object —
+was not it. The batch is capped at 64 MiB and the map of ids costs about 40 MB;
+what grew without a bound was the pack reader's cache of decoded delta bases,
+which kept every object it had ever inflated. A 256 MiB budget on that cache puts
+the import at **610 MiB** and 85.7 s (from 8 362 MiB and 83.2 s re-measured here,
+against the 8 476 MiB recorded when #115 was opened), and `cargo test -p etymon-git`
+still round-trips. `fsck` had the same shape of problem and is fixed the same way:
+338 MiB on 427 057 objects, where holding decoded objects needed more than 10 GiB
+(#114). The rewrite does not share it: its peak is 497 MiB.
 
 `etymon blame` is not in the table on purpose: it attributes *symbols* to the commit
 that introduced them, not lines to commits, so putting it beside `git blame` would

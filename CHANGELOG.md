@@ -6,6 +6,12 @@ header keeps its own major format version.
 
 ## [Unreleased]
 
+- `git import` of `git/git` peaks at 610 MiB instead of 8 476 MiB, with no change
+  in time (85.7 s against 83.2 s). The pack reader kept every decoded object it
+  had ever inflated as a delta base; it now keeps 256 MiB of them, dropping the
+  oldest. The batch and the id map the code had blamed are 64 MiB and 40 MB
+  (#115).
+
 - `fsck` no longer keeps the whole store in memory. It reads every object twice —
   once for its kind, once for the references, which are checked while the object
   that makes them is decoded — and stores the adjacency as numbered `u32` edges.

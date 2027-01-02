@@ -834,6 +834,9 @@ versioned `--json` envelope and one entry in `docs/CLI.md`:
 
 ## Git bridge
 
+- The pack reader caches decoded objects for delta bases under a 256 MiB budget,
+  dropping what it has held longest; the import's peak follows that budget rather
+  than the size of the history (8.4 GiB to 610 MiB on `git/git`, #115).
 - `etymon-git` imports loose and packed SHA-1 and SHA-256 Git objects, follows
   `objects/info/alternates` recursively, expands LFS pointers from the local
   `.git/lfs/objects` cache with `--lfs`, and exports loose or packed objects and
