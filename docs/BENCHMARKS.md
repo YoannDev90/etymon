@@ -921,9 +921,10 @@ apart — up to 2 MB, which is more than most rows above are worth. Both are the
 smallest path now (`one_path_per_blob`, `histories_in_order`), and the chain order
 is by the oldest version with the path as tiebreak. The chain depth, the order
 and the size the plan compares are settled the same way (`settle_plan`,
-`logical_size`). The number every row here ends on is 119 728 364 bytes: two runs
-on two copies of one store wrote the same bytes, a second rewrite of that store
-wrote the same bytes again, and `fsck` reads 202 122 of 202 122 back.
+`logical_size`). The number every row here ends on is 119 728 364 bytes — 119 733
+104 once the type rule of the section above drops the blob-against-tree pairs:
+two runs on two copies of one store wrote the same bytes, a second rewrite of
+that store wrote the same bytes again, and `fsck` reads 202 122 of 202 122 back.
 
 A Git pack of the same repository is 85 MB, so the remaining gap is a factor of
 1.4. The shape of the gap, measured rather than guessed: the payload is 1.53 GB
@@ -1047,8 +1048,10 @@ Measured on the same shape, with the plan by path and the logical sizes (#107):
 779 929 561 bytes in 257 s**, peak 497 MiB, nothing left loose. A second rewrite
 of that store writes the same 779 929 561 bytes in 204 s, peak 411 MiB, which is
 the fixed point of #112 holding at 427 057 objects. `rust-lang/cargo` (202 122
-objects) goes from 488 936 043 bytes in 202 122 files to 119 728 364 in 3 bundle
-files in 28 s.
+objects) goes from 488 936 043 bytes in 202 122 files to 119 733 104 in 3 bundle
+files in 28 s — 4 740 bytes more than the 119 728 364 the plan wrote before the
+type rule below, which is what pairing a blob with a tree was worth when it paid:
+nothing readable, and a little space.
 
 The pack Git writes for the same repositories is 331 800 761 bytes for `git/git`
 and 82 205 777 for `cargo`, so the store costs 2.35× and 1.46×. Where the bytes
